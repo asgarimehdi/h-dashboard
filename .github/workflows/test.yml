@@ -21,7 +21,10 @@ jobs:
   lint:
     name: Code Style (Pint)
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # A cold `pint --test` over ~700 files measured 3m43s on a green run and
+    # 4m54s on a slow one: the old 5-minute cap cancelled the job before Pint
+    # finished (#1893). This is a cap, not an expected duration.
+    timeout-minutes: 10
 
     steps:
       - name: Checkout code
