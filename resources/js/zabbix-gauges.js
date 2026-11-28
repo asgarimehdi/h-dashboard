@@ -52,6 +52,8 @@ function ensureGaugeState() {
     loaded: false,
     subscribers: [],
     timer: null,
+    /** @type {(() => void) | null} */
+    onVisibilityChange: null,
   });
 }
 
@@ -405,9 +407,20 @@ export function setupZabbixPoller() {
   // gauges. This clear used to sit after the `#wireless-item-ids` guard, so
   // leaving /it/wireless returned early and left a 30 s interval alive on
   // every other page (2 req/min to /api/zabbix/multi-latest, forever).
-  if (state.timer) {
-    clearInterval(state.timer);
-    state.timer = null;
+  //
+  // #1914: the same applies to the visibility listener — it must be removed
+  // before the guard, or it survives navigation with the old page's itemIds.
+  const stopTimer = () => {
+    if (state.timer) {
+      clearInterval(state.timer);
+      state.timer = null;
+    }
+  };
+  stopTimer();
+
+  if (state.onVisibilityChange) {
+    document.removeEventListener('visibilitychange', state.onVisibilityChange);
+    state.onVisibilityChange = null;
   }
 
   const block = document.getElementById('wireless-item-ids');
@@ -525,8 +538,42 @@ export function setupZabbixPoller() {
     }
   };
 
-  load();
-  state.timer = setInterval(load, REFRESH_MS);
+  // #1914: Page Visibility. A hidden tab must not poll: the browser only
+  // throttles the timer, it does not stop it. On return to visible we issue
+  // one immediate request and rebuild the 30 s interval.
+  const scheduleTimer = () => {
+    if (state.timer) {
+      return;
+    }
+    state.timer = setInterval(load, REFRESH_MS);
+  };
+
+  const handleVisibilityChange = () => {
+    if (document.visibilityState === 'hidden') {
+      stopTimer();
+
+      return;
+    }
+    // #1532: the auth latch is terminal — a tab switch must not reset it.
+    if (isAuthFailed()) {
+      return;
+    }
+    if (state.timer) {
+      return;
+    }
+    // `load()` dedupes an in-flight request via `state.loading`.
+    load();
+    scheduleTimer();
+  };
+
+  state.onVisibilityChange = handleVisibilityChange;
+  document.addEventListener('visibilitychange', handleVisibilityChange);
+
+  // No initial load while hidden: the first visible transition triggers it.
+  if (document.visibilityState === 'visible') {
+    load();
+    scheduleTimer();
+  }
 }
 
 document.addEventListener('livewire:init', setupZabbixPoller);
