@@ -20,7 +20,7 @@ Health Dashboard is a Laravel 13.x application for managing hospital/healthcare 
 - **PHP 8.6 preview:** only `brianium/paratest` v7.20.0 (dev) still caps `require.php` below 8.6, so `test-php86` installs with `--ignore-platform-req=php`; `nette/schema` v1.4.0 + `nette/utils` v4.1.6 already allow 8.6 (`^1.2`/`^4.0`) (#1506). Long pole: `brianium/paratest` ≥7.25.0 needs `phpunit ^13` (pest 5).
 - **Frontend:** Livewire 4 — **single-file (anonymous-class) components**: the PHP class lives inline at the top of its Blade view under `resources/views/livewire/<feature>/<name>.blade.php`. Alpine.js, MaryUI (DaisyUI), Tailwind CSS 4
 - **Database:** PostgreSQL 16 (Docker, `postgis/postgis:16-3.4`) with PostGIS for spatial/GIS data
-- **Cache/Session/Queue:** Redis (Docker, `redis:latest`, password-protected via `REDIS_PASSWORD`)
+- **Cache/Session/Queue:** Redis (Docker, image pinned in `docker-compose-pgsql-.yml`, password-protected via `REDIS_PASSWORD`)
 - **Auth:** Laravel Sanctum (session guard for web, Bearer tokens for the Flutter app)
 - **Package Manager:** Composer (backend); npm (frontend): `npm install` + `npm run build` / `vite build` (Node 24, npm 12)
 - **E2E Testing:** Playwright (Chromium, `tests/e2e/`, `npx playwright test`)
@@ -65,7 +65,7 @@ Each line is the whole rule; the link holds the detail and the evidence.
 - **Ticket archiving is a timestamp, never a status** — `status = 'completed'` + `archived_at` stamped, one-way (#929). → [features](docs/agents/features.md)
 - **"Open ticket" has exactly one definition** — `Ticket::open()` (Eloquent) or `Ticket::openSql()` (raw/`DB::table`), i.e. `created`/`forwarded`/`accepted` and not archived (#1728). Never re-spell it as `status IN ('created','forwarded')` or `!= 'completed'`; the one deliberate `!= 'completed'` is `GenerateDueMaintenance`'s idempotency guard. → [features](docs/agents/features.md)
 - **Never write children onto a model in a tree build** — `$unit->children` is a real `hasMany` relation; accumulate into a `$childrenByParent` map keyed by parent id and never read the relation (#933). → [features](docs/agents/features.md)
-- **Persian search folds the COLUMN in a stored generated column, never at query time.** `*_folded` on persons/units/semats (`GENERATED STORED`, `gin_trgm`) (#1482). Term: `normalizeForSearch()` once, `foldedTerm()` per term; a second list indexed by raw positions walks off the end (#940). `normalizeForQuery()` only for hook-normalized columns. → [search](docs/agents/search.md)
+- **Persian search folds the COLUMN in a stored generated column, never at query time.** `*_folded` on persons/units/semats (#1482) and patients (#1971) (`GENERATED STORED`, `gin_trgm`). Term: `normalizeForSearch()` once, `foldedTerm()` per term; a second list indexed by raw positions walks off the end (#940). `normalizeForQuery()` only for hook-normalized columns. → [search](docs/agents/search.md)
 - **Every `$x->user` in a view is nullable** (`SoftDeletes` keeps the row and resolves `null`) — labels via `App\Support\ActorLabel` («سیستم» / «کاربر غیرفعال»). → [features](docs/agents/features.md)
 - **`NotificationService::send()` is the static primitive** (creates the row, invalidates the bell cache); `SendNotificationJob` is only its queued per-recipient wrapper and has no `send()` of its own. → [features](docs/agents/features.md)
 - **The schedule lives in `bootstrap/app.php` (`->withSchedule(...)`)** — `app/Console/Kernel.php` was never bound and is deleted. `SyncZabbixJob` every 5 min (not the `zabbix:sync` command, which is manual-only). No `->timeout(N)` on schedule entries — throws `BadMethodCallException`. → [features](docs/agents/features.md)
@@ -94,12 +94,12 @@ Each line is the whole rule; the link holds the detail and the evidence.
 - **Tinker:** `php artisan tinker --execute '...'` — single quotes to prevent shell expansion. Prefer `database-query`/`database-schema` Boost MCP over raw SQL.
 - **Artisan:** New migrations use `YYYY_MM_DD_000001_description.php` (sequential daily counter); pass `--no-interaction`.
 - **Frontend rebuild:** After frontend changes run `npm run build`.
-- **JS lint/format:** `npm run lint` + `npm run format` after touching `resources/js/`; `npm test` runs the Vitest unit tests in `tests/js/`. `composer verify` also runs `npm run lint` + `format:check` + `tsc -p tsconfig.js.json` + the `// @ts-check` ratchet (#1886); fix formatting with `npm run format`.
+- **JS lint/format:** `npm run lint`/`format` after `resources/js/` changes; `npm test` runs Vitest (`tests/js/`). `composer verify` runs lint, `format:check`, `tsc -p tsconfig.js.json` and the `// @ts-check` ratchet (#1886).
 
 ### Composer Scripts
 ```bash
 composer test         # ensure-test-app-key (only if .env.testing has none) + config:clear + route:clear + XDEBUG_MODE=off php artisan test
-composer verify       # FULL gates: preflight + APP_KEY + view:clear + pint --test + JS (lint/format:check/tsc/ratchet) + phpstan + suite  ← run before push
+composer verify       # FULL gates: preflight + APP_KEY + view:clear + pint --test + JS gates + phpstan + suite  ← run before push
 composer verify tests/Feature/TodoLivewireTest.php   # same FULL gates; only the *test* step is narrowed
 composer verify:fast <path>   # local TDD loop: Pint on <path> only, PHPStan skipped — NOT CI-equivalent
 composer dev          # concurrently: php artisan serve + queue:listen + npm run dev

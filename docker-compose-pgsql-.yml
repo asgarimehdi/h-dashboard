@@ -11,7 +11,7 @@ services:
       POSTGRES_USER: ${DB_USERNAME}
       POSTGRES_PASSWORD: ${DB_PASSWORD}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgis_data:/var/lib/postgresql/data
     # networks:
@@ -23,24 +23,24 @@ services:
 
   # --- Redis ---
   redis:
-    image: redis:latest
+    image: redis:8.12.0@sha256:56a1737794e36c3ebe8a4544a8ab421af3ab1a6488fb2238aec228c404933fed
  #   pull_policy: never
     container_name: h-dashboard-redis
     restart: unless-stopped
     command: ["redis-server", "--requirepass", "${REDIS_PASSWORD}"]
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
 
   # --- pgAdmin (اختیاری ولی خیلی مفید) ---
   pgadmin:
-    image: dpage/pgadmin4
+    image: dpage/pgadmin4:9.19.0@sha256:3591b3d02910dcd817dec6fcaa681c278ba6966945283dd0ea0042731c330c83
   #  pull_policy: never
     container_name: h-dashboard-pgadmin
     restart: unless-stopped
     ports:
-      - "8082:80"
+      - "127.0.0.1:8082:80"
     environment:
       PGADMIN_DEFAULT_EMAIL: admin@example.com
       PGADMIN_DEFAULT_PASSWORD: admin
@@ -50,7 +50,7 @@ services:
       - postgis
   # --- phpRedisAdmin ---
   phpredisadmin:
-    image: erikdubbelboer/phpredisadmin:latest
+    image: erikdubbelboer/phpredisadmin:1.28.0@sha256:657301376446eb83b1d74a0ec74b4923a3cba46bdd17b0f4fab59067f7470a97
    # pull_policy: never
     container_name: h-dashboard-phpredisadmin
     restart: unless-stopped
@@ -59,7 +59,7 @@ services:
       - REDIS_1_PORT=6379
       - REDIS_1_AUTH=${REDIS_PASSWORD}
     ports:
-      - "8083:80"
+      - "127.0.0.1:8083:80"
     depends_on:
       - redis
 # networks:

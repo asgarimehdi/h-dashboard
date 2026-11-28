@@ -12,6 +12,24 @@
 # `npm ci` would delete node_modules mid-push); a stale install skips loudly.
 set -euo pipefail
 
+# The base a brand-new branch is diffed against. origin/beta is the canonical
+# base; a fork that never fetched it may still have upstream/beta. Prints the
+# merge-base sha, or fails when no candidate resolves / shares no history.
+new_branch_base() {
+    local candidate sha
+
+    for candidate in origin/beta upstream/beta; do
+        if git rev-parse --verify --quiet "${candidate}^{commit}" >/dev/null; then
+            if sha=$(git merge-base HEAD "${candidate}" 2>/dev/null); then
+                printf '%s\n' "$sha"
+                return 0
+            fi
+        fi
+    done
+
+    return 1
+}
+
 # git hands a pre-push hook "<local ref> <local sha> <remote ref> <remote sha>"
 # on stdin — one line per ref being pushed. The INDEX is always empty at this
 # point, so "git diff --cached" cannot answer "what is being pushed"; it only
@@ -27,11 +45,17 @@ while read -r _local_ref _local_sha _remote_ref remote_sha_in; do
     remote_sha=$remote_sha_in
 done <<< "$PUSHED_REFS"
 
-# $@ = pathspecs. A new branch has no remote sha to compare against, so this
-# returns nothing — a known hole (#1886 follow-up), left alone here because
-# changing it changes PHPStan's behaviour.
+# $@ = pathspecs. A new branch has no remote sha to compare against: everything
+# since the merge-base with the base branch is new. Without a base ref (fork
+# without beta, shallow clone) report EVERY tracked matching file so the gate
+# still runs — an empty list means "skip", which is the bug this replaces.
 pushed_files() {
     if [ -z "$remote_sha" ] || [ "$remote_sha" = "0000000000000000000000000000000000000000" ]; then
+        if base=$(new_branch_base); then
+            git diff --name-only "${base}..HEAD" -- "$@" || true
+        else
+            git ls-files -- "$@" || true
+        fi
         return 0
     fi
 
