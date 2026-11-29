@@ -7,6 +7,7 @@ use App\Models\Unit;
 use App\Models\User;
 use Database\Seeders\PermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Livewire\Livewire;
 use Tests\Support\Concerns\InteractsWithTestSetup;
@@ -314,4 +315,86 @@ test('search payload exposes only projected keys', function () {
 
     expect($unitResults['units'][0])->toHaveKeys(['id', 'name'])
         ->and($unitResults['units'][0])->toHaveCount(2);
+});
+
+test('global search plucks the in-scope user ids once per scope window', function () {
+    $this->actingAs($this->user);
+
+    // Exact signature of the in-scope user-id pluck (#2008): a bare `id`
+    // projection over users with the two whereHas subqueries. The users
+    // branch itself projects `id`, `n_code`, so it does not match.
+    $plucks = fn (): array => collect(DB::getQueryLog())
+        ->pluck('query')
+        ->filter(fn (string $sql): bool => str_starts_with($sql, 'select "id" from "users"')
+            && str_contains($sql, '"user_units"'))
+        ->values()
+        ->all();
+
+    $component = Livewire::test('search.index');
+
+    DB::enableQueryLog();
+
+    $component->set('query', 'تس');          // keystroke 1 — opens the scope window
+    expect($plucks())->toHaveCount(1);
+
+    DB::flushQueryLog();
+    $component->set('query', 'تست');         // keystroke 2 — different term, same scope
+    expect($plucks())->toHaveCount(0);
+
+    DB::flushQueryLog();
+    $component->call('search');              // same term, results cache hit
+    expect($plucks())->toHaveCount(0);
+});
+
+test('search cache keys keep two different scopes apart', function () {
+    $otherUnit = Unit::create(['name' => 'واحد دوم']);
+
+    $personA = Person::create([
+        'n_code' => '7000000001', 'f_name' => 'QwxScoped', 'l_name' => 'Alpha',
+        'u_id' => $this->unit->id, 's_id' => 1, 't_id' => 1, 'e_id' => 1, 'r_id' => 1,
+    ]);
+    $userA = User::factory()->create(['n_code' => $personA->n_code]);
+    $userA->units()->attach($this->unit->id, ['role' => 'staff', 'is_primary' => true]);
+
+    $personB = Person::create([
+        'n_code' => '7000000002', 'f_name' => 'QwxScoped', 'l_name' => 'Beta',
+        'u_id' => $otherUnit->id, 's_id' => 1, 't_id' => 1, 'e_id' => 1, 'r_id' => 1,
+    ]);
+    $userB = User::factory()->create(['n_code' => $personB->n_code]);
+    $userB->units()->attach($otherUnit->id, ['role' => 'staff', 'is_primary' => true]);
+
+    $userA->givePermissionTo('manage_users');
+    $userB->givePermissionTo('manage_users');
+
+    $idsFor = function (User $viewer): array {
+        $this->actingAs($viewer);
+
+        return array_column(
+            Livewire::test('search.index')->set('query', 'QwxScoped')->call('search')->get('results.users'),
+            'id'
+        );
+    };
+
+    expect($idsFor($userA))->toBe([$userA->id])
+        ->and($idsFor($userB))->toBe([$userB->id]);
+});
+
+test('search cache keys keep two users with the same scope apart', function () {
+    $other = User::factory()->create(['n_code' => '7000000003']);
+    $other->units()->attach($this->unit->id, ['role' => 'staff', 'is_primary' => true]);
+
+    $mine = Todo::create(['title' => 'QwxOwner', 'start_at' => now(), 'unit_id' => null, 'user_id' => $this->user->id]);
+    $theirs = Todo::create(['title' => 'QwxOwner', 'start_at' => now(), 'unit_id' => null, 'user_id' => $other->id]);
+
+    $idsFor = function (User $viewer): array {
+        $this->actingAs($viewer);
+
+        return array_column(
+            Livewire::test('search.index')->set('query', 'QwxOwner')->call('search')->get('results.todos'),
+            'id'
+        );
+    };
+
+    expect($idsFor($this->user))->toBe([$mine->id])
+        ->and($idsFor($other))->toBe([$theirs->id]);
 });
