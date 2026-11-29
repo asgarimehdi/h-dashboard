@@ -101,6 +101,24 @@ class HardwareImportLivewireTest extends TestCase
             ->assertHasErrors(['file']);
     }
 
+    public function test_exception_during_preview_shows_error(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['manage_hardware']);
+        $this->actingAs($user);
+
+        // Upload a file that is not valid Excel/CSV to trigger an exception.
+        // Livewire 4.4.9+ stores temp uploads as `<hash>.bin`, so the reader
+        // must be handed the validated original extension or this parses as
+        // CSV and the preview shows instead of erroring.
+        $file = UploadedFile::fake()->createWithContent('bad.xlsx', 'not-an-excel-file');
+
+        Livewire::test('hardware.import-hardware.import-hardware')
+            ->set('file', $file)
+            ->call('importPreview')
+            // Should stay on upload form (showPreview stays false after exception)
+            ->assertSet('showPreview', false);
+    }
+
     // ==================== Interaction tests ====================
 
     public function test_compare_key_repreview(): void
