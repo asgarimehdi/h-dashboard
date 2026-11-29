@@ -19,6 +19,7 @@ use App\Http\Controllers\Api\UnitController;
 use App\Http\Controllers\TicketAttachmentController;
 use App\Models\User;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Str;
@@ -47,9 +48,34 @@ Route::post('/login', function (Request $request) {
 
     $abilities = $user->getApiTokenAbilities();
 
-    $token = $user->createToken('flutter-app', $abilities)->plainTextToken;
+    // #1837: bound the live-token set per user. Mint first, then prune, so the
+    // token being returned can never be the one deleted.
+    $cap = (int) config('sanctum.max_tokens_per_user', 10);
+    if ($cap < 1) {
+        $cap = 10; // blank/non-positive env value falls back to the default, never to "no cap"
+    }
 
-    return response()->json(['token' => $token]);
+    $newToken = DB::transaction(function () use ($user, $abilities, $cap) {
+        $newToken = $user->createToken('flutter-app', $abilities);
+
+        // Keep the new token + the newest ($cap - 1) older ones. Ordered by
+        // `id`, not `created_at`: two logins in the same second share a
+        // timestamp. DO NOT chain ->skip() into ->delete() — an offset without
+        // a limit compiles to an unrestricted DELETE (see PostgresGrammar).
+        $cutoffId = $user->tokens()
+            ->where('id', '<', $newToken->accessToken->id)
+            ->orderByDesc('id')
+            ->skip($cap - 1)
+            ->value('id');
+
+        if ($cutoffId !== null) {
+            $user->tokens()->where('id', '<=', $cutoffId)->delete();
+        }
+
+        return $newToken;
+    });
+
+    return response()->json(['token' => $newToken->plainTextToken]);
 })->middleware('throttle:api-login');
 
 // Authenticated routes — global rate limit: 60 req/min

@@ -20,10 +20,11 @@
 
 ### Token lifecycle & pruning (#1820)
 
-`POST /api/login` mints a fresh `flutter-app` token on every call and does **not** revoke the caller's previous tokens (a single-live-token policy is an open product decision; revoking on role/permission change is #1823). The 24-hour lifetime is enforced by the **guard** off `created_at`, not by `expires_at`: `createToken()` is called without the third argument, so every token this app mints has `expires_at = NULL`.
+`POST /api/login` mints a fresh `flutter-app` token on every call and keeps at most `SANCTUM_MAX_TOKENS_PER_USER` (default `10`) live tokens per user: mint and prune run in one transaction, and the prune deletes the user's oldest rows by `id` beyond that cap, so the token just returned is never the one deleted (#1837). A single-live-token policy is still an open product decision — set the env var to `1` to opt in without a code change. The 24-hour lifetime is enforced by the **guard** off `created_at`, not by `expires_at`: `createToken()` is called without the third argument, so every token this app mints has `expires_at = NULL`.
 
 - `sanctum:prune-expired` runs daily at 05:30 (between `imports:prune-sheets` 05:15 and `reports:generate-daily` 06:00) with Sanctum's default 24-hour grace, so a row is deleted once `expires_at` is more than 24h past **or** `created_at` is more than `expiration + 24h` old — 48 hours with the default `SANCTUM_TOKEN_EXPIRATION=1440`.
 - Password change deletes **all** of the user's tokens (#678/#1030); logout deletes only the caller's current token (#1071). Neither path is a substitute for the prune.
+- The #1837 cap bounds the **live** set at login only. It is not a session inventory and does not change logout (#1071) or the revoke-all paths (#678/#1030/#1823).
 - `SANCTUM_TOKEN_EXPIRATION=0` disables guard expiry, and the command then skips the config-based branch with a warning (the `expires_at` branch still runs).
 
 ### Cookie-authenticated `/api/*` calls from the web UI (#1399, #1532)
