@@ -219,7 +219,7 @@ class ReportsAdvancedAggregateParityTest extends TestCase
         $this->assertSame(0, $data['details']['low'], 'T3 is 40 days old and outside the range');
         $this->assertSame(2, $data['details']['overdue'], 'T1 and T4: an accepted ticket past its deadline is still overdue (#1728); T6 has no deadline');
 
-        $this->assertSame(['child-unit' => 1, 'root-unit' => 3], $data['byUnit']);
+        $this->assertSame(['child-unit ('.$this->child->id.')' => 1, 'root-unit ('.$this->root->id.')' => 3], $data['byUnit']);
 
         $byDay = collect($data['byDay'])->pluck('count', 'day')->toArray();
         $this->assertSame(3, $byDay[$this->jalali(now())], 'T1, T4 and T6 were created today');
@@ -235,7 +235,7 @@ class ReportsAdvancedAggregateParityTest extends TestCase
         $this->assertSame(4, $root['total'], 'T1, T2, T4 and T6 belong to the root subtree');
         $this->assertSame(2, $root['details']['urgent']);
         $this->assertSame(2, $root['details']['overdue'], 'T1 and T4');
-        $this->assertSame(['child-unit' => 1, 'root-unit' => 3], $root['byUnit']);
+        $this->assertSame(['child-unit ('.$this->child->id.')' => 1, 'root-unit ('.$this->root->id.')' => 3], $root['byUnit']);
 
         $child = $this->reportDataWith('tickets', ['unitId' => $this->child->id]);
         $this->assertSame(1, $child['total'], 'T2 belongs to the child subtree');
@@ -285,7 +285,7 @@ class ReportsAdvancedAggregateParityTest extends TestCase
     {
         $all = $this->reportDataWith('todos');
         $this->assertSame(2, $all['total'], 'Todo1 and Todo2; Todo3 is out of scope');
-        $this->assertSame(['child-unit' => 1, 'root-unit' => 1], $all['byUnit']);
+        $this->assertSame(['child-unit ('.$this->child->id.')' => 1, 'root-unit ('.$this->root->id.')' => 1], $all['byUnit']);
         $this->assertSame([], $all['details'], 'todos have no four-bucket detail block');
 
         $this->assertSame(1, $this->reportDataWith('todos', ['statusFilter' => 'completed'])['total']);
@@ -299,7 +299,7 @@ class ReportsAdvancedAggregateParityTest extends TestCase
         $all = $this->reportDataWith('persons');
         $this->assertSame(2, $all['total']);
         $this->assertSame(2, array_sum($all['details']['byEstekhdam']));
-        $this->assertSame(['grandchild-unit' => 1, 'root-unit' => 1], $all['byUnit']);
+        $this->assertSame(['grandchild-unit ('.$this->grandchild->id.')' => 1, 'root-unit ('.$this->root->id.')' => 1], $all['byUnit']);
 
         // Pre-existing inconsistency, pinned on purpose: the three lookup
         // payloads ignore the date and status filters while `total` honours
@@ -314,6 +314,29 @@ class ReportsAdvancedAggregateParityTest extends TestCase
         $inactive = $this->reportDataWith('persons', ['statusFilter' => 'inactive']);
         $this->assertSame(0, $inactive['total'], 'everyone is active');
         $this->assertSame(2, array_sum($inactive['details']['byEstekhdam']), 'details ignore the status filter');
+    }
+
+    public function test_same_named_units_keep_separate_by_unit_buckets(): void
+    {
+        // #1922 — byUnit used the bare unit name as its key, so a second unit
+        // named «همنام» overwrote the first one's count. Two units with the
+        // same name in different parents must stay two buckets in every branch.
+        $dupA = Unit::factory()->create(['name' => 'همنام', 'parent_id' => $this->root->id]);
+        $dupB = Unit::factory()->create(['name' => 'همنام', 'parent_id' => $this->child->id]);
+
+        $this->makeTicket('DUP-A', $dupA, 'normal', 'created', null, now());
+        $this->makeTicket('DUP-B', $dupB, 'normal', 'created', null, now());
+        Todo::factory()->create(['unit_id' => $dupA->id, 'is_completed' => false, 'start_at' => now(), 'end_at' => null]);
+        Todo::factory()->create(['unit_id' => $dupB->id, 'is_completed' => false, 'start_at' => now(), 'end_at' => null]);
+        Person::factory()->create(['u_id' => $dupA->id]);
+        Person::factory()->create(['u_id' => $dupB->id]);
+
+        foreach (['tickets', 'todos', 'persons'] as $type) {
+            $data = $this->reportDataWith($type);
+            $this->assertSame(1, $data['byUnit']['همنام ('.$dupA->id.')'] ?? null, $type);
+            $this->assertSame(1, $data['byUnit']['همنام ('.$dupB->id.')'] ?? null, $type);
+            $this->assertSame($data['total'], array_sum($data['byUnit']), $type);
+        }
     }
 
     public function test_persons_report_query_budget_is_calibrated_to_seven_report_queries(): void
@@ -604,7 +627,7 @@ class ReportsAdvancedAggregateParityTest extends TestCase
 
         $afterCreate = $this->reportDataWith('todos');
         $this->assertSame(3, $afterCreate['total']);
-        $this->assertSame(2, $afterCreate['byUnit']['root-unit']);
+        $this->assertSame(2, $afterCreate['byUnit']['root-unit ('.$this->root->id.')']);
 
         Todo::query()->where('title', 'Todo2')->firstOrFail()->delete();
         $this->assertSame(2, $this->reportDataWith('todos')['total'], 'a deleted todo leaves the total');
@@ -613,12 +636,12 @@ class ReportsAdvancedAggregateParityTest extends TestCase
     public function test_renaming_a_unit_refreshes_the_cached_unit_labels(): void
     {
         $before = $this->reportDataWith('tickets');
-        $this->assertArrayHasKey('root-unit', $before['byUnit']);
+        $this->assertArrayHasKey('root-unit ('.$this->root->id.')', $before['byUnit']);
 
         $this->root->update(['name' => 'root-unit-renamed']);
 
         $after = $this->reportDataWith('tickets');
-        $this->assertArrayNotHasKey('root-unit', $after['byUnit'], 'the old label must not survive');
-        $this->assertSame(3, $after['byUnit']['root-unit-renamed']);
+        $this->assertArrayNotHasKey('root-unit ('.$this->root->id.')', $after['byUnit'], 'the old label must not survive');
+        $this->assertSame(3, $after['byUnit']['root-unit-renamed ('.$this->root->id.')']);
     }
 }

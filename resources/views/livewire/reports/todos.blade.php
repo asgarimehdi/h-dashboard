@@ -192,9 +192,13 @@ return new class extends Component
                 // already part of the clone; no second predicate is needed here.
                 $byUnit = (clone $query)
                     ->leftJoin('units', 'todos.unit_id', '=', 'units.id')
-                    ->selectRaw('COALESCE(units.name, ?) as unit_name, COUNT(*) as count', ['نامشخص'])
-                    ->groupBy('unit_name')
-                    ->pluck('count', 'unit_name')
+                    // #1922 — the unit id keeps same-named units in separate
+                    // buckets; a bare-name key silently merged them. Group by
+                    // the alias: Postgres does not infer functional dependency
+                    // through the join, so `groupBy('unit_id')` would error.
+                    ->selectRaw("COALESCE(units.name || ' (' || units.id::text || ')', ?) as unit_label, COUNT(*) as count", ['نامشخص'])
+                    ->groupBy('unit_label')
+                    ->pluck('count', 'unit_label')
                     ->toArray();
 
                 // Issue #736: materialise every day in the chosen range, zeros
@@ -243,6 +247,10 @@ return new class extends Component
                 // #1872 — null-unit todos are per-user, so the cached aggregate
                 // must not be shared across users with the same unit scope.
                 'uid' => auth()->id(),
+                // #1922 — `byUnit` is keyed by "name (id)" now, not the bare
+                // name; nothing bumps the version on deploy, so the key changes
+                // to keep a pre-fix payload out of the 10-minute TTL.
+                'by_unit_key' => 'name-id',
             ],
         );
 

@@ -224,23 +224,25 @@ class NullUnitTodoAggregatesTest extends TestCase
         $this->makeTodo(null, $foreignUnit, ['is_completed' => false, 'start_at' => now()->startOfDay(), 'end_at' => null]);
         $this->makeTodo($other, null, ['is_completed' => false, 'start_at' => now()->startOfDay(), 'end_at' => null]);
 
-        $assertByUnit = function (array $byUnit): void {
+        $assertByUnit = function (array $byUnit, string $unitLabel): void {
             $this->assertCount(2, $byUnit, 'only the unit row and the user-owned null-unit row');
-            $this->assertSame(1, $byUnit[self::UNIT_NAME] ?? null);
+            $this->assertSame(1, $byUnit[$unitLabel] ?? null);
             $this->assertSame(1, $byUnit['نامشخص'] ?? null);
         };
 
         $token = $this->createApiToken($user);
         $response = $this->apiGet('/api/reports/todos', $token)->assertOk();
         $this->assertSame(2, $response->json('pending'));
-        $assertByUnit($response->json('by_unit'));
+        // #1922 — the API still keys `by_unit` by bare name; the web payloads
+        // key it by "name (id)" (API contract change is a separate follow-up).
+        $assertByUnit($response->json('by_unit'), self::UNIT_NAME);
 
         $advanced = Livewire::test('reports.advanced')->set('reportType', 'todos')->instance()->reportData();
         $this->assertSame(2, $advanced['total']);
-        $assertByUnit($advanced['byUnit']);
+        $assertByUnit($advanced['byUnit'], self::UNIT_NAME.' ('.$unit->id.')');
 
         $payload = Livewire::test('reports.todos')->instance()->chartPayload();
         $this->assertSame(2, $payload['pending']);
-        $assertByUnit($payload['byUnit']);
+        $assertByUnit($payload['byUnit'], self::UNIT_NAME.' ('.$unit->id.')');
     }
 }

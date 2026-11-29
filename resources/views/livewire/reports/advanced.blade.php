@@ -295,6 +295,10 @@ return new class extends Component
                 // #1872 — a null-unit todo belongs to its creator, so the todo
                 // payload is per-user. Tickets/persons keep the shared cache.
                 'uid' => $this->reportType === 'todos' ? auth()->id() : null,
+                // #1922 — `byUnit` is keyed by "name (id)" now, not the bare
+                // name; nothing bumps the version on deploy, so the key changes
+                // to keep a pre-fix payload out of the 10-minute TTL.
+                'by_unit_key' => 'name-id',
             ],
         );
 
@@ -366,7 +370,14 @@ return new class extends Component
             ->groupBy('unit_id')
             ->with('unit:id,name')
             ->get()
-            ->mapWithKeys(fn ($item) => [$item->unit->name ?? 'نامشخص' => $item->count])
+            // #1922 — the unit id keeps same-named units in separate buckets;
+            // a bare-name key silently overwrote one of them.
+            ->mapWithKeys(function ($item): array {
+                $label = $item->unit->name ?? 'نامشخص';
+                $unitId = $item->unit_id;
+
+                return [($unitId > 0 ? "{$label} ({$unitId})" : $label) => $item->count];
+            })
             ->toArray();
 
         if ($this->reportType === 'tickets') {
@@ -462,7 +473,14 @@ return new class extends Component
             ->groupBy('u_id')
             ->with('unit:id,name')
             ->get()
-            ->mapWithKeys(fn ($item) => [$item->unit?->name ?? 'نامشخص' => $item->count])
+            // #1922 — the unit id keeps same-named units in separate buckets;
+            // a bare-name key silently overwrote one of them.
+            ->mapWithKeys(function ($item): array {
+                $label = $item->unit?->name ?? 'نامشخص';
+                $unitId = $item->u_id;
+
+                return [($unitId > 0 ? "{$label} ({$unitId})" : $label) => $item->count];
+            })
             ->toArray();
 
         $details = [

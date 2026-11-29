@@ -220,7 +220,7 @@ class ReportsPayloadCacheTest extends TestCase
         app(CacheInvalidationServiceInterface::class)->increment('report_persons');
 
         $warm = Livewire::test('reports.persons');
-        $this->assertSame(2, $warm->instance()->chartPayload()['byUnit']['root-unit']);
+        $this->assertSame(2, $warm->instance()->chartPayload()['byUnit']['root-unit ('.$this->root->id.')']);
 
         // A Unit write bumps `report_units` / `unit_hierarchy`, never
         // `report_persons`; the hierarchy extra in the key is what saves us.
@@ -233,8 +233,8 @@ class ReportsPayloadCacheTest extends TestCase
         $this->assertNotSame([], $this->groupBySql($sql), 'a unit rename must run the aggregates again');
 
         $chart = $test->instance()->chartPayload();
-        $this->assertSame(2, $chart['byUnit']['renamed-root'] ?? null, 'byUnit must show the new unit name');
-        $this->assertArrayNotHasKey('root-unit', $chart['byUnit']);
+        $this->assertSame(2, $chart['byUnit']['renamed-root ('.$this->root->id.')'] ?? null, 'byUnit must show the new unit name');
+        $this->assertArrayNotHasKey('root-unit ('.$this->root->id.')', $chart['byUnit']);
     }
 
     // ------------------------------------------------------------------
@@ -402,7 +402,7 @@ class ReportsPayloadCacheTest extends TestCase
 
         $chartB = Livewire::test('reports.persons')->instance()->chartPayload();
         $this->assertSame(2, $chartB['total'], 'scope B = foreign only');
-        $this->assertSame(['foreign-unit' => 2], $chartB['byUnit'], 'scope A entries must not leak into scope B');
+        $this->assertSame(['foreign-unit ('.$this->foreign->id.')' => 2], $chartB['byUnit'], 'scope A entries must not leak into scope B');
     }
 
     public function test_paging_reuses_cached_aggregates_but_returns_the_next_page(): void
