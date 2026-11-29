@@ -143,6 +143,8 @@ trait HardwareIndexHelpers
         $lastPage = max(1, (int) ceil($this->historyTotal / $this->historyPerPage));
         $this->historyCurrentPage = min(max(1, $this->historyCurrentPage), $lastPage);
 
+        // #1925 / #2018: operator network identifiers never leave the server on
+        // this read path — mirrors HardwareAuditController::transformAudit().
         $items = $query
             ->orderByDesc('created_at')
             ->forPage($this->historyCurrentPage, $this->historyPerPage)
@@ -152,8 +154,6 @@ trait HardwareIndexHelpers
                 'action' => $h->action,
                 'source' => $h->source,
                 'changes' => $h->changes,
-                'ip_address' => $h->ip_address,
-                'user_agent' => $h->user_agent,
                 'created_at' => $h->created_at?->toIso8601String(),
                 'user' => $h->user ? [
                     'id' => $h->user->id,
