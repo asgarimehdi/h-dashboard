@@ -1397,3 +1397,82 @@ test('#1803: updateUser invents no primary when the submitted unit list is empty
     expect(DB::table('user_units')->where('user_id', $user->id)->count())->toBe(0)
         ->and($user->fresh()->primaryUnit())->toBeNull();
 });
+
+// ──────────────────────────────────────────────
+// Issue #2020 — admin-set passwords share the self-service 8-char floor
+// ──────────────────────────────────────────────
+
+test('#2020: createUser rejects a 7-character password', function () {
+    Person::create([
+        'n_code' => '9070000011',
+        'f_name' => 'کوتاه', 'l_name' => 'رمز',
+        'u_id' => $this->unit->id,
+        's_id' => 1, 't_id' => 1, 'e_id' => 1, 'r_id' => 1,
+    ]);
+    $role = Role::create(['name' => 'operator', 'label' => 'اپراتور']);
+
+    Livewire::actingAs($this->admin)
+        ->test('users.index')
+        ->call('openFormForCreate')
+        ->set('n_code', '9070000011')
+        ->set('password', '1234567')
+        ->set('role_ids', [$role->id])
+        ->call('createUser')
+        ->assertHasErrors(['password' => 'min']);
+
+    expect(User::where('n_code', '9070000011')->exists())->toBeFalse();
+});
+
+test('#2020: createUser accepts an 8-character password', function () {
+    Person::create([
+        'n_code' => '9070000012',
+        'f_name' => 'هشت', 'l_name' => 'کاراکتر',
+        'u_id' => $this->unit->id,
+        's_id' => 1, 't_id' => 1, 'e_id' => 1, 'r_id' => 1,
+    ]);
+    $role = Role::create(['name' => 'operator', 'label' => 'اپراتور']);
+
+    Livewire::actingAs($this->admin)
+        ->test('users.index')
+        ->call('openFormForCreate')
+        ->set('n_code', '9070000012')
+        ->set('password', '12345678')
+        ->set('role_ids', [$role->id])
+        ->call('createUser')
+        ->assertHasNoErrors();
+
+    $user = User::where('n_code', '9070000012')->first();
+    expect($user)->not->toBeNull()
+        ->and(Hash::check('12345678', $user->password))->toBeTrue();
+});
+
+test('#2020: admin reset (updateUser) rejects a 7-character password', function () {
+    $target = users1030Target($this->unit, '9070000013');
+    $oldHash = $target->password;
+    $role = Role::create(['name' => 'operator', 'label' => 'اپراتور']);
+
+    Livewire::actingAs($this->admin)
+        ->test('users.index')
+        ->call('edit', $target->id)
+        ->set('role_ids', [$role->id])
+        ->set('password', '1234567')
+        ->call('updateUser')
+        ->assertHasErrors(['password' => 'min']);
+
+    expect($target->fresh()->password)->toBe($oldHash);
+});
+
+test('#2020: admin reset (updateUser) accepts an 8-character password', function () {
+    $target = users1030Target($this->unit, '9070000014');
+    $role = Role::create(['name' => 'operator', 'label' => 'اپراتور']);
+
+    Livewire::actingAs($this->admin)
+        ->test('users.index')
+        ->call('edit', $target->id)
+        ->set('role_ids', [$role->id])
+        ->set('password', '12345678')
+        ->call('updateUser')
+        ->assertHasNoErrors();
+
+    expect(Hash::check('12345678', $target->fresh()->password))->toBeTrue();
+});
