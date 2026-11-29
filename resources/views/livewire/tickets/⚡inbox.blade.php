@@ -113,12 +113,19 @@ new class extends Component
     #[Computed]
     public function tickets()
     {
-        // #906: `deleted_at` is selected on purpose — `ActorLabel` tells a
-        // soft-deleted creator («کاربر غیرفعال») from a genuinely ownerless
-        // ticket («سیستم»), and `trashed()` reads that column. Without the
-        // soft-deleted rows in the result both cases resolve to `null` and are
-        // indistinguishable.
-        $query = Ticket::with(['user' => fn ($q) => \App\Support\ActorLabel::eagerLoadActor($q), 'unit:id,name']);
+        // #906: the soft-delete distinction rides on the `user` relation —
+        // `ActorLabel::eagerLoadActor()` selects `users.deleted_at` and keeps
+        // trashed users via `withoutGlobalScope(SoftDeletingScope::class)`, so a
+        // soft-deleted creator renders «کاربر غیرفعال» and a genuinely ownerless
+        // ticket renders «سیستم». `tickets` has NO soft deletes — do not add
+        // `deleted_at` to the select below.
+        //
+        // #1843: the list renders no `content`; select only what the table reads.
+        // `user_id` / `unit_id` are mandatory: the eager loads match on them and a
+        // missing FK silently nulls the relation (#1751).
+        $query = Ticket::query()
+            ->with(['user' => fn ($q) => \App\Support\ActorLabel::eagerLoadActor($q), 'unit:id,name'])
+            ->select(['id', 'ticket_code', 'subject', 'status', 'priority', 'user_id', 'unit_id']);
 
         $this->applyInboxFilters($query);
 
