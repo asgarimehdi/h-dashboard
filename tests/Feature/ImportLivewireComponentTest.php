@@ -308,6 +308,23 @@ class ImportLivewireComponentTest extends TestCase
             ->assertDontSee('PAGED-000');
     }
 
+    public function test_hardware_import_preview_cells_render_the_nested_data_payload(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['manage_hardware']);
+        $this->actingAs($user);
+
+        $csv = "n_code\tpc_name\ttype\tos\tcpu\tram\thdd\tmac\n"
+            .$user->person->n_code."\tNESTED-CELL-ROW\tSERVER-TYPE-XYZ\tWindows 11\tCPU-XYZ\t16384\tSSD-XYZ\tAA:BB:CC:DD:EE:99\n";
+
+        Livewire::test('hardware.import-hardware.import-hardware')
+            ->set('file', UploadedFile::fake()->createWithContent('hardware.csv', $csv))
+            ->call('importPreview')
+            ->assertSee('SERVER-TYPE-XYZ')
+            ->assertSee('CPU-XYZ')
+            ->assertSee('SSD-XYZ')
+            ->assertSee('AA:BB:CC:DD:EE:99');
+    }
+
     public function test_hardware_import_bulk_action_only_touches_the_current_page(): void
     {
         ['user' => $user] = $this->createUserWithUnit(['manage_hardware']);

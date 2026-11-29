@@ -3,25 +3,25 @@
 @endscope
 
 @scope('cell_n_code', $row)
-    {{ $row['n_code'] ?? '-' }}
+    {{ $row['data']['n_code'] ?? '-' }}
 @endscope
 
 @scope('cell_type', $row)
-    {{ $row['type'] ?? '-' }}
+    {{ $row['data']['type'] ?? '-' }}
 @endscope
 
 @scope('cell_cpu', $row)
-    <span class="font-mono text-xs">{{ $row['cpu'] ?? '-' }}</span>
+    <span class="font-mono text-xs">{{ $row['data']['cpu'] ?? '-' }}</span>
 @endscope
 
 @scope('cell_ram', $row)
-    {{ $row['ram'] ?? '-' }}
+    {{ $row['data']['ram'] ?? '-' }}
 @endscope
 
 @scope('cell_hdd', $row)
-    {{ $row['hdd'] ?? '-' }}
+    {{ $row['data']['hdd'] ?? '-' }}
 @endscope
 
 @scope('cell_mac', $row)
-    <span class="font-mono text-xs">{{ $row['mac'] ?? '-' }}</span>
+    <span class="font-mono text-xs">{{ $row['data']['mac'] ?? '-' }}</span>
 @endscope
