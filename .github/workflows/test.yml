@@ -3,11 +3,12 @@ name: Tests
 on:
   pull_request:
     branches: [main, beta, test]
-  # The `mutation` job below runs on PRs too (re-enabled 2026-10-25,
-  # reversing the manual-only gate from #1012) and blocks since #1502
-  # (`--min=41`): it runs in parallel with E2E, so while green it adds no
-  # wall time. A manual run executes every job, so read the mutation job's
-  # own result, not the run's overall conclusion.
+  # The `mutation-*` jobs below run on PRs too (re-enabled 2026-10-25,
+  # reversing the manual-only gate from #1012) and block since #1502
+  # (each shard keeps `--min=41`): they run in parallel with each other and
+  # with E2E, so while green they add no wall time. A manual run executes
+  # every job, so read each mutation shard's own result, not the run's
+  # overall conclusion.
   workflow_dispatch:
 
 permissions:
@@ -856,23 +857,31 @@ jobs:
           grep -qE '[0-9]+ passed' smoke-list.log
           test "${EXECUTED}" -gt 0
 
-  mutation:
-    name: Mutation Testing
-    # Runs on every PR (re-enabled 2026-10-25, reversing the manual-only
-    # gate from #1012) and blocks since #1502: each run is expensive
-    # (checkout, composer install and migrations before the single
-    # `pest --mutate` line below, ~42 minutes as of 2026-11-28 with 1004
-    # mutants), but it runs in parallel with E2E, so while it is green it
-    # adds no wall time.
-    # `--min=41` is a ratchet on the measured beta floor (41.84%,
-    # 359/858 mutants on 46f9cbc): raise it as coverage lands, never lower
-    # it without an open tracking issue.
-    # Cap 60 minutes (raised from 45 on 2026-11-28 after the job hit the
-    # 45-minute timeout on #1893; earlier raised from 30 on 2026-10-28 after
-    # #1270 and #1271).
+  # The single `mutation` job ran ~42 minutes with 1004 mutants on
+  # 2026-11-28 and twice hit its cap mid-run, so it is split into three
+  # parallel shards by source directory (2026-11-29, #2003). The shards
+  # partition `app/` — every file belongs to exactly one shard — so the
+  # mutant sets are disjoint and their union is the old single-job set.
+  #
+  # Sharding uses `--ignore=<other shards' directories>`, NOT `--class`:
+  # `--class` bypasses the repo's `@covers` scoping (the mutant count grew
+  # 1004 -> 9134) and pest-plugin-mutate then builds a `--filter` argument
+  # from every covering test, which blew past Linux's 128 KB single-argument
+  # limit (E2BIG). `--ignore` only filters the source files, so `@covers`
+  # and `--covered-only` behave exactly as in the old job.
+  #
+  # Each shard keeps `--min=41` — the measured beta floor (41.84%,
+  # 359/858 mutants on 46f9cbc, #1502) — as a starting ratchet: raise a
+  # shard's floor from its own measured score, never lower it without an
+  # open tracking issue. Blocking: a score below the threshold fails the
+  # shard and the PR. The cap is 45 minutes per shard (the old job's 60 was
+  # sized for the whole mutant set).
+  mutation-http:
+    name: Mutation Testing (HTTP)
+    # Owns app/Http, app/View, app/Policies, app/Providers, app/Exceptions
+    # and app/Observers; ignores the other two shards' directories below.
     runs-on: ubuntu-latest
-    timeout-minutes: 60
-    # Blocking: a score below the threshold fails this job and the PR.
+    timeout-minutes: 45
 
     services:
       postgres:
@@ -941,10 +950,166 @@ jobs:
 
       - name: Run mutation tests
         # @covers declarations scope mutations to tested code.
-        # `--min=41` is a ratchet on the measured beta floor (41.84% on
-        # 46f9cbc, #1502). The `=` is load-bearing: a bare `--min 41` is
-        # swallowed by Pest's coverage plugin, the gate never arms.
-        run: ./vendor/bin/pest --mutate --parallel --covered-only --min=41
+        # `--ignore` excludes the domain and support shards' directories;
+        # `--min=41` is the measured beta floor (#1502). The `=` on both
+        # options is load-bearing: a bare `--min 41` is swallowed by Pest's
+        # coverage plugin, so the gate never arms.
+        run: ./vendor/bin/pest --mutate --parallel --covered-only --min=41 --ignore='app/Models,app/Services,app/Support,app/Console,app/Jobs,app/Rules,app/Traits,app/Exports,app/Imports'
+
+  mutation-domain:
+    name: Mutation Testing (Domain)
+    # Owns app/Models and app/Services; ignores the HTTP and support shards'
+    # directories below.
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    services:
+      postgres:
+        image: postgis/postgis:16-3.4
+        env:
+          POSTGRES_PASSWORD: secret
+          POSTGRES_DB: h_dashboard_test
+        options: >
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+
+      redis:
+        image: redis:8.12.0@sha256:56a1737794e36c3ebe8a4544a8ab421af3ab1a6488fb2238aec228c404933fed
+        options: >
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 6379:6379
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.5'
+          extensions: pgsql, redis, pcntl, bcmath, zip, curl, mbstring
+          tools: composer:latest
+
+      - name: Cache Composer download cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/composer/files
+          key: composer-${{ runner.os }}-${{ hashFiles('composer.lock') }}
+          restore-keys: |
+            composer-${{ runner.os }}-
+
+      - name: Install dependencies
+        run: composer install --prefer-dist --no-interaction --no-progress
+
+      - name: Assert the lock is present and current
+        run: |
+          test -f composer.lock
+          composer validate --strict --check-lock
+          git diff --exit-code -- composer.lock
+
+      # Issue #1185: no Node, no Vite build — see mutation-http above.
+      - name: Copy .env for testing
+        run: bash scripts/build-env-testing.sh
+
+      - name: Generate application key
+        run: php artisan key:generate --env=testing
+
+      - name: Run migrations
+        run: php artisan migrate --env=testing --force
+
+      - name: Run mutation tests
+        # @covers declarations scope mutations to tested code.
+        # `--ignore` excludes the HTTP and support shards' directories.
+        # `--min=41` is the measured beta floor (#1502); the `=` on both
+        # options is load-bearing.
+        run: ./vendor/bin/pest --mutate --parallel --covered-only --min=41 --ignore='app/Http,app/View,app/Policies,app/Providers,app/Exceptions,app/Observers,app/Support,app/Console,app/Jobs,app/Rules,app/Traits,app/Exports,app/Imports'
+
+  mutation-support:
+    name: Mutation Testing (Support)
+    # Owns app/Support, app/Console, app/Jobs, app/Rules, app/Traits,
+    # app/Exports and app/Imports; ignores the HTTP and domain shards'
+    # directories below. This is the catch-all: any new `app/` subdirectory
+    # must be added to one of the three shards, or it is mutated by every
+    # shard (the ignore lists are explicit, not a default).
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    services:
+      postgres:
+        image: postgis/postgis:16-3.4
+        env:
+          POSTGRES_PASSWORD: secret
+          POSTGRES_DB: h_dashboard_test
+        options: >
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+
+      redis:
+        image: redis:8.12.0@sha256:56a1737794e36c3ebe8a4544a8ab421af3ab1a6488fb2238aec228c404933fed
+        options: >
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 6379:6379
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.5'
+          extensions: pgsql, redis, pcntl, bcmath, zip, curl, mbstring
+          tools: composer:latest
+
+      - name: Cache Composer download cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/composer/files
+          key: composer-${{ runner.os }}-${{ hashFiles('composer.lock') }}
+          restore-keys: |
+            composer-${{ runner.os }}-
+
+      - name: Install dependencies
+        run: composer install --prefer-dist --no-interaction --no-progress
+
+      - name: Assert the lock is present and current
+        run: |
+          test -f composer.lock
+          composer validate --strict --check-lock
+          git diff --exit-code -- composer.lock
+
+      # Issue #1185: no Node, no Vite build — see mutation-http above.
+      - name: Copy .env for testing
+        run: bash scripts/build-env-testing.sh
+
+      - name: Generate application key
+        run: php artisan key:generate --env=testing
+
+      - name: Run migrations
+        run: php artisan migrate --env=testing --force
+
+      - name: Run mutation tests
+        # @covers declarations scope mutations to tested code.
+        # `--ignore` excludes the HTTP and domain shards' directories.
+        # `--min=41` is the measured beta floor (#1502); the `=` on both
+        # options is load-bearing.
+        run: ./vendor/bin/pest --mutate --parallel --covered-only --min=41 --ignore='app/Http,app/View,app/Policies,app/Providers,app/Exceptions,app/Observers,app/Models,app/Services'
 
   phpstan:
     name: PHPStan Static Analysis
