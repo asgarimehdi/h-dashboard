@@ -15,7 +15,7 @@ which is worse than no hook. CI stays the only authority.
 | Layer | What runs | Why there |
 |---|---|---|
 | `pre-commit` | Pint on staged PHP files | Seconds; catches the most |
-| `pre-push` | **Full** PHPStan; tests only if `VERIFY_TESTS` names them | Deterministic with the baseline |
+| `pre-push` | **Full** PHPStan, plus the JS gates when the pushed range touches `resources/js/**` or `package*.json` (never `npm ci`); tests only if `VERIFY_TESTS` names them | Deterministic with the baseline |
 | CI | Everything | The final authority |
 
 - Hooks are **versioned** in `.githooks/` and activated with `core.hooksPath`, not
@@ -26,15 +26,24 @@ which is worse than no hook. CI stays the only authority.
 - `pre-push` runs PHPStan over the **whole project**, not the staged subset — a
   staged-only path is an analysis route CI never exercises, so errors surfacing only
   through dependencies would never be seen locally.
+- On the **first push of a new branch** there is no remote sha, so `pre-push` diffs the
+  branch from the merge-base with the base branch (`origin/beta`, then `upstream/beta`)
+  and falls back to **every tracked file matching the gate's pathspec** (PHP, or the JS
+  paths for the JS gates) when no base ref resolves (fork without `beta`, shallow
+  clone) — the gate runs instead of silently skipping. A docs-only new branch still
+  skips.
 - **Test selection is manual, never heuristic.** Livewire components are single-file
   Blade views, so no `app/… → tests/…` mapping exists. A heuristic could report green
   without ever running the failing test — an intermittently broken gate is worse than
   no gate.
-- `composer verify` reproduces CI's **test job, not the coverage gate**: CI also runs
-  `--parallel --coverage --min=80`, which needs pcov. Coverage is CI-only. It runs the
-  suite **serially** like `composer test`.
+- `composer verify` reproduces CI's **test job** and the **code checks** of the
+  `js-lint`/`js-typecheck` jobs (via `scripts/js-gates.sh`), not their `npm audit`
+  step — the advisory DB is live (§Dependency audits) and it needs the network —
+  and not the coverage gate: CI also runs `--parallel --coverage --min=80`, which
+  needs pcov. Coverage is CI-only. It runs the suite **serially** like `composer test`.
 - `composer verify:fast <paths>` is the **local TDD loop**: Pint runs on the named
-  paths only and PHPStan is skipped, announced by a banner. It is not CI-equivalent
+  paths only and PHPStan is skipped, announced by a banner; the JS gates always run
+  (they cost ~2 s). It is not CI-equivalent
   and never replaces the default before a push — `pre-push` still runs full PHPStan.
 - The preflight **exits 2** (distinct from 1) so callers can tell "your machine is
   wrong" from "your code is wrong". It resolves the effective test database from
@@ -161,7 +170,7 @@ XDEBUG_MODE=off php artisan test tests/Feature/TodoApiTest.php
 
 **Production dependency surface (#1749).** The same `lint` job runs `php scripts/assert-prod-dependency-surface.php` right after the lock check. It asserts that `laravel/boost` and `laravel/tinker` are not in `require`/lock `packages`, and that every lock `packages` entry is reachable from the `require` roots. The reachability half is the point: `composer update --lock` after moving a package in `composer.json` changes only `content-hash`, leaves the package in `packages`, and still passes `composer validate --strict --check-lock` — so production would keep installing it. `composer verify` runs the same guard as step 3d.
 
-`mutation` runs on every PR — checkout → Composer install → migrations → `pest --mutate --parallel --covered-only --min=41`, with no `npm ci` and no Vite build (#1185). It is blocking since #1502: the threshold is a ratchet on the measured beta floor (41.84%, 359/858 mutants on `46f9cbc`), chosen with a ~0.8pp noise margin, so a single flaky mutant cannot redden it while a real regression can. It still runs in parallel with `e2e`, so while green it adds no wall time. The job's `timeout-minutes: 45` is a cap, not the expected duration (~30 min typical).
+`mutation` runs on every PR — checkout → Composer install → migrations → `pest --mutate --parallel --covered-only --min=41`, with no `npm ci` and no Vite build (#1185). It is blocking since #1502: the threshold is a ratchet on the measured beta floor (41.84%, 359/858 mutants on `46f9cbc`), chosen with a ~0.8pp noise margin, so a single flaky mutant cannot redden it while a real regression can. It still runs in parallel with `e2e`, so while green it adds no wall time. The job's `timeout-minutes: 60` is a cap, not the expected duration (~42 min typical; 1004 mutants on #1893, which is what raised the cap from 45).
 
 > Derivation, re-run after any workflow change — no hand count:
 > ```bash

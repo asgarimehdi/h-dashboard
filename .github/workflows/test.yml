@@ -21,6 +21,9 @@ jobs:
   lint:
     name: Code Style (Pint)
     runs-on: ubuntu-latest
+    # A cold `pint --test` over ~700 files measured 3m43s on a green run and
+    # 4m54s on a slow one: the old 5-minute cap cancelled the job before Pint
+    # finished (#1893). This is a cap, not an expected duration.
     timeout-minutes: 10
 
     steps:
@@ -162,7 +165,7 @@ jobs:
           - 5432:5432
 
       redis:
-        image: redis:latest
+        image: redis:8.12.0@sha256:56a1737794e36c3ebe8a4544a8ab421af3ab1a6488fb2238aec228c404933fed
         options: >
           --health-cmd "redis-cli ping"
           --health-interval 10s
@@ -842,7 +845,7 @@ jobs:
           - 5432:5432
 
       redis:
-        image: redis:latest
+        image: redis:8.12.0@sha256:56a1737794e36c3ebe8a4544a8ab421af3ab1a6488fb2238aec228c404933fed
         options: >
           --health-cmd "redis-cli ping"
           --health-interval 10s
@@ -1024,7 +1027,7 @@ jobs:
           - 5432:5432
 
       redis:
-        image: redis:latest
+        image: redis:8.12.0@sha256:56a1737794e36c3ebe8a4544a8ab421af3ab1a6488fb2238aec228c404933fed
         options: >
           --health-cmd "redis-cli ping"
           --health-interval 10s
@@ -1152,7 +1155,7 @@ jobs:
           - 5432:5432
 
       redis:
-        image: redis:latest
+        image: redis:8.12.0@sha256:56a1737794e36c3ebe8a4544a8ab421af3ab1a6488fb2238aec228c404933fed
         options: >
           --health-cmd "redis-cli ping"
           --health-interval 10s
@@ -1255,15 +1258,17 @@ jobs:
     # Runs on every PR (re-enabled 2026-10-25, reversing the manual-only
     # gate from #1012) and blocks since #1502: each run is expensive
     # (checkout, composer install and migrations before the single
-    # `pest --mutate` line below, ~30 minutes as of 2026-10-28), but it
-    # runs in parallel with E2E, so while it is green it adds no wall time.
+    # `pest --mutate` line below, ~42 minutes as of 2026-11-28 with 1004
+    # mutants), but it runs in parallel with E2E, so while it is green it
+    # adds no wall time.
     # `--min=41` is a ratchet on the measured beta floor (41.84%,
     # 359/858 mutants on 46f9cbc): raise it as coverage lands, never lower
     # it without an open tracking issue.
-    # Cap 45 minutes (raised from 30 on 2026-10-28 after the job hit the
-    # 30-minute timeout on #1270 and #1271).
+    # Cap 60 minutes (raised from 45 on 2026-11-28 after the job hit the
+    # 45-minute timeout on #1893; earlier raised from 30 on 2026-10-28 after
+    # #1270 and #1271).
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     # Blocking: a score below the threshold fails this job and the PR.
 
     services:
@@ -1281,7 +1286,7 @@ jobs:
           - 5432:5432
 
       redis:
-        image: redis:latest
+        image: redis:8.12.0@sha256:56a1737794e36c3ebe8a4544a8ab421af3ab1a6488fb2238aec228c404933fed
         options: >
           --health-cmd "redis-cli ping"
           --health-interval 10s
@@ -1407,7 +1412,7 @@ jobs:
           - 5432:5432
 
       redis:
-        image: redis:latest
+        image: redis:8.12.0@sha256:56a1737794e36c3ebe8a4544a8ab421af3ab1a6488fb2238aec228c404933fed
         options: >
           --health-cmd "redis-cli ping"
           --health-interval 10s
