@@ -7,12 +7,11 @@ use Tests\TestCase;
 /**
  * Issue #1294 — `.env.testing` is built in ONE place.
  *
- * The same seven-line block used to be copy-pasted into every consuming job
- * of `.github/workflows/test.yml` — five since the mutation split (`test`,
- * `mutation-http`, `mutation-domain`, `mutation-support`, `test-php86`).
- * One of those jobs is `continue-on-error`, so a re-introduced copy would
- * keep it green while the single source silently went stale. Colour is not
- * evidence; this text guard is what turns a regression red.
+ * The same seven-line block used to be copy-pasted into three jobs of
+ * `.github/workflows/test.yml` (`test`, `mutation`, `test-php86`). Two of those
+ * jobs are `continue-on-error`, so a re-introduced copy would keep them green
+ * while the single source silently went stale. Colour is not evidence; this
+ * text guard is what turns a regression red.
  *
  * Known limit (accepted): the third assertion is a plain substring count, so a
  * future job that mentions that value in a comment for an unrelated reason
@@ -20,16 +19,16 @@ use Tests\TestCase;
  */
 class EnvPrepWiringTest extends TestCase
 {
-    public function test_the_env_testing_prep_lives_in_one_script_and_is_wired_into_all_five_jobs(): void
+    public function test_the_env_testing_prep_lives_in_one_script_and_is_wired_into_all_three_jobs(): void
     {
         $workflow = (string) file_get_contents(base_path('.github/workflows/test.yml'));
         $sweep = (string) file_get_contents(base_path('.github/workflows/theme-sweep-35.yml'));
         $script = (string) file_get_contents(base_path('scripts/build-env-testing.sh'));
 
         $this->assertSame(
-            5,
+            3,
             substr_count($workflow, 'run: bash scripts/build-env-testing.sh'),
-            'all five consuming jobs (test, mutation-http, mutation-domain, mutation-support, test-php86) must call the single script'
+            'all three consuming jobs (test, mutation, test-php86) must call the single script'
         );
 
         $this->assertSame(
