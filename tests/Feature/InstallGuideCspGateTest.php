@@ -193,9 +193,9 @@ class InstallGuideCspGateTest extends TestCase
 
     public function test_every_env_template_exposes_the_key_at_its_report_only_default(): void
     {
-        // The guide copies the pgsql template; mysql carries it for parity.
-        // `.env.example` already had it and must not drift either.
-        foreach (['.env.example.pgsql', '.env.example.mysql', '.env.example'] as $template) {
+        // The guide copies the pgsql template; `.env.example` must not drift either.
+        // (The MySQL template went with the dead MySQL path — issue #1986.)
+        foreach (['.env.example.pgsql', '.env.example'] as $template) {
             $contents = file_get_contents(base_path($template));
 
             $this->assertIsString($contents, "{$template} must be readable");
