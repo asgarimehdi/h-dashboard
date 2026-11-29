@@ -551,10 +551,11 @@ It must print `content-security-policy:` — **never**
 present (the middleware emits it in both modes). Then repeat the 13.1 walk with
 the browser devtools console open: zero `Content-Security-Policy` errors.
 
-> The check has to hit a **200 web route**. `curl -I http://<host>/` proves
-> nothing: `/` answers with the auth 302, which is produced *before*
-> `SecurityHeaders` runs and carries none of the six headers (see the table in
-> `docs/agents/api-auth.md:76`).
+> The check has to hit a **200 web route**. `curl -I http://<host>/` now emits the header
+> too — since #2006 the exception renderer applies the same six headers to the auth 302 —
+> but a 302 proves only that the header is emitted, not that a rendered page works under it.
+> Keep `/login` (200) for the mode check and §13.1 for the console walk (see the table in
+> `docs/agents/api-auth.md:86`).
 
 **Rollback:** set `CSP_ENFORCING=false` and re-run
 `php artisan config:clear && php artisan optimize` — no web-server restart is

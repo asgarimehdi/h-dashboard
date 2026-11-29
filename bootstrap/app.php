@@ -17,6 +17,7 @@ use Sentry\Laravel\Integration;
 use Spatie\Permission\Middleware\PermissionMiddleware;
 use Spatie\Permission\Middleware\RoleMiddleware;
 use Spatie\Permission\Middleware\RoleOrPermissionMiddleware;
+use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 
 return Application::configure(basePath: dirname(__DIR__))
@@ -160,6 +161,21 @@ return Application::configure(basePath: dirname(__DIR__))
     ->withExceptions(function (Exceptions $exceptions) {
         $exceptions->shouldRenderJsonWhen(function ($request) {
             return $request->is('api/*') || $request->expectsJson();
+        });
+
+        // #2006: a response the exception handler renders never reaches
+        // SecurityHeaders (the guest auth 302, a router-level 404/405, a CSRF
+        // 419, a 429, a 500 raised before the web group or at bootstrap).
+        // Re-apply the same six headers here. The nonce is always fresh: these
+        // pages carry no nonce-bearing tag (Laravel's default error page inlines
+        // two <style> blocks with no nonce, so an enforcing CSP only costs the
+        // error page its styling — report-only, the default, is unaffected).
+        $exceptions->respond(function (Response $response, Throwable $e, Request $request) {
+            if ($request->is('api/*')) {
+                return $response; // #1567: the api group deliberately has none
+            }
+
+            return SecurityHeaders::apply($response, SecurityHeaders::freshNonce());
         });
 
         // Custom handling for NotFoundHttpException to return clean 404 responses
