@@ -3,7 +3,10 @@
 use App\Http\Middleware\SecurityHeaders;
 use App\Support\CspPolicy;
 use Database\Seeders\PermissionSeeder;
+use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Route;
+use Illuminate\Testing\TestResponse;
 use Livewire\Features\SupportScriptsAndAssets\SupportScriptsAndAssets;
 use Livewire\Mechanisms\FrontendAssets\FrontendAssets;
 use Tests\Support\Concerns\InteractsWithTestSetup;
@@ -473,4 +476,115 @@ test('head tags with an inline payload carry the CSP nonce from the header (#128
             expect($tag)->toContain('nonce="'.$headerNonce.'"');
         }
     }
+});
+
+// ── #2006: exception-rendered responses ──────────────────────────────────
+//
+// SecurityHeaders only runs on responses that pass through the web group. A
+// response the exception handler renders before that point — the guest auth
+// 302, a router-level 404, a 500 raised in an earlier pipe or at bootstrap —
+// used to ship with none of the six headers. The exception renderer in
+// bootstrap/app.php (`$exceptions->respond`) now applies them. A 403 and a
+// controller-thrown 500 are *already* covered today (the exception is rendered
+// inside the pipeline, so the rendered response unwinds back out through
+// SecurityHeaders); those two tests are pins, not reproductions.
+
+/** #2006: the six headers as a set, on any response. */
+function assertSixSecurityHeaders(TestResponse $response): void
+{
+    $response->assertHeader('X-Content-Type-Options', 'nosniff');
+    $response->assertHeader('X-Frame-Options', 'DENY');
+    $response->assertHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    $response->assertHeader('Reporting-Endpoints', 'csp-endpoint="/csp-report"');
+    $response->assertHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    $csp = (string) ($response->baseResponse->headers->get('Content-Security-Policy-Report-Only')
+        ?? $response->baseResponse->headers->get('Content-Security-Policy'));
+    expect($csp)->toContain("'nonce-");
+}
+
+test('a guest auth redirect carries all six security headers (#2006)', function () {
+    $response = $this->get('/');
+
+    $response->assertStatus(302);
+    assertSixSecurityHeaders($response);
+});
+
+test('a router-level 404 carries all six security headers (#2006)', function () {
+    $response = $this->get('/definitely-not-a-route-2006');
+
+    $response->assertNotFound();
+    assertSixSecurityHeaders($response);
+});
+
+test('a 500 raised before the web group carries all six security headers (#2006)', function () {
+    $this->app->make(Kernel::class)->prependMiddleware(new class
+    {
+        public function handle($request, Closure $next)
+        {
+            throw new RuntimeException('boom before the web group');
+        }
+    });
+
+    $response = $this->get('/login');
+
+    $response->assertStatus(500);
+    assertSixSecurityHeaders($response);
+});
+
+test('the exception-path CSP is enforcing when csp.enforcing is true (#2006)', function () {
+    config(['csp.enforcing' => true]);
+
+    $response = $this->get('/definitely-not-a-route-2006');
+
+    $response->assertNotFound();
+    $response->assertHeader('Content-Security-Policy');
+    $response->assertHeaderMissing('Content-Security-Policy-Report-Only');
+    expect((string) $response->baseResponse->headers->get('Content-Security-Policy'))->toContain("'nonce-");
+});
+
+test('the exception-path nonce is fresh per request (#2006)', function () {
+    $extract = fn (TestResponse $response): ?string => preg_match(
+        "/'nonce-([^']+)'/",
+        (string) $response->baseResponse->headers->get('Content-Security-Policy-Report-Only'),
+        $m
+    ) ? $m[1] : null;
+
+    $nonce1 = $extract($this->get('/definitely-not-a-route-2006'));
+    $nonce2 = $extract($this->get('/definitely-not-a-route-2006'));
+
+    expect($nonce1)->toBeString();
+    expect($nonce2)->toBeString();
+    expect($nonce2)->not->toBe($nonce1);
+});
+
+test('a controller-thrown 500 keeps all six security headers (pin, #2006)', function () {
+    Route::middleware('web')->get('/__security-headers/boom', function () {
+        throw new RuntimeException('boom inside the pipeline');
+    });
+
+    $response = $this->get('/__security-headers/boom');
+
+    $response->assertStatus(500);
+    assertSixSecurityHeaders($response);
+});
+
+test('a permission-denied 403 keeps all six security headers (pin, #2006)', function () {
+    $this->seed(PermissionSeeder::class);
+    $this->seedLookupTables();
+    $result = $this->createUserWithUnit([]);
+    $this->actingAs($result['user']);
+
+    $response = $this->get('/users');
+
+    $response->assertForbidden();
+    assertSixSecurityHeaders($response);
+});
+
+test('api exception responses keep no security headers (#1567 preserved)', function () {
+    $response = $this->getJson('/api/definitely-not-a-route-2006');
+
+    $response->assertNotFound();
+    $response->assertHeaderMissing('X-Frame-Options');
+    $response->assertHeaderMissing('Content-Security-Policy-Report-Only');
+    $response->assertHeaderMissing('Referrer-Policy');
 });

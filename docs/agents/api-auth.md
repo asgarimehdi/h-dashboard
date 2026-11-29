@@ -81,12 +81,13 @@ Sanctum middleware semantics: **`ability:a,b` = ANY one of them**, **`abilities:
 
 `App\Http\Middleware\SecurityHeaders` is appended to the **`web` middleware group** in
 `bootstrap/app.php` (after the default stack; only `RequestId` sits inside it). Coverage is
-therefore a property of that group and of the middleware's position in it — four distinct layers:
+therefore a property of that group and of the middleware's position in it — five distinct layers:
 
 | What the client requested | Layer | Headers present |
 |---|---|---|
 | A web response that enters the group — `GET /login` 200, and controller errors such as `abort(404)` or a thrown 500 (rendered inside the pipeline, so the rendered response unwinds back out through the middleware) | app — `SecurityHeaders` | **all six**: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, `Content-Security-Policy` (enforcing) or `Content-Security-Policy-Report-Only` (default), `Reporting-Endpoints: csp-endpoint="/csp-report"`, `Strict-Transport-Security: max-age=31536000; includeSubDomains` |
-| A response produced **before** the middleware runs — the auth `302 → /login`, a CSRF `419`, a router-level `404`/`405`, and `GET /up` 200 | app — `web` group ordering; `/up` is outside the group | **none of the six** |
+| A response rendered **before** `SecurityHeaders` runs — the auth `302 → /login`, an `AuthenticateSession` invalidation, a CSRF `419`, a `429`, a router-level `404`/`405`, and a `500` raised in an earlier pipe or during bootstrap | app — `SecurityHeaders` never ran, so `$exceptions->respond()` in `bootstrap/app.php` applies the same six headers with a **fresh** nonce (#2006) | **all six**. The nonce matches no tag: Laravel's default error page inlines two `<style>` blocks without one, so under `CSP_ENFORCING=true` the error page renders unstyled (report-only, the default, is unaffected) |
+| `GET /up` 200 | outside the `web` group **and** outside the exception path | **none of the six** |
 | `/api/*` | app — `api` group, where `SecurityHeaders` is **not** registered | `X-Request-Id` only (#1068). Deliberate exception: `GET /api/tickets/{ticket}/attachments/{attachment}` sets `Cache-Control: private, no-store, max-age=0`, `X-Content-Type-Options: nosniff` and `X-Frame-Options: DENY` itself (`TicketAttachmentController::DOWNLOAD_HEADERS`) — the inline jpg/jpeg/png/pdf attachment is the only browser-rendered document on the API, so XFO is the one header that does real work there |
 | Static assets — `/build/assets`, and the regex locations `/js`, `/css`, `/icons`, `/fonts` | **nginx** | `X-Content-Type-Options: nosniff` via `add_header` in `install-guid.md` (§ static assets, ~lines 262–291); repeated per location because `add_header` does not inherit, and pinned by `InstallGuideNginxConfigTest`. **No `X-Frame-Options`** (#1571): assets are never framing targets, and nginx `add_header` appends rather than replaces, so a value here would ship beside the middleware's `DENY` as a duplicate — the single `X-Frame-Options` a browser sees on web responses comes from the app |
 
@@ -99,9 +100,12 @@ nonce: `'unsafe-inline'` is gone from `script-src`/`style-src`; `'unsafe-eval'` 
 
 > **Do not add `X-XSS-Protection`** — replaced by CSP. The old header is removed.
 
-> **The old "all responses" claim was wrong twice over:** the `web` group does not cover
-> responses generated before `SecurityHeaders` runs, and `/api/*` never runs it at all. Layer
-> nginx on top and the header set also differs per location.
+> **The old "all responses" claim was wrong twice over:** the `web` group did not cover
+> responses generated before `SecurityHeaders` runs, and `/api/*` never runs it at all. #2006
+> closed the exception half — the exception renderer now applies the same six headers to the
+> auth 302, a CSRF 419, a 429, a router-level 404/405, and a 500 raised before the `web` group
+> or at bootstrap. What remains uncovered: `GET /up`, `/api/*`, static assets (nginx), and any
+> non-exception response produced outside the `web` group.
 
 ### CSP violation reporting (issue #742)
 

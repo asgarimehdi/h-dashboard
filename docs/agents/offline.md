@@ -182,8 +182,8 @@ after a hard load of each page:
   template to `map-layers.js`. OSM requires "© OpenStreetMap contributors"; this is an
   attribution-policy violation while OSM tiles are in use. Phase 2 must decide the
   self-hosted server's attribution text and data licence.
-- **CSP is Report-Only** (`app/Http/Middleware/SecurityHeaders.php:35`; the enforcing
-  branch is `:33`): `img-src 'self' data: blob: https:` and `connect-src 'self'`. `https`
+- **CSP is Report-Only** (`app/Http/Middleware/SecurityHeaders.php:47`; the enforcing
+  branch is `:45`): `img-src 'self' data: blob: https:` and `connect-src 'self'`. `https`
   tiles pass today, but an `http` tile is only reported; if CSP is ever enforced, `http`
   tiles and the geocoding fetch to `127.0.0.1:8088` are blocked. The exact header is
   pinned in `tests/Feature/SecurityHeadersMiddlewareTest.php:35` — changing it breaks the
@@ -220,4 +220,4 @@ retired in #1508) — and acceptance is "zero requests to
 `tile.openstreetmap.org`", not "the map rendered". The preferred topology is a
 same-origin proxy (`TILE_URL_TEMPLATE=/tiles/{z}/{x}/{y}.png` with an nginx
 `proxy_pass`) so the future `img-src 'self'` CSP, HTTPS pages and HSTS
-(`SecurityHeaders.php:39`) stay consistent.
+(`SecurityHeaders.php:51`) stay consistent.

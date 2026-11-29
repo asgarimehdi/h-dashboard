@@ -76,7 +76,7 @@ Counts are **method** counts; `php artisan test <file> --list-tests` prints one 
 | `tests/Feature/UnitsExportTest.php` | 25 | Units Excel export (8 columns incl. «شهرستان») |
 | `tests/Feature/SyncZabbixObservabilityTest.php` | 10 | `zabbix_sync_logs` rows and the dashboard banner (#740) |
 | `tests/Unit/PersianNormalizerTest.php` | 11 | `normalizeForSearch`, `escapeLikeWildcards`, `normalizeForQuery` |
-| `tests/Feature/SecurityHeadersMiddlewareTest.php` | 12 | Headers incl. `Reporting-Endpoints`; CSP report bodies |
+| `tests/Feature/SecurityHeadersMiddlewareTest.php` | 33 | Headers incl. `Reporting-Endpoints`; CSP report bodies; exception-path headers (#2006) |
 | `tests/Feature/Jobs/JobsTest.php` | 21 | Archive / clean / generate jobs |
 | `tests/Feature/MaintenanceLivewireTest.php` | 21 | Maintenance schedule CRUD |
 | `tests/Unit/ZabbixAdapterTest.php` | 10 | `ZabbixResult` failure classification with a stub client (#741) |
