@@ -19,6 +19,7 @@ async function makeGauge() {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.resetModules();
 });
@@ -95,5 +96,116 @@ describe('signalGauge dashOffset', () => {
 
     gauge.signal = 50;
     expect(gauge.dashOffset).toBeCloseTo(Math.PI * 45);
+  });
+});
+
+// #1914: the wireless poller must honour Page Visibility. These tests run the
+// real `setupZabbixPoller()` against a fake `document` so the timer/listener
+// lifecycle is observed, not just the source text.
+function makeDocument({ visibility = 'visible', block = '["1"]' } = {}) {
+  const listeners = new Map();
+
+  return {
+    visibilityState: visibility,
+    block,
+    getElementById(id) {
+      return id === 'wireless-item-ids' && this.block != null ? { textContent: this.block } : null;
+    },
+    addEventListener(type, callback) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(callback);
+    },
+    removeEventListener(type, callback) {
+      listeners.get(type)?.delete(callback);
+    },
+    dispatch(type) {
+      for (const callback of [...(listeners.get(type) || [])]) callback();
+    },
+    listenerCount(type) {
+      return listeners.get(type)?.size ?? 0;
+    },
+  };
+}
+
+async function setupPoller(doc) {
+  const fetchMock = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({}) }));
+  vi.stubGlobal('window', {});
+  vi.stubGlobal('document', doc);
+  vi.stubGlobal('localStorage', { getItem: () => null });
+  vi.stubGlobal('fetch', fetchMock);
+
+  const { setupZabbixPoller } = await import('../../resources/js/zabbix-gauges.js');
+  setupZabbixPoller();
+
+  return fetchMock;
+}
+
+async function flush() {
+  await vi.advanceTimersByTimeAsync(0);
+}
+
+describe('setupZabbixPoller visibility', () => {
+  it('does not fetch or schedule a timer when the tab is hidden at setup', async () => {
+    vi.useFakeTimers();
+    const doc = makeDocument({ visibility: 'hidden' });
+
+    const fetchMock = await setupPoller(doc);
+    await flush();
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('fetches once and schedules one timer on hidden → visible', async () => {
+    vi.useFakeTimers();
+    const doc = makeDocument({ visibility: 'hidden' });
+
+    const fetchMock = await setupPoller(doc);
+    doc.visibilityState = 'visible';
+    doc.dispatch('visibilitychange');
+    await flush();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(1);
+  });
+
+  it('stops the timer on visible → hidden without fetching again', async () => {
+    vi.useFakeTimers();
+    const doc = makeDocument({ visibility: 'visible' });
+
+    const fetchMock = await setupPoller(doc);
+    await flush();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(1);
+
+    doc.visibilityState = 'hidden';
+    doc.dispatch('visibilitychange');
+    await flush();
+
+    expect(vi.getTimerCount()).toBe(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('removes the previous visibility listener before the no-gauges early return', async () => {
+    vi.useFakeTimers();
+    const doc = makeDocument({ visibility: 'visible' });
+
+    const fetchMock = await setupPoller(doc);
+    await flush();
+    expect(doc.listenerCount('visibilitychange')).toBe(1);
+
+    // Navigation to a page without gauges: the poller re-runs, hits the
+    // `#wireless-item-ids` guard, and must still tear the old listener down.
+    doc.block = null;
+    const { setupZabbixPoller } = await import('../../resources/js/zabbix-gauges.js');
+    setupZabbixPoller();
+
+    expect(doc.listenerCount('visibilitychange')).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+
+    doc.visibilityState = 'visible';
+    doc.dispatch('visibilitychange');
+    await flush();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

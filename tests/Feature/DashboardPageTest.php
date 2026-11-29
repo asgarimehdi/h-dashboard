@@ -128,6 +128,11 @@ test('dashboard with an active interval does not call $wire.mount()', function (
     $factory = (string) file_get_contents(resource_path('js/app-components.js'));
     $this->assertStringContainsString('this.$wire.refreshStats()', $factory);
     $this->assertStringNotContainsString('$wire.mount()', $factory);
+
+    // #1914: a hidden tab must not poll; the factory owns the listener.
+    $this->assertStringContainsString("document.addEventListener('visibilitychange'", $factory);
+    $this->assertStringContainsString("document.removeEventListener('visibilitychange'", $factory);
+    $this->assertStringContainsString("document.visibilityState === 'hidden'", $factory);
 });
 
 test('refreshStats re-runs the aggregation after invalidation', function () {

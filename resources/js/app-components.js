@@ -321,18 +321,63 @@ export function registerAppComponents(Alpine) {
     interval: 0,
     /** @type {any} */
     timer: null,
+    /** @type {(() => void) | null} */
+    _onVisibility: null,
 
     init() {
       this.interval = parseInt(this.$el.dataset.interval || '0', 10) || 0;
-      if (this.interval > 0) {
-        this.timer = setInterval(() => this.$wire.refreshStats(), this.interval);
+      if (this.interval <= 0) {
+        return;
+      }
+
+      if (this._onVisibility) {
+        document.removeEventListener('visibilitychange', this._onVisibility);
+      }
+      this._onVisibility = this.handleVisibilityChange.bind(this);
+      document.addEventListener('visibilitychange', this._onVisibility);
+
+      // #1914: no immediate refresh on init — the page was just rendered.
+      if (document.visibilityState === 'visible') {
+        this.scheduleTimer();
       }
     },
 
-    destroy() {
+    scheduleTimer() {
+      if (this.timer || this.interval <= 0) {
+        return;
+      }
+      this.timer = setInterval(() => this.$wire.refreshStats(), this.interval);
+    },
+
+    stopTimer() {
       if (this.timer) {
         clearInterval(this.timer);
         this.timer = null;
+      }
+    },
+
+    handleVisibilityChange() {
+      if (this.interval <= 0) {
+        return;
+      }
+      if (document.visibilityState === 'hidden') {
+        this.stopTimer();
+
+        return;
+      }
+      if (this.timer) {
+        return;
+      }
+      this.scheduleTimer();
+      // One immediate refresh on return: the numbers may be hours old.
+      this.$wire.refreshStats();
+    },
+
+    destroy() {
+      this.stopTimer();
+      if (this._onVisibility) {
+        document.removeEventListener('visibilitychange', this._onVisibility);
+        this._onVisibility = null;
       }
     },
   }));
