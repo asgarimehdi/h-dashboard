@@ -77,6 +77,55 @@ class HardwareApiTest extends TestCase
             ->assertJsonStructure(['data', 'meta']);
     }
 
+    public function test_index_eager_loads_select_only_the_columns_the_response_uses(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['manage_hardware']);
+        $person = Person::first();
+        Hardware::create(['n_code' => $person->n_code, 'pc_name' => 'PC-NARROW', 'type' => 'desktop']);
+
+        $token = $this->createApiToken($user, ['hardware:read']);
+
+        DB::flushQueryLog();
+        DB::enableQueryLog();
+        $this->apiGet('/api/hardware', $token)->assertStatus(200);
+        $log = collect(DB::getQueryLog())->pluck('query');
+        DB::disableQueryLog();
+
+        $personSql = $log->first(fn (string $sql): bool => str_starts_with($sql, 'select ')
+            && str_contains($sql, ' from "persons"')
+            && str_contains($sql, '"persons"."n_code" in'));
+        $unitSql = $log->first(fn (string $sql): bool => str_starts_with($sql, 'select ')
+            && str_contains($sql, ' from "units"')
+            && str_contains($sql, '"units"."id" in'));
+
+        $this->assertNotNull($personSql, 'person eager-load query not found');
+        $this->assertNotNull($unitSql, 'unit eager-load query not found');
+
+        preg_match('/^select (.+?) from "persons"/s', (string) $personSql, $pm);
+        $personColumns = array_map(fn (string $c): string => trim($c, ' "'), explode(',', $pm[1]));
+        sort($personColumns);
+        $this->assertSame(['f_name', 'id', 'l_name', 'n_code', 'u_id'], $personColumns);
+
+        preg_match('/^select (.+?) from "units"/s', (string) $unitSql, $um);
+        $unitColumns = array_map(fn (string $c): string => trim($c, ' "'), explode(',', $um[1]));
+        sort($unitColumns);
+        $this->assertSame(['id', 'name'], $unitColumns);
+    }
+
+    public function test_index_person_payload_survives_narrowed_eager_load(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['manage_hardware']);
+        $person = Person::first();
+        Hardware::create(['n_code' => $person->n_code, 'pc_name' => 'PC-PERSON', 'type' => 'desktop']);
+
+        $token = $this->createApiToken($user, ['hardware:read']);
+        $this->apiGet('/api/hardware', $token)
+            ->assertStatus(200)
+            ->assertJsonPath('data.0.person.n_code', $person->n_code)
+            ->assertJsonPath('data.0.person.name', trim($person->f_name.' '.$person->l_name))
+            ->assertJsonPath('data.0.person.unit', $unit->name);
+    }
+
     public function test_user_can_create_hardware(): void
     {
         ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['manage_hardware']);
@@ -90,7 +139,9 @@ class HardwareApiTest extends TestCase
         ], $token);
 
         $response->assertStatus(201)
-            ->assertJson(['success' => true]);
+            ->assertJson(['success' => true])
+            ->assertJsonPath('data.person.n_code', $person->n_code)
+            ->assertJsonPath('data.person.unit', $unit->name);
         $this->assertDatabaseHas('hardwares', ['pc_name' => 'New PC']);
     }
 
@@ -108,6 +159,9 @@ class HardwareApiTest extends TestCase
 
         $response->assertStatus(200);
         $this->assertDatabaseHas('hardwares', ['id' => $hardware->id, 'cpu' => 'Intel i7', 'ram' => '16GB', 'pc_name' => 'Original PC']);
+
+        $response->assertJsonPath('data.person.n_code', $person->n_code)
+            ->assertJsonPath('data.person.unit', $unit->name);
     }
 
     public function test_user_can_update_hardware_n_code(): void
@@ -150,7 +204,9 @@ class HardwareApiTest extends TestCase
         $response = $this->apiGet("/api/hardware/{$hardware->id}", $token);
 
         $response->assertStatus(200)
-            ->assertJson(['data' => ['pc_name' => 'PC-001']]);
+            ->assertJson(['data' => ['pc_name' => 'PC-001']])
+            ->assertJsonPath('data.person.n_code', $person->n_code)
+            ->assertJsonPath('data.person.unit', $unit->name);
     }
 
     public function test_user_can_delete_hardware(): void
