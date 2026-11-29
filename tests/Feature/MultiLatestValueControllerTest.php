@@ -10,6 +10,7 @@ use Database\Seeders\PermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Http;
 use Tests\Support\Concerns\InteractsWithApiTokens;
 use Tests\Support\Concerns\InteractsWithTestSetup;
 use Tests\TestCase;
@@ -229,6 +230,21 @@ class MultiLatestValueControllerTest extends TestCase
 
         $response->assertStatus(503)
             ->assertJsonPath('error', 'Service temporarily unavailable');
+    }
+
+    public function test_a_malformed_upstream_reply_maps_to_503_and_is_not_cached(): void
+    {
+        // #1845: no mock — the real Http → ZabbixService → ServiceZabbixClient
+        // chain must turn the malformed envelope into the 503 contract, and
+        // the failed compute must not write anything to the cache.
+        config(['services.zabbix.url' => 'http://zabbix.local/api_json_rpc.php', 'services.zabbix.token' => 'test-token']);
+        Http::fake(['http://zabbix.local/api_json_rpc.php' => Http::response(['jsonrpc' => '2.0', 'id' => 1], 200)]);
+
+        $response = $this->apiGet('/api/zabbix/multi-latest?item_ids[]=123', $this->authUser());
+
+        $response->assertStatus(503)
+            ->assertJsonPath('error', 'Service temporarily unavailable');
+        $this->assertNull(Cache::get('multi_latest_123'));
     }
 
     // -----------------------------------------------------------

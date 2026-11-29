@@ -191,4 +191,43 @@ class ZabbixServiceTest extends TestCase
 
         $service->testApiConnection();
     }
+
+    public function test_get_latest_values_throws_when_result_key_is_missing(): void
+    {
+        Http::fake([
+            'http://zabbix.local/api_json_rpc.php' => Http::response(['jsonrpc' => '2.0', 'id' => 1], 200),
+        ]);
+
+        try {
+            (new ZabbixService)->getLatestValues(['1', '2']);
+            $this->fail('A 200 envelope without a result key must not be treated as success.');
+        } catch (\Throwable $e) {
+            $this->assertNotInstanceOf(\ErrorException::class, $e, 'The guard must throw its own exception, not a PHP-warning ErrorException.');
+            $this->assertStringContainsString('unexpected response', $e->getMessage());
+        }
+    }
+
+    public function test_get_latest_values_throws_when_result_is_not_an_array(): void
+    {
+        Http::fake([
+            'http://zabbix.local/api_json_rpc.php' => Http::response(['jsonrpc' => '2.0', 'result' => 'boom', 'id' => 1], 200),
+        ]);
+
+        try {
+            (new ZabbixService)->getLatestValues(['1']);
+            $this->fail('A non-array result must not be treated as success.');
+        } catch (\Throwable $e) {
+            $this->assertNotInstanceOf(\ErrorException::class, $e);
+            $this->assertStringContainsString('unexpected response', $e->getMessage());
+        }
+    }
+
+    public function test_get_latest_values_returns_all_nulls_for_an_empty_result(): void
+    {
+        Http::fake([
+            'http://zabbix.local/api_json_rpc.php' => Http::response(['jsonrpc' => '2.0', 'result' => [], 'id' => 1], 200),
+        ]);
+
+        $this->assertSame(['1' => null, '2' => null], (new ZabbixService)->getLatestValues(['1', '2']));
+    }
 }
