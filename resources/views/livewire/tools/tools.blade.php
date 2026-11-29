@@ -28,7 +28,14 @@ return new class extends Component
     {
         $this->authorize('manage_users');
         $accessibleIds = app(\App\Services\AccessService::class)->accessibleUnitIds();
-        $userIds = User::whereHas('person', fn ($q) => $q->whereIn('u_id', $accessibleIds))->pluck('id')->toArray();
+        $userIds = User::query()
+            ->withTrashed()
+            ->where(function ($q) use ($accessibleIds) {
+                $q->whereHas('person', fn ($p) => $p->whereIn('u_id', $accessibleIds))
+                    ->orWhereHas('units', fn ($u) => $u->whereIn('units.id', $accessibleIds));
+            })
+            ->pluck('id')
+            ->toArray();
 
         // Issue #1348: versioned read — 60 seconds is 1 minute. Both input
         // lists ride in the extra as order-independent hashes (the raw lists

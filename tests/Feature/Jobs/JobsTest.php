@@ -229,6 +229,163 @@ class JobsTest extends TestCase
         ]);
     }
 
+    // ── Sweeps cover soft-deleted and user_units-only accounts (#1887) ──
+    //
+    // `users` keeps the row on soft delete (SoftDeletes), so the retention
+    // sweeps must reach it with `withTrashed()`. Unit attribution is either
+    // `person.u_id` or a `user_units` membership row (any role, primary or
+    // not) — the same union the Tools page counters use (#950).
+
+    public function test_clean_notifications_job_org_wide_cleans_soft_deleted_user(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit();
+        $this->seedNotifications($user->id);
+        $user->delete();
+
+        $this->assertSoftDeleted('users', ['id' => $user->id]);
+
+        $result = (new CleanNotificationsJob(7, []))->handle();
+
+        $this->assertSame(1, $result);
+        $this->assertDatabaseMissing('notifications', [
+            'user_id' => $user->id, 'title' => 'Old notification',
+        ]);
+        $this->assertDatabaseHas('notifications', [
+            'user_id' => $user->id, 'title' => 'Recent notification',
+        ]);
+    }
+
+    public function test_archive_activity_logs_job_org_wide_cleans_soft_deleted_user(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit();
+        $this->seedActivityLogs($user->id);
+        $user->delete();
+
+        $this->assertSoftDeleted('users', ['id' => $user->id]);
+
+        $result = (new ArchiveActivityLogsJob(90, []))->handle();
+
+        $this->assertSame(1, $result);
+        $this->assertDatabaseMissing('activity_logs', [
+            'user_id' => $user->id, 'description' => 'Old log',
+        ]);
+        $this->assertDatabaseHas('activity_logs', [
+            'user_id' => $user->id, 'description' => 'Recent log',
+        ]);
+    }
+
+    public function test_clean_notifications_job_scoped_cleans_user_units_member_with_null_person_unit(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit();
+        $user->person->update(['u_id' => null]);
+        $this->seedNotifications($user->id);
+
+        $result = (new CleanNotificationsJob(7, [$unit->id]))->handle();
+
+        $this->assertSame(1, $result);
+        $this->assertDatabaseMissing('notifications', [
+            'user_id' => $user->id, 'title' => 'Old notification',
+        ]);
+        $this->assertDatabaseHas('notifications', [
+            'user_id' => $user->id, 'title' => 'Recent notification',
+        ]);
+    }
+
+    public function test_archive_activity_logs_job_scoped_cleans_user_units_member_with_null_person_unit(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit();
+        $user->person->update(['u_id' => null]);
+        $this->seedActivityLogs($user->id);
+
+        $result = (new ArchiveActivityLogsJob(90, [$unit->id]))->handle();
+
+        $this->assertSame(1, $result);
+        $this->assertDatabaseMissing('activity_logs', [
+            'user_id' => $user->id, 'description' => 'Old log',
+        ]);
+        $this->assertDatabaseHas('activity_logs', [
+            'user_id' => $user->id, 'description' => 'Recent log',
+        ]);
+    }
+
+    public function test_scoped_sweep_includes_non_primary_user_units_membership(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit();
+        $user->person->update(['u_id' => null]);
+        $user->units()->updateExistingPivot($unit->id, ['role' => 'responsible', 'is_primary' => false]);
+        $this->seedNotifications($user->id);
+
+        $result = (new CleanNotificationsJob(7, [$unit->id]))->handle();
+
+        $this->assertSame(1, $result);
+        $this->assertDatabaseMissing('notifications', [
+            'user_id' => $user->id, 'title' => 'Old notification',
+        ]);
+        $this->assertDatabaseHas('notifications', [
+            'user_id' => $user->id, 'title' => 'Recent notification',
+        ]);
+    }
+
+    public function test_scoped_sweep_leaves_other_units_user_units_member_untouched(): void
+    {
+        ['user' => $inScope, 'unit' => $unitA] = $this->createUserWithUnit();
+        ['user' => $outOfScope] = $this->createUserWithUnit();
+
+        $this->seedNotifications($inScope->id);
+        $this->seedNotifications($outOfScope->id);
+
+        $result = (new CleanNotificationsJob(7, [$unitA->id]))->handle();
+
+        $this->assertSame(1, $result);
+        $this->assertDatabaseMissing('notifications', [
+            'user_id' => $inScope->id, 'title' => 'Old notification',
+        ]);
+        $this->assertDatabaseHas('notifications', [
+            'user_id' => $outOfScope->id, 'title' => 'Old notification',
+        ]);
+        $this->assertDatabaseHas('notifications', [
+            'user_id' => $outOfScope->id, 'title' => 'Recent notification',
+        ]);
+    }
+
+    public function test_scoped_sweep_cleans_soft_deleted_member_of_the_unit(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit();
+        $this->seedNotifications($user->id);
+        $user->delete();
+
+        $this->assertSoftDeleted('users', ['id' => $user->id]);
+
+        $result = (new CleanNotificationsJob(7, [$unit->id]))->handle();
+
+        $this->assertSame(1, $result);
+        $this->assertDatabaseMissing('notifications', [
+            'user_id' => $user->id, 'title' => 'Old notification',
+        ]);
+        $this->assertDatabaseHas('notifications', [
+            'user_id' => $user->id, 'title' => 'Recent notification',
+        ]);
+    }
+
+    public function test_archive_activity_logs_job_scoped_cleans_soft_deleted_member_of_the_unit(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit();
+        $this->seedActivityLogs($user->id);
+        $user->delete();
+
+        $this->assertSoftDeleted('users', ['id' => $user->id]);
+
+        $result = (new ArchiveActivityLogsJob(90, [$unit->id]))->handle();
+
+        $this->assertSame(1, $result);
+        $this->assertDatabaseMissing('activity_logs', [
+            'user_id' => $user->id, 'description' => 'Old log',
+        ]);
+        $this->assertDatabaseHas('activity_logs', [
+            'user_id' => $user->id, 'description' => 'Recent log',
+        ]);
+    }
+
     // ── Null-actor (system) rows (#1804) ──────────────────────────────
     //
     // Queue/scheduler writers, `logAs(null, …)` on restore, and
@@ -267,7 +424,7 @@ class JobsTest extends TestCase
     public function test_archive_activity_logs_job_org_wide_sweeps_null_actor_logs_with_no_live_users(): void
     {
         $this->seedNullActorActivityLogs();
-        User::query()->delete(); // soft delete → User::query()->pluck('id') === []
+        User::query()->delete(); // soft delete: the rows remain (withTrashed), but hold no logs here
 
         $result = (new ArchiveActivityLogsJob(90, []))->handle();
 
