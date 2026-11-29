@@ -54,11 +54,10 @@ row carries `file:line` and local/external, never a general description.
 | 12 | `resources/views/livewire/maps/route2.blade.php:19,21,91,98,111` | JS + fetch | Leaflet/LRM local; geocoding `config('map.geocoding_url')`; OSRM; dead OSM literal at `:19` | local/internal (OSM literal unused) | `GEOCODING_SERVER_*`, `ROUTING_SERVER_*` |
 | 13 | `resources/views/livewire/map/map-dashboard.blade.php:155` | fetch | `/api/gis/*` (same origin) | local | — |
 | 14 | `resources/js/zabbix-gauges.js:291` (traffic), `:415` (multi-latest) | fetch | `/api/zabbix/*` (same origin) | local | — |
-| 15 | `resources/views/livewire/todo/todo.blade.php:599` | JS | `js/other/full-calendar.min.js` | local | — |
-| 16 | `resources/views/livewire/dashboard.blade.php:659-660`, `reports/advanced.blade.php:620-621`, `reports/{persons,units,todos}.blade.php`, `hr/dashboard.blade.php:172`, `it/network-traffic-chart.blade.php:55` | JS | `js/chart/highcharts.js` (+ `accessibility.js` only on dashboard/advanced) | local | — |
+| 15 | `resources/views/livewire/todo/todo.blade.php:758` | JS | `js/other/full-calendar.min.js` | local | — |
+| 16 | `resources/views/livewire/dashboard.blade.php:655-656`, `reports/advanced.blade.php:672-673`, `reports/{persons,units,todos}.blade.php`, `hr/dashboard.blade.php:172`, `it/network-traffic-chart.blade.php:55` | JS | `js/chart/highcharts.js` (+ `accessibility.js` only on dashboard/advanced) | local | — |
 | 17 | `resources/views/op/index.php:525-527` | CDN scripts | `cdnjs.cloudflare.com` → React 18 / ReactDOM 18 / axios | **external — `/op`, local-only** | — (needs a code change; separate issue) |
 | 18 | `public/js/leaflet/leaflet-routing-machine.min.js` | library default | `router.project-osrm.org`, `api.mapbox.com` | external defaults, overridden on both pages via `serviceUrl` | `ROUTING_SERVER_*` |
-| 19 | `public/js/chart/exporting.js` | library default | `export-svg.highcharts.com` | **external default, never loaded** | — (file is not included anywhere) |
 
 Verified absences (re-run the greps below): no `<iframe>`, `<object>`, `<embed>`,
 `<video>`, `<audio>`, external image, `preconnect`/`dns-prefetch`, or `url(http…)` in
@@ -67,6 +66,15 @@ namespace) and `https://tailwindcss.com` (CSS comment) — no external load. The
 routing-machine has **zero** occurrences of `nominatim`, so `L.Routing.control` never
 calls an external geocoder by default. There is no broadcasting/WebSocket; every XHR is
 same-origin.
+
+## Vendored library versions
+
+`public/js/` is not covered by `npm audit` or Dependabot — the files are hand-vendored, so
+their versions are pinned in `tests/Feature/VendoredAssetsVersionTest.php` (version header,
+sha256 and a `min_safe` floor per file, plus a canary `highcharts` entry in `package.json`
+`devDependencies` so the weekly audit still sees the advisory feed). Bumping or adding a
+vendored file without updating that manifest turns the suite red — do not delete the test
+or the canary to make a bump pass (#1978).
 
 ## Offline matrix
 
@@ -201,7 +209,7 @@ after a hard load of each page:
   and `tickets/⚡inbox.blade.php:282,338,455`. Recorded here, not fixed — phase 1
   touches no code.
 - **Automated guard:** `tests/Feature/NoExternalRuntimeAssetsTest.php` (issue #1307) pins the
-  table above — nine entries in `self::ALLOWLIST` plus the two in `self::VENDORED_DEFAULTS`
+  table above — nine entries in `self::ALLOWLIST` plus the one in `self::VENDORED_DEFAULTS`
   (count each const, not `grep -c "'path' =>"`, which also matches the `$found[]` push). It scans
   `resources/views`, `resources/js`, `resources/css` and `config`; a new external load
   outside the allowlist fails CI. It does not strip comments: the one commented literal is
