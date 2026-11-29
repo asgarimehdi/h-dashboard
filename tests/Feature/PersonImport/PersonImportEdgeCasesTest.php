@@ -211,6 +211,87 @@ class PersonImportEdgeCasesTest extends TestCase
         @unlink($file);
     }
 
+    /**
+     * #1828: n_codeای که در واحدی خارج از اسکوپ وجود دارد نباید کل شیت را با
+     * 23505 بترکاند. ردیف در پیشنمایش error میشود، در confirm صفر ردیف
+     * مینویسد (حتی اگر اپراتور action=create بفرستد — گارد #1209)، و بقیهٔ
+     * ردیفهای همان شیت ساخته میشوند.
+     */
+    public function test_out_of_scope_n_code_is_rejected_without_aborting_the_sheet(): void
+    {
+        $foreignUnit = Unit::create(['name' => 'واحد خارج از دسترس']);
+        Person::create([
+            'n_code' => '5555555555',
+            'f_name' => 'محرم',
+            'l_name' => 'خارجی',
+            't_id' => $this->tahsil->id,
+            'e_id' => $this->estekhdam->id,
+            's_id' => $this->semat->id,
+            'r_id' => $this->radif->id,
+            'u_id' => $foreignUnit->id,
+        ]);
+
+        // ردیف ۲ همان n_code را با واحدِ داخل اسکوپ میآورد؛ ردیف ۳ سالم است.
+        $file = $this->csv([
+            $this->personRow('5555555555', 'دستکاری', 'شده'),
+            $this->personRow('9876543210'),
+        ]);
+
+        $message = 'کد ملی 5555555555 در واحدی خارج از دسترس شما ثبت شده است';
+
+        $preview = $this->scopedImport();
+        Excel::import($preview, $file);
+        $previewResults = $preview->getImportResults();
+
+        $this->assertSame(['error', 'create'], array_column($previewResults['preview'], 'status'));
+        $this->assertSame($message, $previewResults['preview'][0]['message']);
+        $this->assertCount(1, $previewResults['errors']);
+        $this->assertSame(2, $previewResults['errors'][0]['row']);
+        $this->assertSame($message, $previewResults['errors'][0]['error']);
+
+        // قرارداد پیشنمایش: ردیف ردشده در errors است، نه skipped.
+        $this->assertSame(1, $previewResults['created']);
+        $this->assertSame(0, $previewResults['updated']);
+        $this->assertSame(0, $previewResults['skipped']);
+
+        $this->assertDatabaseCount('persons', 1);
+        $this->assertDatabaseHas('persons', [
+            'n_code' => '5555555555',
+            'f_name' => 'محرم',
+            'u_id' => $foreignUnit->id,
+        ]);
+
+        // پیشنمایش نباید هویت ذخیرهشدهٔ فرد خارج از اسکوپ را لو بدهد.
+        $encoded = json_encode($previewResults['preview'], JSON_UNESCAPED_UNICODE);
+        $this->assertStringNotContainsString('محرم', $encoded);
+        $this->assertStringNotContainsString('خارجی', $encoded);
+
+        $confirm = $this->scopedImport();
+        $confirm->setSelectedActions(['row_2' => 'create', 'row_3' => 'create']);
+        Excel::import($confirm, $file);
+        $confirmResults = $confirm->getImportResults();
+
+        $this->assertSame(1, $confirmResults['created']);
+        $this->assertSame(1, $confirmResults['skipped']);
+        $this->assertCount(1, $confirmResults['errors']);
+        $this->assertSame(2, $confirmResults['errors'][0]['row']);
+        $this->assertSame($message, $confirmResults['errors'][0]['error']);
+
+        $this->assertDatabaseCount('persons', 2);
+        $this->assertDatabaseHas('persons', [
+            'n_code' => '5555555555',
+            'f_name' => 'محرم',
+            'u_id' => $foreignUnit->id,
+        ]);
+        $this->assertDatabaseMissing('persons', ['f_name' => 'دستکاری']);
+        $this->assertDatabaseHas('persons', [
+            'n_code' => '9876543210',
+            'u_id' => $this->unit->id,
+        ]);
+
+        @unlink($file);
+    }
+
     public function test_preview_pass_without_actions_persists_nothing(): void
     {
         $file = $this->csv([$this->personRow('9876543210')]);

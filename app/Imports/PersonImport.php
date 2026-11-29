@@ -73,6 +73,16 @@ class PersonImport extends AbstractImportPipeline implements ToCollection, WithC
     private array $semats = [];
 
     /**
+     * #1828: n_codeهای شیت که *هر جای سازمان* وجود دارند (نه فقط داخل
+     * `accessibleUnitIds`). فقط شاهدِ خواندنی برای رد یک create در
+     * `buildPreview()` است؛ هرگز نباید به `existingRecords`،
+     * `findExistingRecord()`، `processRow()` یا هیچ مسیر نوشتن برسد.
+     *
+     * @var array<int, string>
+     */
+    private array $existingNcodesAnywhere = [];
+
+    /**
      * #1167: restrict the hydration to the national codes actually present in
      * the sheet. The scope predicate stays unconditional (issue #839).
      *
@@ -108,6 +118,16 @@ class PersonImport extends AbstractImportPipeline implements ToCollection, WithC
                 $this->existingRecords['n_code'][$person->n_code] = $person;
             }
         }
+
+        // #1828: `persons.n_code` سراسری unique است، ولی این فرد خارج از
+        // اسکوپ است و در کوئری بالا دیده نمیشود؛ INSERT بعداً به
+        // persons_n_code_unique میخورد و بهخاطر transactions.handler=db
+        // کل شیت rollback میشود. فقط n_code، بدون هیچ predicate روی u_id،
+        // و کاملاً خواندنی — به $this->existingRecords merge نمیشود.
+        $this->existingNcodesAnywhere = Person::query()
+            ->whereIn('n_code', array_keys($nCodes))
+            ->pluck('n_code')
+            ->all();
 
         // Pre-load all related reference data to avoid N+1 queries
         $this->loadReferenceData();
@@ -206,6 +226,23 @@ class PersonImport extends AbstractImportPipeline implements ToCollection, WithC
 
         // Find existing record by n_code
         $existing = $this->findExistingRecord($data);
+
+        // #1828: ردیفی که n_codeاش جای دیگری از سازمان وجود دارد ولی در
+        // اسکوپ دیده نمیشود، create طبقهبندی میشد و کل شیت را میترکاند.
+        // اینجا از مسیر #1209 رد میشود: پیشنمایش status=error میگیرد،
+        // پاس confirm پیام را دوباره منتشر میکند و action اپراتور
+        // نمیتواند ردیف را زنده کند. پیام فقط n_code خودِ شیت را دارد،
+        // نه نام/واحد فرد خارج از اسکوپ.
+        if ($existing === null && in_array($data['n_code'], $this->existingNcodesAnywhere, true)) {
+            $this->recordRejectedRow(
+                $rowNumber,
+                "کد ملی {$data['n_code']} در واحدی خارج از دسترس شما ثبت شده است",
+                $data,
+            );
+
+            return;
+        }
+
         $matchKey = $existing ? ($existing['key'] ?? 'unknown') : null;
 
         if ($existing) {
