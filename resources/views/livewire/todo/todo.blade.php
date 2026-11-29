@@ -180,8 +180,20 @@ return new class extends Component
                 $ticketQuery->where('created_at', '<=', $this->calendarEnd);
             }
 
+            // #1839: the unfiltered (or half-open) path has no date bound at
+            // all. This is defense-in-depth against fabricated calls — mount()
+            // seeds a month window and the only JS caller always sends one.
+            // `orderBy` keeps the capped rows deterministic (both columns are
+            // indexed); the windowed path is untouched.
+            if (! $this->calendarStart || ! $this->calendarEnd) {
+                $todoQuery->orderBy('start_at')->take(500);
+                $ticketQuery->orderBy('created_at')->take(500);
+            }
+
             // وظایف
             $todoEvents = $todoQuery
+                // #1839: only the mapped columns; unit_id/user_id are WHERE-only.
+                ->select(['id', 'title', 'start_at', 'end_at', 'is_completed'])
                 ->get()
                 ->map(function ($todo) {
                     return [
@@ -200,6 +212,10 @@ return new class extends Component
 
             // تیکت‌ها
             $ticketEvents = $ticketQuery
+                // #1839: only the mapped columns; `content` (TEXT up to 20000)
+                // is never read. `created_at` feeds `start`; `task_id` matches
+                // the eager load above.
+                ->select(['id', 'subject', 'ticket_code', 'status', 'priority', 'task_id', 'created_at'])
                 ->get()
                 ->map(function ($ticket) {
                     $priorityColors = ['urgent' => '#ef4444', 'normal' => '#f59e0b', 'low' => '#6b7280'];
