@@ -50,7 +50,7 @@
                                 <x-badge value="{{ $sourceLabel }}" class="badge-outline badge-xs" />
                                 <span class="text-xs opacity-60">{{ $entry['user']['name'] ?? $entry['user']['n_code'] ?? 'سیستم' }}</span>
                             </div>
-                            <span class="text-xs opacity-50">{{ \Morilog\Jalali\Jalalian::fromDateTime($entry['created_at'])->format('Y/m/d H:i') }}</span>
+                            <span class="text-xs opacity-50">{{ \App\Support\JalaliDateFormatter::format($entry['created_at'] ? \Carbon\Carbon::parse($entry['created_at']) : null, 'Y/m/d H:i') }}</span>
                         </div>
                         @php
                             // #927: `changes` is a diff list, but rows written

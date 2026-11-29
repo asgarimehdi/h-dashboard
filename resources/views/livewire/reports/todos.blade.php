@@ -3,12 +3,12 @@
 use App\Models\Todo;
 use App\Services\AccessService;
 use App\Services\DailySeries;
+use App\Support\JalaliDateFormatter;
 use App\Support\JalaliDateRange;
 use App\Traits\ClampsPageSize;
 use Carbon\Carbon;
 use Livewire\Component;
 use Livewire\WithPagination;
-use Morilog\Jalali\Jalalian;
 
 return new class extends Component
 {
@@ -40,8 +40,8 @@ return new class extends Component
 
     public function mount(): void
     {
-        $this->dateFrom = Jalalian::fromCarbon(now()->subDays(30))->format('Y/m/d');
-        $this->dateTo = Jalalian::fromCarbon(now()->addDays(30))->format('Y/m/d');
+        $this->dateFrom = JalaliDateFormatter::format(now()->subDays(30));
+        $this->dateTo = JalaliDateFormatter::format(now()->addDays(30));
 
         $this->emptyScope = app(AccessService::class)->accessibleUnitIds() === [];
     }
@@ -116,8 +116,8 @@ return new class extends Component
                 'id' => $t->id,
                 'title' => $t->title,
                 'unit' => $t->unit?->name ?? '—',
-                'start' => $t->start_at ? Jalalian::fromCarbon(Carbon::parse($t->start_at))->format('Y/m/d') : '—',
-                'end' => $t->end_at ? Jalalian::fromCarbon(Carbon::parse($t->end_at))->format('Y/m/d') : '—',
+                'start' => JalaliDateFormatter::format($t->start_at ? Carbon::parse($t->start_at) : null),
+                'end' => JalaliDateFormatter::format($t->end_at ? Carbon::parse($t->end_at) : null),
                 'completed' => $t->is_completed,
                 'is_overdue' => ! $t->is_completed && $t->end_at && $t->end_at < $now,
             ])
@@ -205,7 +205,7 @@ return new class extends Component
                 $byDay = $range
                     ? array_map(
                         fn (array $row) => [
-                            'day' => Jalalian::fromCarbon(Carbon::parse($row['day']))->format('Y/m/d'),
+                            'day' => JalaliDateFormatter::format(Carbon::parse($row['day'])),
                             'count' => $row['count'],
                         ],
                         DailySeries::between($range[0], $range[1])->counts(clone $query, 'start_at')

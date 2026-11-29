@@ -7,6 +7,7 @@ use App\Rules\AccessibleUnit;
 use App\Services\AccessService;
 use App\Services\Disease\DiseaseCaseService;
 use App\Services\PatientService;
+use App\Support\JalaliDateFormatter;
 use App\Support\JalaliDateRange;
 use App\Support\OptionCatalog;
 use App\Traits\BuildsDiseaseCaseForm;
@@ -16,7 +17,6 @@ use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Computed;
 use Livewire\Component;
 use Mary\Traits\Toast;
-use Morilog\Jalali\Jalalian;
 
 return new class extends Component
 {
@@ -62,7 +62,7 @@ return new class extends Component
     {
         $this->authorize('manage_diseases');
 
-        $this->recordedAt = Jalalian::fromCarbon(\Carbon\Carbon::now())->format('Y/m/d');
+        $this->recordedAt = JalaliDateFormatter::format(\Carbon\Carbon::now());
         $this->newPatient = $this->blankNewPatient();
 
         $sessionUnit = session('current_unit_id');
@@ -397,7 +397,7 @@ return new class extends Component
         ]);
 
         $this->newPatient = $this->blankNewPatient();
-        $this->recordedAt = Jalalian::fromCarbon(\Carbon\Carbon::now())->format('Y/m/d');
+        $this->recordedAt = JalaliDateFormatter::format(\Carbon\Carbon::now());
         // The next case usually belongs to the same patient unit.
         $this->subjectUnitId = $recorderUnitId;
         $this->resetValidation();

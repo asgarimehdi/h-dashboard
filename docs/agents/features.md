@@ -152,6 +152,7 @@ whole history) and a day without a ticket was a *missing column*, not a zero.
 - `?days=abc` falls back to 30 (a sloppy value still renders a chart); `?days=0`, `?days=-5` and
   `?days=5000` return **422** (`App\Rules\ReportDays`).
 - Output days are Jalali `Y/m/d`, ascending, oldest first. The dashboard chart labels are `m/d`.
+- Jalali **formatting** has one home: `App\Support\JalaliDateFormatter::format($date, $format, $empty)`; `App\Support\JalaliDateRange` stays the parse home. Do not spell `Jalalian::…->format()` inline (#1840).
 - The window is part of the **cache key** (`remember(..., extra: ['days' => $days])`) — a chart
   cached for 30 days must not be served to a client that asked for 7.
 - **Not** read from `daily_reports`: it is written by `reports:generate-daily` at 06:00, so it is

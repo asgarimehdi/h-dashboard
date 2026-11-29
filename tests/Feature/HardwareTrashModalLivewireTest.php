@@ -13,6 +13,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Session;
 use Illuminate\Support\Str;
 use Livewire\Livewire;
+use Morilog\Jalali\Jalalian;
 use Tests\Support\Concerns\InteractsWithTestSetup;
 use Tests\TestCase;
 
@@ -188,11 +189,19 @@ class HardwareTrashModalLivewireTest extends TestCase
         ]);
         $hw->delete();
 
+        $audit = HardwareAudit::query()
+            ->where('hardware_id', $hw->id)
+            ->whereIn('action', HardwareAudit::DELETING_ACTIONS)
+            ->latest('created_at')
+            ->firstOrFail();
+
         Livewire::test('hardware.index')
             ->call('loadDeletedHardware')
             ->assertSee('PC-JalaliTest')
             // Jalali timestamp contains a forward slash date pattern like 1404/06/...
             ->assertSee('حذف شده در')
+            // Byte-level oracle: same `Y/m/d H:i` the old `fromDateTime` spelling rendered (#1840).
+            ->assertSee(Jalalian::fromDateTime($audit->created_at)->format('Y/m/d H:i'))
             // User n_code should appear as the deleter
             ->assertSee($data['user']->n_code);
     }

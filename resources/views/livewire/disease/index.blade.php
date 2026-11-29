@@ -5,6 +5,7 @@ use App\Models\Unit;
 use App\Rules\AccessibleUnit;
 use App\Services\AccessService;
 use App\Services\Disease\DiseaseCaseService;
+use App\Support\JalaliDateFormatter;
 use App\Support\JalaliDateRange;
 use App\Support\OptionCatalog;
 use App\Traits\BuildsDiseaseCaseForm;
@@ -18,7 +19,6 @@ use Livewire\Attributes\Computed;
 use Livewire\Component;
 use Livewire\WithPagination;
 use Mary\Traits\Toast;
-use Morilog\Jalali\Jalalian;
 
 return new class extends Component
 {
@@ -203,8 +203,8 @@ return new class extends Component
         $this->editingDiseaseId = $case->disease_id;
         $this->editingPatientName = $case->patient->fullName();
         $this->editingDiseaseName = $case->disease->name_fa;
-        $this->diagnosedAt = Jalalian::fromCarbon($case->diagnosed_at)->format('Y/m/d');
-        $this->recordedAt = Jalalian::fromCarbon($case->recorded_at)->format('Y/m/d');
+        $this->diagnosedAt = JalaliDateFormatter::format($case->diagnosed_at);
+        $this->recordedAt = JalaliDateFormatter::format($case->recorded_at);
         $this->subjectUnitId = $case->subject_unit_id;
 
         $this->fields = $this->fieldsFromStored($case->fields ?? [], $case->disease_id);
@@ -633,11 +633,11 @@ return new class extends Component
                 @endscope
 
                 @scope('cell_diagnosed_at', $case)
-                    {{ \Morilog\Jalali\Jalalian::fromCarbon($case->diagnosed_at)->format('Y/m/d') }}
+                    {{ \App\Support\JalaliDateFormatter::format($case->diagnosed_at) }}
                 @endscope
 
                 @scope('cell_recorded_at', $case)
-                    {{ \Morilog\Jalali\Jalalian::fromCarbon($case->recorded_at)->format('Y/m/d') }}
+                    {{ \App\Support\JalaliDateFormatter::format($case->recorded_at) }}
                 @endscope
 
                 @scope('cell_subject_unit', $case)
