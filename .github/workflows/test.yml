@@ -22,6 +22,9 @@ jobs:
   lint:
     name: Code Style (Pint)
     runs-on: ubuntu-latest
+    # A cold `pint --test` over ~700 files measured 3m43s on a green run and
+    # 4m54s on a slow one: the old 5-minute cap cancelled the job before Pint
+    # finished (#1893). This is a cap, not an expected duration.
     timeout-minutes: 10
 
     steps:
@@ -163,7 +166,7 @@ jobs:
           - 5432:5432
 
       redis:
-        image: redis:latest
+        image: redis:8.12.0@sha256:56a1737794e36c3ebe8a4544a8ab421af3ab1a6488fb2238aec228c404933fed
         options: >
           --health-cmd "redis-cli ping"
           --health-interval 10s
@@ -446,7 +449,7 @@ jobs:
           - 5432:5432
 
       redis:
-        image: redis:latest
+        image: redis:8.12.0@sha256:56a1737794e36c3ebe8a4544a8ab421af3ab1a6488fb2238aec228c404933fed
         options: >
           --health-cmd "redis-cli ping"
           --health-interval 10s
@@ -628,7 +631,7 @@ jobs:
           - 5432:5432
 
       redis:
-        image: redis:latest
+        image: redis:8.12.0@sha256:56a1737794e36c3ebe8a4544a8ab421af3ab1a6488fb2238aec228c404933fed
         options: >
           --health-cmd "redis-cli ping"
           --health-interval 10s
@@ -756,7 +759,7 @@ jobs:
           - 5432:5432
 
       redis:
-        image: redis:latest
+        image: redis:8.12.0@sha256:56a1737794e36c3ebe8a4544a8ab421af3ab1a6488fb2238aec228c404933fed
         options: >
           --health-cmd "redis-cli ping"
           --health-interval 10s
@@ -856,12 +859,23 @@ jobs:
 
   mutation-http:
     name: Mutation Testing (HTTP)
-    # Shard of the split mutation run (2026-11-28): mutates App\Http, App\View, App\Policies, App\Providers, App\Exceptions and App\Observers.
-    # The single `mutation` job hit its 45-minute timeout twice on
-    # 2026-11-28 (the manual beta run and #1950), so the run is split by
-    # namespace into three parallel jobs. Each shard keeps the same
-    # `--min=41` starting ratchet — calibrate it from this shard's measured
-    # score on the first run, never silently lower it.
+    # Shard of the split mutation run (#2003): mutates App\Http, App\View,
+    # App\Policies, App\Providers, App\Exceptions and App\Observers.
+    #
+    # Shards are cut with `--ignore` (the other two shards' paths), never
+    # `--class`. `covers()` only applies its `__pest_mutate_only` group
+    # filter when no `--class`/`--path`/`--everything` option is present
+    # (vendor/pestphp/pest/src/Functions.php), so `--class` makes every
+    # shard run the full 4469-test suite for coverage; each mutant's
+    # `--filter` then grows to hundreds of test names and `proc_open()`
+    # dies with `posix_spawn() failed: Argument list too long` (the first
+    # #2003 runs). `--ignore` keeps the 432-test `covers()`-scoped run, so
+    # the three shards partition exactly the old single-job mutant
+    # population.
+    #
+    # Each shard keeps the same `--min=41` starting ratchet — calibrate it
+    # from this shard's measured score on the first run, never silently
+    # lower it.
     runs-on: ubuntu-latest
     timeout-minutes: 45
     # Blocking: a score below the threshold fails this job and the PR.
@@ -881,7 +895,7 @@ jobs:
           - 5432:5432
 
       redis:
-        image: redis:latest
+        image: redis:8.12.0@sha256:56a1737794e36c3ebe8a4544a8ab421af3ab1a6488fb2238aec228c404933fed
         options: >
           --health-cmd "redis-cli ping"
           --health-interval 10s
@@ -936,16 +950,16 @@ jobs:
         # `--min=41` is a ratchet on the measured beta floor (41.84% on
         # 46f9cbc, #1502). The `=` is load-bearing: a bare `--min 41` is
         # swallowed by Pest's coverage plugin, the gate never arms.
-        run: ./vendor/bin/pest --mutate --parallel --covered-only --min=41 --class='App\Http,App\View,App\Policies,App\Providers,App\Exceptions,App\Observers'
+        run: ./vendor/bin/pest --mutate --parallel --covered-only --min=41 --ignore='app/Models,app/Services,app/Support,app/Console,app/Jobs,app/Rules,app/Traits,app/Exports,app/Imports'
 
   mutation-domain:
     name: Mutation Testing (Domain)
-    # Shard of the split mutation run (2026-11-28): mutates App\Models and App\Services.
-    # The single `mutation` job hit its 45-minute timeout twice on
-    # 2026-11-28 (the manual beta run and #1950), so the run is split by
-    # namespace into three parallel jobs. Each shard keeps the same
-    # `--min=41` starting ratchet — calibrate it from this shard's measured
-    # score on the first run, never silently lower it.
+    # Shard of the split mutation run (#2003): mutates App\Models and
+    # App\Services. Sharded with `--ignore`, not `--class` — see the
+    # mutation-http comment for why `--class` breaks the run.
+    # Each shard keeps the same `--min=41` starting ratchet — calibrate it
+    # from this shard's measured score on the first run, never silently
+    # lower it.
     runs-on: ubuntu-latest
     timeout-minutes: 45
     # Blocking: a score below the threshold fails this job and the PR.
@@ -965,7 +979,7 @@ jobs:
           - 5432:5432
 
       redis:
-        image: redis:latest
+        image: redis:8.12.0@sha256:56a1737794e36c3ebe8a4544a8ab421af3ab1a6488fb2238aec228c404933fed
         options: >
           --health-cmd "redis-cli ping"
           --health-interval 10s
@@ -1020,16 +1034,18 @@ jobs:
         # `--min=41` is a ratchet on the measured beta floor (41.84% on
         # 46f9cbc, #1502). The `=` is load-bearing: a bare `--min 41` is
         # swallowed by Pest's coverage plugin, the gate never arms.
-        run: ./vendor/bin/pest --mutate --parallel --covered-only --min=41 --class='App\Models,App\Services'
+        run: ./vendor/bin/pest --mutate --parallel --covered-only --min=41 --ignore='app/Http,app/View,app/Policies,app/Providers,app/Exceptions,app/Observers,app/Support,app/Console,app/Jobs,app/Rules,app/Traits,app/Exports,app/Imports'
 
   mutation-support:
     name: Mutation Testing (Support)
-    # Shard of the split mutation run (2026-11-28): mutates App\Support, App\Console, App\Jobs, App\Rules, App\Traits, App\Exports, App\Imports and Database\Seeders.
-    # The single `mutation` job hit its 45-minute timeout twice on
-    # 2026-11-28 (the manual beta run and #1950), so the run is split by
-    # namespace into three parallel jobs. Each shard keeps the same
-    # `--min=41` starting ratchet — calibrate it from this shard's measured
-    # score on the first run, never silently lower it.
+    # Shard of the split mutation run (#2003): mutates App\Support,
+    # App\Console, App\Jobs, App\Rules, App\Traits, App\Exports and
+    # App\Imports. (Database\Seeders is not under the `app` source path, so
+    # it never produced mutants.) Sharded with `--ignore`, not `--class` —
+    # see the mutation-http comment for why `--class` breaks the run.
+    # Each shard keeps the same `--min=41` starting ratchet — calibrate it
+    # from this shard's measured score on the first run, never silently
+    # lower it.
     runs-on: ubuntu-latest
     timeout-minutes: 45
     # Blocking: a score below the threshold fails this job and the PR.
@@ -1049,7 +1065,7 @@ jobs:
           - 5432:5432
 
       redis:
-        image: redis:latest
+        image: redis:8.12.0@sha256:56a1737794e36c3ebe8a4544a8ab421af3ab1a6488fb2238aec228c404933fed
         options: >
           --health-cmd "redis-cli ping"
           --health-interval 10s
@@ -1104,7 +1120,7 @@ jobs:
         # `--min=41` is a ratchet on the measured beta floor (41.84% on
         # 46f9cbc, #1502). The `=` is load-bearing: a bare `--min 41` is
         # swallowed by Pest's coverage plugin, the gate never arms.
-        run: ./vendor/bin/pest --mutate --parallel --covered-only --min=41 --class='App\Support,App\Console,App\Jobs,App\Rules,App\Traits,App\Exports,App\Imports,Database\Seeders'
+        run: ./vendor/bin/pest --mutate --parallel --covered-only --min=41 --ignore='app/Http,app/View,app/Policies,app/Providers,app/Exceptions,app/Observers,app/Models,app/Services'
 
   phpstan:
     name: PHPStan Static Analysis
@@ -1175,7 +1191,7 @@ jobs:
           - 5432:5432
 
       redis:
-        image: redis:latest
+        image: redis:8.12.0@sha256:56a1737794e36c3ebe8a4544a8ab421af3ab1a6488fb2238aec228c404933fed
         options: >
           --health-cmd "redis-cli ping"
           --health-interval 10s

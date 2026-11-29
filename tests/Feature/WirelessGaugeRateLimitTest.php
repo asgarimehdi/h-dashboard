@@ -224,6 +224,78 @@ class WirelessGaugeRateLimitTest extends TestCase
         $this->assertSame('60000', $matches[1] ?? null, 'The traffic poll must stay at 60 s.');
     }
 
+    public function test_the_gauge_poller_stops_the_previous_timer_before_the_early_return(): void
+    {
+        // #1890: leaving /it/wireless must stop the shared 30 s poller. The clear
+        // used to sit AFTER the `#wireless-item-ids` guard, so a wire:navigate to
+        // any other page returned early and left the interval running there —
+        // 2 requests/min to /api/zabbix/multi-latest, on every page, forever.
+        $source = $this->jsSource('zabbix-gauges.js');
+
+        $start = strpos($source, 'export function setupZabbixPoller');
+        $this->assertNotFalse($start, 'setupZabbixPoller is gone; re-point this test.');
+
+        // Scope every offset to the poller body: the auth-latch catch block also
+        // clears `state.timer`, and a file-wide first-match would be ambiguous.
+        $body = substr($source, $start);
+
+        $init = strpos($body, 'ensureGaugeState()');
+        $clear = strpos($body, 'clearInterval(state.timer)');
+        $guard = strpos($body, 'if (!block)');
+
+        $this->assertNotFalse($init, 'The poller must obtain the shared state.');
+        $this->assertNotFalse($clear, 'The poller must clear its previous timer.');
+        $this->assertNotFalse($guard, 'The #wireless-item-ids guard is gone; re-point this test.');
+
+        $this->assertLessThan(
+            $clear,
+            $init,
+            '`state` must be defined before the timer clear (a clear above the guard without this is a TDZ ReferenceError).'
+        );
+        $this->assertLessThan(
+            $guard,
+            $clear,
+            'The previous timer must be cleared BEFORE the early return, or it keeps polling on every other page (#1890).'
+        );
+
+        // The budget contract is unchanged: one interval, still 30 s.
+        $this->assertSame(1, substr_count($body, 'setInterval(load, REFRESH_MS)'));
+    }
+
+    public function test_the_gauge_poller_pauses_while_the_tab_is_hidden(): void
+    {
+        // #1914: a hidden tab must not poll — the browser only throttles the
+        // timer, it does not stop it. This is a source contract, like its
+        // siblings; the runtime lifecycle is covered by the Vitest suite.
+        $source = $this->jsSource('zabbix-gauges.js');
+
+        $start = strpos($source, 'export function setupZabbixPoller');
+        $this->assertNotFalse($start, 'setupZabbixPoller is gone; re-point this test.');
+
+        $body = substr($source, $start);
+
+        $this->assertStringContainsString("document.addEventListener('visibilitychange'", $body);
+        $this->assertStringContainsString("document.removeEventListener('visibilitychange'", $body);
+        $this->assertStringContainsString("document.visibilityState === 'hidden'", $body);
+        $this->assertStringContainsString('isAuthFailed()', $body);
+
+        // The listener must be removed BEFORE the early return, or navigation
+        // to a page without gauges leaves it polling with the old itemIds.
+        $remove = strpos($body, "document.removeEventListener('visibilitychange'");
+        $guard = strpos($body, 'if (!block)');
+
+        $this->assertNotFalse($remove, 'The poller must remove the previous visibility listener.');
+        $this->assertNotFalse($guard, 'The #wireless-item-ids guard is gone; re-point this test.');
+        $this->assertLessThan(
+            $guard,
+            $remove,
+            'The visibility listener must be removed BEFORE the early return (#1914).'
+        );
+
+        // The budget contract is unchanged: one interval, still 30 s.
+        $this->assertSame(1, substr_count($body, 'setInterval(load, REFRESH_MS)'));
+    }
+
     // ==================== Helpers ====================
 
     /**

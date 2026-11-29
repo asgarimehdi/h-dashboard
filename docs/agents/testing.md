@@ -15,7 +15,7 @@ which is worse than no hook. CI stays the only authority.
 | Layer | What runs | Why there |
 |---|---|---|
 | `pre-commit` | Pint on staged PHP files | Seconds; catches the most |
-| `pre-push` | **Full** PHPStan; tests only if `VERIFY_TESTS` names them | Deterministic with the baseline |
+| `pre-push` | **Full** PHPStan, plus the JS gates when the pushed range touches `resources/js/**` or `package*.json` (never `npm ci`); tests only if `VERIFY_TESTS` names them | Deterministic with the baseline |
 | CI | Everything | The final authority |
 
 - Hooks are **versioned** in `.githooks/` and activated with `core.hooksPath`, not
@@ -26,15 +26,24 @@ which is worse than no hook. CI stays the only authority.
 - `pre-push` runs PHPStan over the **whole project**, not the staged subset — a
   staged-only path is an analysis route CI never exercises, so errors surfacing only
   through dependencies would never be seen locally.
+- On the **first push of a new branch** there is no remote sha, so `pre-push` diffs the
+  branch from the merge-base with the base branch (`origin/beta`, then `upstream/beta`)
+  and falls back to **every tracked file matching the gate's pathspec** (PHP, or the JS
+  paths for the JS gates) when no base ref resolves (fork without `beta`, shallow
+  clone) — the gate runs instead of silently skipping. A docs-only new branch still
+  skips.
 - **Test selection is manual, never heuristic.** Livewire components are single-file
   Blade views, so no `app/… → tests/…` mapping exists. A heuristic could report green
   without ever running the failing test — an intermittently broken gate is worse than
   no gate.
-- `composer verify` reproduces CI's **test job, not the coverage gate**: CI also runs
-  `--parallel --coverage --min=80`, which needs pcov. Coverage is CI-only. It runs the
-  suite **serially** like `composer test`.
+- `composer verify` reproduces CI's **test job** and the **code checks** of the
+  `js-lint`/`js-typecheck` jobs (via `scripts/js-gates.sh`), not their `npm audit`
+  step — the advisory DB is live (§Dependency audits) and it needs the network —
+  and not the coverage gate: CI also runs `--parallel --coverage --min=80`, which
+  needs pcov. Coverage is CI-only. It runs the suite **serially** like `composer test`.
 - `composer verify:fast <paths>` is the **local TDD loop**: Pint runs on the named
-  paths only and PHPStan is skipped, announced by a banner. It is not CI-equivalent
+  paths only and PHPStan is skipped, announced by a banner; the JS gates always run
+  (they cost ~2 s). It is not CI-equivalent
   and never replaces the default before a push — `pre-push` still runs full PHPStan.
 - The preflight **exits 2** (distinct from 1) so callers can tell "your machine is
   wrong" from "your code is wrong". It resolves the effective test database from
@@ -150,9 +159,9 @@ XDEBUG_MODE=off php artisan test tests/Feature/TodoApiTest.php
 | `coverage-report` | Coverage Report (Blade-aware, informational) | `continue-on-error` |
 | `typecheck` | Typecheck (Playwright specs, informational) | `continue-on-error` |
 | `e2e` | E2E Tests (Playwright) | **blocking** |
-| `mutation-http` | Mutation Testing (HTTP) — `--class='App\Http,App\View,App\Policies,App\Providers,App\Exceptions,App\Observers'`, `--min=41` | **blocking** |
-| `mutation-domain` | Mutation Testing (Domain) — `--class='App\Models,App\Services'`, `--min=41` | **blocking** |
-| `mutation-support` | Mutation Testing (Support) — `--class='App\Support,App\Console,App\Jobs,App\Rules,App\Traits,App\Exports,App\Imports,Database\Seeders'`, `--min=41` | **blocking** |
+| `mutation-http` | Mutation Testing (HTTP) — mutates `App\Http`, `App\View`, `App\Policies`, `App\Providers`, `App\Exceptions`, `App\Observers` (`--ignore` the other two shards), `--min=41` | **blocking** |
+| `mutation-domain` | Mutation Testing (Domain) — mutates `App\Models`, `App\Services` (`--ignore` the other two shards), `--min=41` | **blocking** |
+| `mutation-support` | Mutation Testing (Support) — mutates `App\Support`, `App\Console`, `App\Jobs`, `App\Rules`, `App\Traits`, `App\Exports`, `App\Imports` (`--ignore` the other two shards), `--min=41` | **blocking** |
 | `test-php86` | PHP 8.6 Preview (non-blocking) | `continue-on-error` |
 
 **Dependency audits (#1506).** No job was added — two steps ride the existing blocking jobs, so the job count and the branch-protection required checks are unchanged. `lint` runs `composer audit --locked --format=json --no-interaction --abandoned=report` *before* `composer install` (a `--locked` audit needs only `composer.lock`, so no dependency code, script or plugin executes first) and pipes the JSON to `scripts/dependency-audit-gate.php`; `js-lint` runs `npm audit --package-lock-only --audit-level=high` before `npm ci` (the lock-only form works without `node_modules`). The **blocking set is Composer `critical`, `high` and a null severity**, and npm `high`/`critical`; `medium` (npm spells the same tier `moderate`) and `low` are printed and written to the step summary but never fail the step, and `abandoned` packages are reported without failing — `--abandoned=report` asks Composer for exactly that. Advisory-level counts, not table rows: the npm audit reports **8 advisories on 3 packages** (registry `metadata.total` 9) — concurrently, eslint and @eslint/config-array carry no advisories of their own and appear only as meta-vulnerability entries in npm's per-package report. Null blocks because Packagist serves null severities for several symfony advisories and they are real issues (path escape, host-header bypass, YAML DoS), while `--ignore-severity` cannot exclude them: Composer applies that filter only to string severities, and validates no value at all, so a `moderate` typo in place of `medium` silently switches the filter off. The script, not the exit code, is the composer decision — `composer audit` exits 1 both for an advisory and for a hard failure, while the script exits 2 when the JSON is missing/invalid or `unreachable-repositories` is non-empty (the advisory list cannot then be proven complete). The advisory DB is live: a new advisory can redden an unrelated PR, and the fix is a lock refresh in its own PR or a documented allowlist — never `continue-on-error`, `--ignore-severity` or `npm audit fix --force`.
@@ -161,7 +170,11 @@ XDEBUG_MODE=off php artisan test tests/Feature/TodoApiTest.php
 
 **Production dependency surface (#1749).** The same `lint` job runs `php scripts/assert-prod-dependency-surface.php` right after the lock check. It asserts that `laravel/boost` and `laravel/tinker` are not in `require`/lock `packages`, and that every lock `packages` entry is reachable from the `require` roots. The reachability half is the point: `composer update --lock` after moving a package in `composer.json` changes only `content-hash`, leaves the package in `packages`, and still passes `composer validate --strict --check-lock` — so production would keep installing it. `composer verify` runs the same guard as step 3d.
 
-`mutation-http`, `mutation-domain` and `mutation-support` split the old single `mutation` job (2026-11-28, #2003): each shard runs the same setup — checkout → Composer install → migrations → `pest --mutate --parallel --covered-only --min=41 --class='<partition>'` — with no `npm ci` and no Vite build (#1185). The three shards' mutant counts should sum to ≈ the old single-job count (858 on `46f9cbc`, grown since); `--min=41` per shard is a starting ratchet to calibrate from the first run's measured per-shard scores. Mutation is blocking since #1502: the threshold is a ratchet on the measured beta floor (41.84%, 359/858 mutants on `46f9cbc`), chosen with a ~0.8pp noise margin, so a single flaky mutant cannot redden it while a real regression can. The shards run in parallel with each other and with `e2e`, so while green the wall time is the slowest shard. Each shard's `timeout-minutes: 45` is a cap, not the expected duration.
+`mutation-http`, `mutation-domain` and `mutation-support` split the old single `mutation` job (#2003): each shard runs the same setup — checkout → Composer install → migrations → `pest --mutate --parallel --covered-only --min=41 --ignore='<the other shards' paths>'` — with no `npm ci` and no Vite build (#1185).
+
+**Shards are cut with `--ignore`, never `--class`.** `covers()` only applies its `__pest_mutate_only` group filter when no `--class`/`--path`/`--everything` option is present (`vendor/pestphp/pest/src/Functions.php`), so `--class` makes every shard run the full 4469-test suite for coverage; each mutant's `--filter` then grows to hundreds of test names and `proc_open()` dies with `posix_spawn() failed: Argument list too long` (the first #2003 runs). `--ignore` keeps the 432-test `covers()`-scoped run, so the three shards' mutant counts sum to the old single-job count (1004 on #1893) — the ignore lists partition all 187 files under `app/` with no gap and no overlap.
+
+`--min=41` per shard is a starting ratchet to calibrate from the first run's measured per-shard scores. Mutation is blocking since #1502: the threshold is a ratchet on the measured beta floor (41.84%, 359/858 mutants on `46f9cbc`), chosen with a ~0.8pp noise margin, so a single flaky mutant cannot redden it while a real regression can. The shards run in parallel with each other and with `e2e`, so while green the wall time is the slowest shard. Each shard's `timeout-minutes: 45` is a cap, not the expected duration.
 
 > Derivation, re-run after any workflow change — no hand count:
 > ```bash
