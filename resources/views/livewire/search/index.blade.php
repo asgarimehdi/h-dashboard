@@ -56,16 +56,33 @@ return new class extends Component
         $user = auth()->user();
         $q = $this->query;
         $accessibleIds = app(AccessService::class)->accessibleUnitIds();
-        // Issue #897: mirror users/index.blade.php:404-410 — person.u_id in
-        // scope OR a user_units row in scope. whereHas('person') alone drops
-        // person-less admin accounts that users.index lists.
-        $userIds = User::query()
-            ->where(function (Builder $query) use ($accessibleIds) {
-                $query->whereHas('person', fn (Builder $personQuery) => $personQuery->whereIn('u_id', $accessibleIds))
-                    ->orWhereHas('units', fn (Builder $unitQuery) => $unitQuery->whereIn('units.id', $accessibleIds));
-            })
-            ->pluck('id')
-            ->toArray();
+        $cache = app(CacheInvalidationServiceInterface::class);
+        $accessibleJoin = implode(',', $accessibleIds);
+
+        // Issue #2008: the in-scope user-id list is the most expensive read in
+        // this method (two whereHas subqueries over the whole users table) and
+        // it is only needed to scope the users branch and to build the results
+        // key. Cached for the same 30s the results live, a typing burst pays it
+        // once instead of once per debounced keystroke. Sharing the
+        // `global_search` namespace keeps restore-time invalidation working
+        // without registering a new namespace.
+        /** @var array<int, int> $userIds */
+        $userIds = Cache::remember(
+            $cache->cacheKey('global_search', 'userids:'.md5($accessibleJoin)),
+            30,
+            function () use ($accessibleIds): array {
+                // Issue #897: mirror users/index.blade.php:404-410 — person.u_id
+                // in scope OR a user_units row in scope. whereHas('person') alone
+                // drops person-less admin accounts that users.index lists.
+                return User::query()
+                    ->where(function (Builder $query) use ($accessibleIds) {
+                        $query->whereHas('person', fn (Builder $personQuery) => $personQuery->whereIn('u_id', $accessibleIds))
+                            ->orWhereHas('units', fn (Builder $unitQuery) => $unitQuery->whereIn('units.id', $accessibleIds));
+                    })
+                    ->pluck('id')
+                    ->toArray();
+            }
+        );
 
         // Issue #897: gate INSIDE search(), before the cache — a route-level
         // role_or_permission middleware is NOT re-applied on
@@ -81,9 +98,9 @@ return new class extends Component
         // invalidates; uid + gate flags in $extra isolate users from each
         // other. TTL stays 30s as before — remember() would reinterpret it
         // as minutes.
-        $scopeHash = md5($q.':'.implode(',', $accessibleIds).':'.implode(',', $userIds));
+        $scopeHash = md5($q.':'.$accessibleJoin.':'.implode(',', $userIds));
         $extraHash = md5(serialize(['uid' => $user->id, 'tickets' => $canViewTickets, 'users' => $canViewUsers]));
-        $cacheKey = app(CacheInvalidationServiceInterface::class)->cacheKey('global_search', $scopeHash, $extraHash);
+        $cacheKey = $cache->cacheKey('global_search', $scopeHash, $extraHash);
 
         $this->results = Cache::remember($cacheKey, 30, function () use ($q, $accessibleIds, $user, $userIds, $canViewTickets, $canViewUsers) {
             // Split query into words for multi-word search (e.g. "مهدی عسگری").
