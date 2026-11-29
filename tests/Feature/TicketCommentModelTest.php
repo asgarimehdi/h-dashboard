@@ -434,4 +434,114 @@ class TicketCommentModelTest extends TestCase
         $this->assertNotNull($loaded->reaction_counts);
         $this->assertEquals(2, $loaded->reaction_counts);
     }
+
+    // --- deleteWithReplies (#1895) ---
+
+    public function test_delete_with_replies_soft_deletes_whole_subtree(): void
+    {
+        $ticket = $this->createTicket();
+        $user = User::first();
+
+        $root = TicketComment::create([
+            'ticket_id' => $ticket->id,
+            'user_id' => $user->id,
+            'body' => 'ریشه',
+        ]);
+        $child = TicketComment::create([
+            'ticket_id' => $ticket->id,
+            'user_id' => $user->id,
+            'parent_id' => $root->id,
+            'body' => 'پاسخ',
+        ]);
+        $grandchild = TicketComment::create([
+            'ticket_id' => $ticket->id,
+            'user_id' => $user->id,
+            'parent_id' => $child->id,
+            'body' => 'پاسخ به پاسخ',
+        ]);
+        $otherRoot = TicketComment::create([
+            'ticket_id' => $ticket->id,
+            'user_id' => $user->id,
+            'body' => 'ریشه دیگر',
+        ]);
+
+        TicketCommentReaction::create([
+            'comment_id' => $child->id,
+            'user_id' => $user->id,
+            'reaction' => '+1',
+        ]);
+
+        $root->deleteWithReplies();
+
+        $this->assertSoftDeleted('ticket_comments', ['id' => $root->id]);
+        $this->assertSoftDeleted('ticket_comments', ['id' => $child->id]);
+        $this->assertSoftDeleted('ticket_comments', ['id' => $grandchild->id]);
+        $this->assertNotSoftDeleted('ticket_comments', ['id' => $otherRoot->id]);
+
+        // #1895 owner decision: reaction rows are left untouched; they stay
+        // in the database for a possible future restore and are unreachable
+        // while the comment itself is trashed.
+        $this->assertDatabaseHas('ticket_comment_reactions', [
+            'comment_id' => $child->id,
+            'user_id' => $user->id,
+            'reaction' => '+1',
+        ]);
+    }
+
+    public function test_delete_with_replies_on_a_leaf_deletes_only_itself(): void
+    {
+        $ticket = $this->createTicket();
+        $user = User::first();
+
+        $root = TicketComment::create([
+            'ticket_id' => $ticket->id,
+            'user_id' => $user->id,
+            'body' => 'ریشه',
+        ]);
+        $leaf = TicketComment::create([
+            'ticket_id' => $ticket->id,
+            'user_id' => $user->id,
+            'parent_id' => $root->id,
+            'body' => 'برگ',
+        ]);
+        $sibling = TicketComment::create([
+            'ticket_id' => $ticket->id,
+            'user_id' => $user->id,
+            'parent_id' => $root->id,
+            'body' => 'همسایه',
+        ]);
+
+        $leaf->deleteWithReplies();
+
+        $this->assertSoftDeleted('ticket_comments', ['id' => $leaf->id]);
+        $this->assertNotSoftDeleted('ticket_comments', ['id' => $root->id]);
+        $this->assertNotSoftDeleted('ticket_comments', ['id' => $sibling->id]);
+    }
+
+    public function test_delete_with_replies_terminates_on_a_parent_cycle(): void
+    {
+        $ticket = $this->createTicket();
+        $user = User::first();
+
+        $a = TicketComment::create([
+            'ticket_id' => $ticket->id,
+            'user_id' => $user->id,
+            'body' => 'A',
+        ]);
+        $b = TicketComment::create([
+            'ticket_id' => $ticket->id,
+            'user_id' => $user->id,
+            'parent_id' => $a->id,
+            'body' => 'B',
+        ]);
+
+        // Corrupt the tree the way a bad restore could: A now points at B.
+        $a->parent_id = $b->id;
+        $a->save();
+
+        $a->deleteWithReplies();
+
+        $this->assertSoftDeleted('ticket_comments', ['id' => $a->id]);
+        $this->assertSoftDeleted('ticket_comments', ['id' => $b->id]);
+    }
 }

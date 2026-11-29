@@ -164,6 +164,30 @@ class TicketCommentsLivewireTest extends TestCase
         $this->assertSoftDeleted('ticket_comments', ['id' => $comment->id]);
     }
 
+    /**
+     * #1895: the web delete path must sweep the subtree too, otherwise the
+     * replies stay live but unreachable (roots are queried with
+     * `whereNull('parent_id')` and the soft-delete scope hides the parent).
+     */
+    public function test_deleting_parent_removes_subtree_from_render(): void
+    {
+        $root = $this->makeComment('ریشه-حذف-زیردرخت');
+        $child = $this->makeComment('فرزند-حذف-زیردرخت', $root->id);
+        $grandchild = $this->makeComment('نوه-حذف-زیردرخت', $child->id);
+
+        Livewire::test('tickets.ticket-comments')
+            ->call('openForTicket', $this->ticket->id)
+            ->assertSee('فرزند-حذف-زیردرخت')
+            ->call('deleteComment', $root->id)
+            ->assertDontSee('ریشه-حذف-زیردرخت')
+            ->assertDontSee('فرزند-حذف-زیردرخت')
+            ->assertDontSee('نوه-حذف-زیردرخت');
+
+        $this->assertSoftDeleted('ticket_comments', ['id' => $root->id]);
+        $this->assertSoftDeleted('ticket_comments', ['id' => $child->id]);
+        $this->assertSoftDeleted('ticket_comments', ['id' => $grandchild->id]);
+    }
+
     // ─── #1521: the render must not trust the stored `body_html` column ──────
 
     /**

@@ -236,7 +236,7 @@ return new class extends Component
         $comment = $this->findTicketComment($commentId);
         $this->authorize('delete', $comment);
 
-        $comment->delete();
+        $comment->deleteWithReplies();
         $this->refreshComments();
     }
 
