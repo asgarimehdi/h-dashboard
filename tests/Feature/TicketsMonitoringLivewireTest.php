@@ -863,4 +863,69 @@ class TicketsMonitoringLivewireTest extends TestCase
             ->reject(fn (array $query): bool => Str::startsWith($query['query'], ['BEGIN', 'COMMIT', 'ROLLBACK', 'SAVEPOINT']))
             ->count();
     }
+
+    /**
+     * #1846: the monitoring list must select only the columns the table renders
+     * and must never pull the TEXT `content` column. Mirrors #1843's inbox test
+     * and #1751's API test (TicketApiTest).
+     *
+     * The exact-allowlist assertion is load-bearing: `select *` contains no
+     * literal "content", so an absence-only assertion passes vacuously.
+     */
+    public function test_list_page_query_selects_the_allowlist_without_content(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['view_all_tickets']);
+        $this->actingAs($user);
+
+        $this->makeTicket($unit, [
+            'ticket_code' => 'TKT-HEAVY',
+            'content' => str_repeat('م', 20000),
+        ]);
+
+        DB::flushQueryLog();
+        DB::enableQueryLog();
+        Livewire::test('tickets.monitoring')
+            ->assertStatus(200)
+            ->assertSee('TKT-HEAVY');
+        $log = collect(DB::getQueryLog())->pluck('query');
+        DB::disableQueryLog();
+
+        $pageQueries = $log->filter(fn (string $sql): bool => str_starts_with($sql, 'select ')
+            && str_contains($sql, ' from "tickets"')
+            && ! str_contains($sql, 'count(*)'));
+
+        $this->assertCount(1, $pageQueries, 'exactly one tickets page query expected');
+
+        $sql = (string) $pageQueries->first();
+
+        $this->assertStringNotContainsString('"content"', $sql);
+        $this->assertSame(1, preg_match('/^select (.+?) from "tickets"/s', $sql, $m));
+
+        $columns = array_map(fn (string $c): string => trim($c, ' "'), explode(',', $m[1]));
+        sort($columns);
+
+        $expected = ['created_at', 'id', 'status', 'subject', 'ticket_code', 'unit_id', 'user_id'];
+        sort($expected);
+
+        $this->assertSame($expected, $columns, 'the list query must select exactly the allowlist.');
+    }
+
+    /**
+     * #1846 (owner decision D2): `created_at` is the riskiest column in the
+     * allowlist — `waiting_duration` fatals on a null, so dropping it must fail
+     * here rather than ship a broken «انتظار» cell.
+     */
+    public function test_list_still_renders_the_waiting_duration_cell(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['view_all_tickets']);
+        $this->actingAs($user);
+
+        $ticket = $this->makeTicket($unit, ['ticket_code' => 'TKT-DUR']);
+        // `created_at` is not fillable — back-date with forceFill (AGENTS.md).
+        $ticket->forceFill(['created_at' => now()->subHours(30)])->saveQuietly();
+
+        Livewire::test('tickets.monitoring')
+            ->assertSee('TKT-DUR')
+            ->assertSee('۱ روز و 6 ساعت');
+    }
 }
