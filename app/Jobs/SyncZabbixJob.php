@@ -18,6 +18,14 @@ class SyncZabbixJob implements ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
+    /**
+     * Shared with the manual `zabbix:sync` command so both paths write the
+     * same cache entry for the same duration (#1935).
+     */
+    public const CACHE_KEY = 'zabbix_traffic_data';
+
+    public const CACHE_TTL_MINUTES = 5;
+
     public int $timeout = 30;
 
     public int $tries = 2;
@@ -33,7 +41,7 @@ class SyncZabbixJob implements ShouldQueue
             // (#740). It now records a failed run like any other — the
             // dashboard shows it.
             Log::warning('SyncZabbixJob: Zabbix item IDs not configured. Skipping.');
-            $this->recordFailure('Zabbix item IDs not configured');
+            ZabbixSyncLog::recordFailure('Zabbix item IDs not configured');
 
             return;
         }
@@ -54,11 +62,11 @@ class SyncZabbixJob implements ShouldQueue
 
         $traffic = array_merge((array) $out->data(), (array) $in->data());
 
-        Cache::put('zabbix_traffic_data', $traffic, now()->addMinutes(5));
+        Cache::put(self::CACHE_KEY, $traffic, now()->addMinutes(self::CACHE_TTL_MINUTES));
 
         Log::info('SyncZabbixJob: cached '.count($traffic).' traffic records.');
 
-        $this->recordSuccess();
+        ZabbixSyncLog::recordSuccess();
     }
 
     /**
@@ -74,26 +82,7 @@ class SyncZabbixJob implements ShouldQueue
         // itself is down, the exception handler still records it (#740).
         report($exception);
 
-        $this->recordFailure($exception->getMessage());
-    }
-
-    private function recordSuccess(): void
-    {
-        (new ZabbixSyncLog([
-            'success' => true,
-            'ran_at' => now(),
-        ]))->save();
-    }
-
-    private function recordFailure(string $error): void
-    {
-        // Append-only: one row per run; nothing derives a value from
-        // prior rows, so a duplicate row for one outage is harmless.
-        (new ZabbixSyncLog([
-            'success' => false,
-            'error' => $error,
-            'ran_at' => now(),
-        ]))->save();
+        ZabbixSyncLog::recordFailure($exception->getMessage());
     }
 
     /**
@@ -112,6 +101,6 @@ class SyncZabbixJob implements ShouldQueue
 
         Log::error('SyncZabbixJob: '.$error);
 
-        $this->recordFailure($error);
+        ZabbixSyncLog::recordFailure($error);
     }
 }

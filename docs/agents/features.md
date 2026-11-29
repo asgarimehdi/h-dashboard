@@ -269,7 +269,7 @@ The two retention jobs accept a `$unitIds` array; **empty resolves `AccessServic
 
 **Lock expiry is explicit on the mutating commands (#1305)** — the `withoutOverlapping()` default of 1440 minutes is the entire interval of a daily run, so a crashed run would hold the lock right up to the next start. `data:archive` also takes `Cache::lock('command:data:archive', 6h)` inside `ArchiveOldRecords`, because the schedule lock is only read on the `Schedule::run()` path and a manual `php artisan data:archive` would otherwise race it. There is no `--force` flag: an emergency manual run releases the lock with `Cache::lock('command:data:archive', 1)->forceRelease()`.
 
-`zabbix:sync` (plan 018) is **no longer scheduled** — the schedule dispatches `SyncZabbixJob` instead, so a slow Zabbix API can never block the scheduler. Run `php artisan zabbix:sync` manually when you need the command.
+`zabbix:sync` (plan 018) is **no longer scheduled** — the schedule dispatches `SyncZabbixJob` instead, so a slow Zabbix API can never block the scheduler. Run `php artisan zabbix:sync` manually when you need the command — since #1935 it has full parity with the job: a success writes the shared `zabbix_traffic_data` cache for 5 minutes (`SyncZabbixJob::CACHE_KEY`/`CACHE_TTL_MINUTES`) plus a `zabbix_sync_logs` success row, and every failure path writes a failure row and leaves the cache untouched.
 
 > Full command details, parameters, and gotchas: `references/api-endpoints.md` (Scheduler & Console Commands).
 > **Do not add `->timeout(N)` to a schedule entry** — throws `BadMethodCallException`. HTTP timeout lives in `ZabbixService::request()` via `->timeout(10)`.
