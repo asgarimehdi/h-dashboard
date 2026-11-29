@@ -133,7 +133,7 @@ codegraph status .
 
 ### CI/CD
 
-`.github/workflows/test.yml` runs on PRs with **fourteen** jobs — eleven blocking (`lint`, `js-lint`, `test`, `js-typecheck`, `e2e`, `csp-enforcing`, `smoke`, `mutation-http`, `mutation-domain`, `mutation-support`, `phpstan`) and three `continue-on-error` (`coverage-report`, `typecheck`, `test-php86`). Job table + yq derivations: [testing](docs/agents/testing.md). Coverage is CI-only.
+`.github/workflows/test.yml` runs on PRs with **sixteen** jobs — thirteen blocking (`lint`, `js-lint`, `test`, `js-typecheck`, `e2e-1`, `e2e-2`, `e2e-3`, `csp-enforcing`, `smoke`, `mutation-http`, `mutation-domain`, `mutation-support`, `phpstan`) and three `continue-on-error` (`coverage-report`, `typecheck`, `test-php86`). Job table + yq derivations: [testing](docs/agents/testing.md). Coverage is CI-only.
 
 ---
 

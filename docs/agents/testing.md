@@ -145,7 +145,7 @@ XDEBUG_MODE=off php artisan test tests/Feature/TodoApiTest.php
 | A test must not assert a fixed cell address across a `latest('created_at')` export | `hardware_audits.created_at` is `timestamp(0)` on Postgres, so rows written in the same second tie and their order under `latest('created_at')` is undefined — Postgres decides by physical page layout, so the same test passes on an author machine and fails on CI (issue #886's escape test was red in #920/#923/#924, green in #921/#922, with no commit to blame). In an export test, resolve the column from `headings()` and find the row by its own content; never `getCell('F2')` to mean "the row this test created". Note `paginate()` has the same shape: with a count of 0 it never runs the ORDER BY, so a sort test that seeds nothing passes vacuously |
 | `migrate:rollback` may **intentionally refuse** to revert a column (#1525) | Three historical migrations turn a nullable column back into NOT NULL — `tickets.user_id`, `activity_logs.user_id`, `persons.u_id` — and each `down()` now counts its NULL rows and throws *before* its first `Schema::table(`, so Postgres rolls the DDL back, the `migrations` record survives, and the next `migrate` still sees the migration applied. An exception is the only spelling that fails safely: `return false` is a fatal error under `down(): void`, and once the signature is lifted the Migrator ignores the returned value and deletes the record anyway (`Migrator::runDown()`), leaving schema and state divergent. **Consequence in tests:** `TicketFactory` defaults `user_id` to `null` (`database/factories/TicketFactory.php:17`), so a `migrate:refresh` / `migrate:rollback` that reaches `2026_08_29_000005` on a database holding factory-made tickets aborts on purpose — never "fix" that by changing the factory. `MigrationRollbackGuardsTest` pins both directions and fails if a *fourth* migration starts using `->change()` without a guard |
 
-## CI jobs (`.github/workflows/test.yml` — fourteen jobs, eleven blocking, three informational)
+## CI jobs (`.github/workflows/test.yml` — sixteen jobs, thirteen blocking, three informational)
 
 | Job key | Name | Gate |
 |---|---|---|
@@ -158,7 +158,9 @@ XDEBUG_MODE=off php artisan test tests/Feature/TodoApiTest.php
 | `smoke` | Smoke Tests (actions) | **blocking** |
 | `coverage-report` | Coverage Report (Blade-aware, informational) | `continue-on-error` |
 | `typecheck` | Typecheck (Playwright specs, informational) | `continue-on-error` |
-| `e2e` | E2E Tests (Playwright) | **blocking** |
+| `e2e-1` | E2E Tests (Playwright) - Shard 1/3 — `npx playwright test --shard=1/3` | **blocking** |
+| `e2e-2` | E2E Tests (Playwright) - Shard 2/3 — `npx playwright test --shard=2/3` | **blocking** |
+| `e2e-3` | E2E Tests (Playwright) - Shard 3/3 — `npx playwright test --shard=3/3` | **blocking** |
 | `mutation-http` | Mutation Testing (HTTP) — `--ignore` the domain + support dirs, `--min=41` | **blocking** |
 | `mutation-domain` | Mutation Testing (Domain) — `--ignore` the HTTP + support dirs, `--min=41` | **blocking** |
 | `mutation-support` | Mutation Testing (Support) — `--ignore` the HTTP + domain dirs, `--min=41` | **blocking** |
@@ -174,8 +176,8 @@ XDEBUG_MODE=off php artisan test tests/Feature/TodoApiTest.php
 
 > Derivation, re-run after any workflow change — no hand count:
 > ```bash
-> yq -r '.jobs | keys | join(", ")' .github/workflows/test.yml              # lint, js-lint, test, coverage-report, typecheck, js-typecheck, e2e, csp-enforcing, smoke, mutation-http, mutation-domain, mutation-support, phpstan, test-php86
-> yq -r '.jobs | to_entries | map(select(.value."continue-on-error" != true) | .key) | join(", ")' .github/workflows/test.yml   # lint, js-lint, test, js-typecheck, e2e, csp-enforcing, smoke, mutation-http, mutation-domain, mutation-support, phpstan
+yq -r '.jobs | keys | join(", ")' .github/workflows/test.yml              # lint, js-lint, test, coverage-report, typecheck, js-typecheck, e2e-1, e2e-2, e2e-3, csp-enforcing, smoke, mutation-http, mutation-domain, mutation-support, phpstan, test-php86
+yq -r '.jobs | to_entries | map(select(.value."continue-on-error" != true) | .key) | join(", ")' .github/workflows/test.yml   # lint, js-lint, test, js-typecheck, e2e-1, e2e-2, e2e-3, csp-enforcing, smoke, mutation-http, mutation-domain, mutation-support, phpstan
 > ```
 
 ## Derivable invariants (stamp hygiene, #983)

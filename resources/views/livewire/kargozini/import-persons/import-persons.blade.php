@@ -138,7 +138,13 @@ return new class extends Component
             $import = new PersonImport;
             $import->setAccessibleUnitIds(app(AccessService::class)->accessibleUnitIds());
 
-            Excel::import($import, $this->file->getRealPath());
+            $previewPath = $this->importablePath();
+
+            try {
+                Excel::import($import, $previewPath);
+            } finally {
+                @unlink($previewPath);
+            }
 
             $results = $import->getImportResults();
 
@@ -244,7 +250,10 @@ return new class extends Component
         try {
             // #1167: persist the temp upload first; the queued job needs a path
             // that outlives this request and deletes it after a successful run.
-            $path = $this->file?->store('imports');
+            // Same `.bin` trap as `importPreview()`: `store()` names the file
+            // after the temp upload, so the queued job would read a `.bin`
+            // path. Keep the validated extension so the job sees the format.
+            $path = $this->file?->storeAs('imports', \Illuminate\Support\Str::random(40).'.'.$this->uploadExtension());
 
             if (! $path) {
                 $this->error('ذخیره فایل ایمپورت ممکن نشد. لطفاً دوباره تلاش کنید.', 'خطا');
@@ -418,6 +427,44 @@ return new class extends Component
         $actual = hash_file('sha256', $path);
 
         return is_string($actual) && hash_equals($expected, $actual);
+    }
+
+    /**
+     * Livewire 4.4.9+ stores temporary uploads as `<hash>.bin` (#10889), so
+     * `getRealPath()` no longer carries the uploaded extension and the
+     * spreadsheet reader falls back to CSV: a corrupt `.xlsx` then parses as
+     * an empty CSV instead of throwing. Copy the upload to a temp path named
+     * with the validated original extension so the reader sees the real
+     * format again.
+     */
+    private function importablePath(): string
+    {
+        $realPath = $this->file->getRealPath();
+
+        if (! is_string($realPath)) {
+            throw new \RuntimeException('خواندن فایل برای پیش‌نمایش ممکن نشد.');
+        }
+
+        $path = sys_get_temp_dir().'/h-dashboard-import-'.\Illuminate\Support\Str::random(16).'.'.$this->uploadExtension();
+
+        if (! @copy($realPath, $path)) {
+            throw new \RuntimeException('خواندن فایل برای پیش‌نمایش ممکن نشد.');
+        }
+
+        return $path;
+    }
+
+    /**
+     * The upload's extension, from the validated original name (Livewire
+     * keeps it on `getClientOriginalExtension()` even though the stored temp
+     * file is `.bin`); falls back to the content-guessed extension. Only the
+     * `mimes:xlsx,xls,csv` allow-list can come out of here.
+     */
+    private function uploadExtension(): string
+    {
+        $extension = strtolower($this->file->getClientOriginalExtension() ?: $this->file->guessExtension() ?: 'csv');
+
+        return in_array($extension, ['xlsx', 'xls', 'csv'], true) ? $extension : 'csv';
     }
 
     /**
