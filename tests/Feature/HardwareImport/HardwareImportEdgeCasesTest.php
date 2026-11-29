@@ -238,7 +238,8 @@ class HardwareImportEdgeCasesTest extends TestCase
         $file = $this->writeCsv([$this->row(['pc_name' => "PC\u{064A}"])]); // ي عربی
 
         $import = $this->scopedImport();
-        $import->setCompareKey('both'); // pc_name خام match نمی‌شود؛ mac match می‌کند
+        // #2019: pc_name هم (fold‌شده) match می‌کند؛ mac هم منطبق است — ردیف بدون تغییر است.
+        $import->setCompareKey('both');
         Excel::import($import, $file);
 
         $results = $import->getImportResults();
@@ -248,6 +249,100 @@ class HardwareImportEdgeCasesTest extends TestCase
         $this->assertSame(1, $results['skipped']);
         $this->assertSame("PC\u{06CC}", $hardware->fresh()->pc_name);
         $this->assertSame(0, HardwareAudit::where('source', 'import')->count());
+
+        @unlink($file);
+    }
+
+    // -----------------------------------------------------------
+    //  ایشو #2019: کلید تطبیق pc_name هم باید fold شود (نه فقط diff)
+    // -----------------------------------------------------------
+
+    public function test_a_variant_spelled_pc_name_matches_the_stored_device_under_pc_name_key(): void
+    {
+        $this->createPerson();
+        $hardware = $this->seedHardware(['pc_name' => "PC\u{06CC}"]); // ی فارسی
+
+        $file = $this->writeCsv([$this->row(['pc_name' => "PC\u{064A}"])]); // ي عربی
+
+        $import = $this->scopedImport();
+        $import->setCompareKey('pc_name');
+        Excel::import($import, $file);
+
+        $results = $import->getImportResults();
+
+        $this->assertSame('unchanged', $results['preview'][0]['status']);
+        $this->assertSame(0, $results['created']);
+        $this->assertSame(1, $results['skipped']);
+        $this->assertSame(1, Hardware::where('n_code', '1234567890')->count());
+        $this->assertSame("PC\u{06CC}", $hardware->fresh()->pc_name);
+
+        @unlink($file);
+    }
+
+    public function test_a_variant_spelled_pc_name_updates_the_stored_device_when_the_mac_is_new(): void
+    {
+        $this->createPerson();
+        $hardware = $this->seedHardware([
+            'pc_name' => "PC\u{06CC}",
+            'mac' => 'AA:BB:CC:00:00:01',
+            'cpu' => 'i5',
+        ]);
+
+        $file = $this->writeCsv([$this->row([
+            'pc_name' => "PC\u{064A}",
+            'mac' => 'AA:BB:CC:00:00:99',
+            'cpu' => 'i9',
+        ])]);
+
+        $preview = $this->scopedImport();
+        $preview->setCompareKey('both');
+        Excel::import($preview, $file);
+
+        $results = $preview->getImportResults();
+        $this->assertSame('update', $results['preview'][0]['status']);
+        $this->assertSame('pc_name', $results['preview'][0]['match_key']);
+        $this->assertSame(0, $results['created']);
+        $this->assertSame(1, $results['updated']);
+
+        $confirm = $this->scopedImport();
+        $confirm->setCompareKey('both');
+        $confirm->setSelectedActions(['row_2' => 'update']);
+        Excel::import($confirm, $file);
+
+        $this->assertSame(1, Hardware::where('n_code', '1234567890')->count());
+        $this->assertSame('i9', $hardware->fresh()->cpu);
+        $this->assertSame('AA:BB:CC:00:00:99', $hardware->fresh()->mac);
+
+        @unlink($file);
+    }
+
+    public function test_a_variant_pc_name_that_splits_across_two_devices_is_rejected(): void
+    {
+        $this->createPerson();
+        $a = $this->seedHardware(['pc_name' => "PC\u{06CC}", 'mac' => 'AA:BB:CC:00:00:01', 'cpu' => 'i5']);
+        $b = $this->seedHardware(['pc_name' => 'PC-B', 'mac' => 'AA:BB:CC:00:00:02', 'cpu' => 'i5']);
+
+        $file = $this->writeCsv([$this->row([
+            'pc_name' => "PC\u{064A}",
+            'mac' => 'AA:BB:CC:00:00:02',
+            'cpu' => 'i5',
+        ])]);
+
+        $preview = $this->scopedImport();
+        $preview->setCompareKey('both');
+        Excel::import($preview, $file);
+
+        $results = $preview->getImportResults();
+        $this->assertSame('error', $results['preview'][0]['status']);
+        $this->assertSame(0, $results['created']);
+        $this->assertSame(0, $results['updated']);
+        $this->assertCount(1, $results['errors']);
+
+        $this->assertSame("PC\u{06CC}", $a->fresh()->pc_name);
+        $this->assertSame('PC-B', $b->fresh()->pc_name);
+        $this->assertSame('AA:BB:CC:00:00:02', $b->fresh()->mac);
+        $this->assertSame(2, Hardware::count());
+        $this->assertSame(0, HardwareAudit::where('action', 'updated')->count());
 
         @unlink($file);
     }
