@@ -95,7 +95,13 @@ return new class extends Component
 
         $accessibleIds = app(AccessService::class)->accessibleUnitIds();
 
+        // #2009: the list renders patient / disease / dates / unit only.
+        // `fields` (jsonb) is read by `edit()` and `saveEdit()`, which both
+        // load their own row with `findOrFail`; `unit_id` / `subject_unit_id`
+        // stay because the «ثبت:» branch compares them and they are the
+        // `with()` foreign keys.
         $query = DiseaseCase::visibleTo($accessibleIds)
+            ->select(['id', 'patient_id', 'disease_id', 'unit_id', 'subject_unit_id', 'diagnosed_at', 'recorded_at'])
             ->with([
                 'patient:id,kod_melli,first_name,last_name',
                 'disease:id,name_fa',
