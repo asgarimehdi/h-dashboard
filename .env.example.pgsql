@@ -57,8 +57,6 @@ DB_DATABASE=h_dashboard
 DB_USERNAME=h_dashboard
 DB_PASSWORD=<same-as-dev>
 DB_ROOT_PASSWORD=<same-as-dev>
-DB_DEFAULT_EMAIL=admin@...
-DB_DEFAULT_PASSWORD=<same-as-dev>
 
 # Application timezone (display layer). PostgreSQL keeps UTC for storage;
 # convert to Tehran/Jalali in code via morilog/jalali & hekmatinasser/verta.

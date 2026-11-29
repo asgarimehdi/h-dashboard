@@ -42,8 +42,8 @@ services:
     ports:
       - "127.0.0.1:8082:80"
     environment:
-      PGADMIN_DEFAULT_EMAIL: ${DB_DEFAULT_EMAIL}
-      PGADMIN_DEFAULT_PASSWORD: ${DB_DEFAULT_PASSWORD}
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_DEFAULT_EMAIL:-admin@example.com}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_DEFAULT_PASSWORD:-admin}
     # networks:
     #   - app-network
     depends_on:
