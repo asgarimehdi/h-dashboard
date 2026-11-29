@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Jobs\SendNotificationJob;
 use App\Models\Ticket;
+use App\Models\Todo;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -24,8 +25,13 @@ use Illuminate\Support\Facades\DB;
  *    not carry it, and the web path must use the model's own column.
  *  - `archived_at` is only read as `$row->archived_at ?? null`: the web accept
  *    fake row omits the column.
- *  - One lock per transition. The completed branch of `submitAction()` used to
- *    take two; this service takes one.
+ *  - Lock order: one ticket lock per transition, plus at most one ordered
+ *    parent-task lock (#1990), always taken AFTER the ticket lock and in
+ *    ascending id order. The completed branch of `submitAction()` used to take
+ *    two ticket locks; this service takes one.
+ *  - The parent-task decision lives in `completableTaskIds()`. Every path that
+ *    closes tickets must call it (after writing the status) instead of
+ *    re-spelling the open-sibling count.
  *  - The per-method status rule is preserved exactly:
  *      accept  — locked status equals the status that was read, and that
  *                status is one of `created`/`forwarded`;
@@ -112,21 +118,10 @@ final class TicketTransitionService
 
             $todoCompleted = false;
 
-            // #1609: this runs AFTER the locked re-check and reads sibling
-            // tickets, which the row lock does not cover. Locking the siblings
-            // is deliberately not attempted: two concurrent completions of the
-            // last open tickets both marking the task complete is the same
-            // benign outcome.
+            // #1990: the parent-task decision is shared with the inbox's bulk
+            // branch and is taken under the parent row's lock.
             if ($ticket->task_id) {
-                // #1728: the shared OPEN predicate, so a rejected (terminal)
-                // sibling no longer keeps the parent task open forever.
-                $openSiblings = Ticket::query()
-                    ->where('task_id', $ticket->task_id)
-                    ->open()
-                    ->where('id', '!=', $ticket->id)
-                    ->count();
-
-                if ($openSiblings === 0) {
+                if ($this->completableTaskIds([(int) $ticket->task_id]) !== []) {
                     $task = $ticket->task;
 
                     if ($task !== null) {
@@ -159,6 +154,76 @@ final class TicketTransitionService
 
             return TicketTransitionResult::success($ticket, $todoCompleted);
         });
+    }
+
+    /**
+     * #1990: the parent-task completion decision, shared by the single
+     * transition, the inbox's bulk branch and the reject path. Callers must
+     * already be inside a transaction and must have written the closing status
+     * of their tickets before calling this.
+     *
+     * The parent lock is what serialises two concurrent completions of the
+     * last open tickets. #1609 claimed both would complete the task and that
+     * this was a benign outcome; that is false under READ COMMITTED: neither
+     * transaction can see the other's uncommitted UPDATE, both read one open
+     * sibling, and NEITHER completes the task. The lock must be taken BEFORE
+     * the count — a lock taken after the count proves nothing.
+     *
+     * Locking the sibling tickets is not an option: every caller already holds
+     * its own ticket lock, so A-waits-for-B / B-waits-for-A is a deadlock. The
+     * parent row is the only shared anchor, and it is always taken AFTER the
+     * ticket lock, in ascending id order (the bulk path's order), so the two
+     * paths can never form a cycle.
+     *
+     * #1728: a task is completable when it has no ticket left under the shared
+     * OPEN predicate. A missing key in the grouped count means "all closed",
+     * never "unknown".
+     *
+     * Spelling: Eloquent `lockForUpdate()`, NEVER a facade
+     * `DB::select(... FOR UPDATE)` — the ticket test harnesses intercept every
+     * facade select containing the uppercase "FOR UPDATE" and answer with the
+     * faked TICKET row (TicketApiTest, TicketsInboxLivewireTest, TodoLivewireTest,
+     * TicketTransitionNotificationTest). Eloquent goes through the connection
+     * and is safe.
+     *
+     * @param  array<int, int|string|null>  $taskIds
+     * @return list<int>
+     */
+    public function completableTaskIds(array $taskIds): array
+    {
+        $ids = array_values(array_unique(array_filter(
+            array_map('intval', $taskIds),
+            static fn (int $id): bool => $id > 0,
+        )));
+
+        if ($ids === []) {
+            return [];
+        }
+
+        // Ascending id order: the same order the bulk path uses, so two callers
+        // sharing several parents cannot hold each other's rows.
+        $locked = Todo::query()
+            ->whereIn('id', $ids)
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->pluck('id')
+            ->all();
+
+        if ($locked === []) {
+            return [];
+        }
+
+        $openCounts = Ticket::query()
+            ->whereIn('task_id', $locked)
+            ->open()
+            ->selectRaw('task_id, count(*) as open_count')
+            ->groupBy('task_id')
+            ->pluck('open_count', 'task_id');
+
+        return array_values(array_filter(
+            $locked,
+            static fn (int $id): bool => ! $openCounts->has($id),
+        ));
     }
 
     /**

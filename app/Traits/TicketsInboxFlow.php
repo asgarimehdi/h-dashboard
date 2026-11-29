@@ -523,6 +523,24 @@ trait TicketsInboxFlow
             // ticket.
             $ticket->update(['status' => 'rejected']);
 
+            // #1990: rejecting the last open ticket leaves the parent with zero
+            // open tickets, so the same locked decision that completion uses
+            // must run here too. Deterministic, not a race — but without it the
+            // parent stays open for good, and nothing later re-checks it.
+            if ($ticket->task_id) {
+                $doneTaskIds = app(TicketTransitionService::class)
+                    ->completableTaskIds([(int) $ticket->task_id]);
+
+                if ($doneTaskIds !== []) {
+                    // Model update, not a mass update: `Todo::updated` must fire
+                    // so the report/dashboard caches are invalidated.
+                    Todo::query()
+                        ->whereIn('id', $doneTaskIds)
+                        ->get()
+                        ->each(fn (Todo $task) => $task->update(['is_completed' => true]));
+                }
+            }
+
             $ticket->activities()->create([
                 'user_id' => auth()->id(),
                 'action' => 'rejected',
