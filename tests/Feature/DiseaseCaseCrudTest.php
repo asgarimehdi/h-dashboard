@@ -682,6 +682,85 @@ test('the index paginates by perPage, clamps it, and a filter change resets the 
     expect($component->instance()->cases()->count())->toBe(1);
 });
 
+test('the index projects exactly the columns it renders and never hydrates the jsonb fields payload', function () {
+    $disease = dc_disease('projection-disease', ['name_fa' => 'پرفشاری خون']);
+    $patient = dc_patient();
+    $subjectUnit = Unit::factory()->create([
+        'parent_id' => $this->actorUnit->id,
+        'name' => 'خانه بهداشت پروجکشن',
+    ]);
+
+    dc_case($this->actorUnit, [
+        'patient_id' => $patient->id,
+        'disease_id' => $disease->id,
+        'subject_unit_id' => $subjectUnit->id,
+        'diagnosed_at' => '2026-10-01',
+        'recorded_at' => '2026-10-03',
+        'fields' => ['sys' => 120, 'note' => 'payload-sentinel'],
+    ]);
+
+    $component = Livewire::test('disease.index');
+
+    $rows = $component->instance()->cases()->items();
+
+    expect($rows)->toHaveCount(1);
+
+    $keys = array_keys(array_values($rows)[0]->getAttributes());
+    sort($keys);
+
+    expect($keys)->toBe([
+        'diagnosed_at',
+        'disease_id',
+        'id',
+        'patient_id',
+        'recorded_at',
+        'subject_unit_id',
+        'unit_id',
+    ]);
+
+    $component
+        ->assertSee($patient->fullName())
+        ->assertSee($patient->kod_melli)
+        ->assertSee('پرفشاری خون')
+        ->assertSee(dc_jalali('2026-10-01'))
+        ->assertSee(dc_jalali('2026-10-03'))
+        ->assertSee($subjectUnit->name)
+        ->assertSee('ثبت: '.$this->actorUnit->name)
+        ->assertDontSee('payload-sentinel');
+});
+
+test('edit still loads the stored fields for a case the projected list did not hydrate', function () {
+    $disease = dc_disease('edit-projection-disease');
+    dc_required_defs($disease);
+    $patient = dc_patient();
+
+    // Newest first: with `perPage = 1` only this row is hydrated by the list.
+    $listed = dc_case($this->actorUnit, [
+        'disease_id' => $disease->id,
+        'diagnosed_at' => '2026-10-05',
+        'recorded_at' => '2026-10-05',
+        'fields' => ['sys' => 999, 'dia' => 999],
+    ]);
+
+    $target = dc_case($this->actorUnit, [
+        'patient_id' => $patient->id,
+        'disease_id' => $disease->id,
+        'diagnosed_at' => '2026-10-01',
+        'recorded_at' => '2026-10-01',
+        'fields' => ['sys' => 120, 'dia' => 80],
+    ]);
+
+    $component = Livewire::test('disease.index')->set('perPage', 1);
+
+    expect($component->instance()->cases()->pluck('id')->all())->toBe([$listed->id]);
+
+    $component
+        ->call('edit', $target->id)
+        ->assertSet('editingId', $target->id)
+        ->assertSet('fields.sys', 120)
+        ->assertSet('fields.dia', 80);
+});
+
 test('an empty unit scope renders the banner and lists nothing', function () {
     $disease = dc_disease('empty-scope-disease');
     dc_case($this->actorUnit, ['disease_id' => $disease->id]);
