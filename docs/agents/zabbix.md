@@ -17,6 +17,8 @@
 
 > **Do not call `ZabbixService` directly from a controller, queued job or console command.** Depend on `ZabbixClient`; that is the boundary that keeps failures as values.
 
+> **Guard every `result` read.** Any `ZabbixService` method reading `$response['result']` must guard it with `isset()` **and** `is_array()` — never `empty()`, so a valid empty `[]` still returns all-nulls; a malformed 200 envelope (neither `result` nor `error`) then throws a controlled `unexpected response` exception, which `ServiceZabbixClient::from()` classifies as `invalid_response` (#1845).
+
 ### Zabbix sync observability (issue #740)
 
 `zabbix_sync_logs` — one row per `SyncZabbixJob` run (`2026_09_30_000002_create_zabbix_sync_logs_table.php`), model `App\Models\ZabbixSyncLog`.

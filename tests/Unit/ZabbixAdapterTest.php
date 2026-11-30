@@ -7,6 +7,7 @@ use App\Services\Zabbix\ZabbixClient;
 use App\Services\Zabbix\ZabbixResult;
 use App\Services\ZabbixService;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Support\Facades\Http;
 use RuntimeException;
 use Tests\TestCase;
 use Throwable;
@@ -93,6 +94,21 @@ class ZabbixAdapterTest extends TestCase
 
         $this->assertTrue($result->failed());
         $this->assertSame('invalid_response', $result->failure());
+    }
+
+    public function test_a_malformed_envelope_from_the_real_service_is_classified_as_invalid_response(): void
+    {
+        // #1845: pin the link between the guard's real message and from().
+        // A stub service cannot prove that link — if the message ever stops
+        // containing "unexpected", this test must go red.
+        config(['services.zabbix.url' => 'http://zabbix.local/api_json_rpc.php', 'services.zabbix.token' => 't']);
+        Http::fake(['http://zabbix.local/api_json_rpc.php' => Http::response(['jsonrpc' => '2.0', 'id' => 1], 200)]);
+
+        $result = (new ServiceZabbixClient(new ZabbixService))->latestValues(['100']);
+
+        $this->assertTrue($result->failed());
+        $this->assertSame('invalid_response', $result->failure());
+        $this->assertNull($result->data());
     }
 
     public function test_unexpected_errors_fall_back_to_error(): void
