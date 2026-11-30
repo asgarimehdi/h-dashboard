@@ -889,6 +889,64 @@ class TicketsInboxLivewireTest extends TestCase
         ]);
     }
 
+    public function test_reject_last_open_ticket_completes_the_parent_task(): void
+    {
+        // #1990: rejecting the last open ticket is deterministic, not a race —
+        // the parent ends with zero open tickets and the same locked decision
+        // that completion uses must complete it.
+        ['user' => $user] = $this->createUserWithUnit(['view_assigned_tickets', 'manage_unit_tickets']);
+        $this->actingAs($user);
+
+        $todo = Todo::create([
+            'title' => 'وظیفه تست',
+            'start_at' => now(),
+            'is_completed' => false,
+            'unit_id' => $user->units()->first()->id,
+        ]);
+
+        $ticket = $this->createTicket([
+            'status' => 'accepted',
+            'current_assignee_id' => $user->id,
+            'task_id' => $todo->id,
+        ]);
+
+        Livewire::test('tickets.inbox')
+            ->call('rejectTicket', $ticket->id)
+            ->assertDispatched('swal');
+
+        $this->assertSame('rejected', $ticket->fresh()->status);
+        $this->assertTrue($todo->fresh()->is_completed);
+    }
+
+    public function test_reject_does_not_complete_parent_task_while_another_ticket_is_open(): void
+    {
+        // #1990: the decision still counts open siblings — a reject must not
+        // complete a parent that has work left.
+        ['user' => $user] = $this->createUserWithUnit(['view_assigned_tickets', 'manage_unit_tickets']);
+        $this->actingAs($user);
+
+        $todo = Todo::create([
+            'title' => 'وظیفه تست',
+            'start_at' => now(),
+            'is_completed' => false,
+            'unit_id' => $user->units()->first()->id,
+        ]);
+
+        $ticket = $this->createTicket([
+            'status' => 'accepted',
+            'current_assignee_id' => $user->id,
+            'task_id' => $todo->id,
+        ]);
+        $this->createTicket(['status' => 'created', 'task_id' => $todo->id]);
+
+        Livewire::test('tickets.inbox')
+            ->call('rejectTicket', $ticket->id)
+            ->assertDispatched('swal');
+
+        $this->assertSame('rejected', $ticket->fresh()->status);
+        $this->assertFalse($todo->fresh()->is_completed);
+    }
+
     // =====================================================================
     // Issue #1609 — rejectTicket() keeps terminal states terminal
     // =====================================================================
@@ -2373,6 +2431,22 @@ class TicketsInboxLivewireTest extends TestCase
         $this->assertSame(1, $log->filter(
             fn (array $q) => str_starts_with($q['query'], 'update "todos"')
         )->count(), 'Expected exactly one mass update of todos');
+
+        // #1990: the parent rows are locked exactly once, and BEFORE the count.
+        // A lock taken after the count cannot serialise the two completions.
+        $parentLock = fn (array $q) => str_contains($q['query'], 'from "todos"')
+            && str_contains($q['query'], 'for update');
+
+        $this->assertSame(1, $log->filter($parentLock)->count(), 'Expected exactly one parent-task lock');
+
+        $lockIndex = $log->search($parentLock);
+        $countIndex = $log->search(
+            fn (array $q) => str_starts_with($q['query'], 'select task_id, count(*) as open_count')
+        );
+
+        $this->assertIsInt($lockIndex);
+        $this->assertIsInt($countIndex);
+        $this->assertLessThan($countIndex, $lockIndex, 'The parent-task lock must be taken BEFORE the open-ticket count');
     }
 
     public function test_bulk_complete_auto_completed_parent_task_invalidates_todos_report_cache(): void
@@ -2681,6 +2755,32 @@ class TicketsInboxLivewireTest extends TestCase
         $this->assertTrue($todo->fresh()->is_completed);
     }
 
+    public function test_submit_action_does_not_complete_todo_while_another_ticket_is_still_open(): void
+    {
+        // #1990: the locked decision still counts open siblings; it only
+        // serialises them.
+        ['user' => $user] = $this->createUserWithUnit(['view_assigned_tickets', 'manage_unit_tickets']);
+        $this->actingAs($user);
+
+        $todo = Todo::create([
+            'title' => 'وظیفه تست',
+            'start_at' => now(),
+            'is_completed' => false,
+            'unit_id' => $user->units()->first()->id,
+        ]);
+
+        $t1 = $this->createTicket(['status' => 'accepted', 'current_assignee_id' => $user->id, 'task_id' => $todo->id]);
+        $this->createTicket(['status' => 'created', 'task_id' => $todo->id]);
+
+        Livewire::test('tickets.inbox')
+            ->call('openCompletionModal', $t1->id)
+            ->set('completionNote', 'پایان کار')
+            ->call('submitAction');
+
+        $this->assertSame('completed', $t1->fresh()->status);
+        $this->assertFalse($todo->fresh()->is_completed);
+    }
+
     // =====================================================================
     // Issue #1609 — submitAction() completion/forward guards
     // =====================================================================
@@ -2813,9 +2913,9 @@ class TicketsInboxLivewireTest extends TestCase
 
     public function test_submit_action_task_completion_preserved_after_locked_recheck(): void
     {
-        // #1609: the sibling-ticket scan runs after the locked re-check and is
-        // deliberately not locked itself — completing the last open ticket must
-        // still mark its task complete.
+        // #1609 / #1990: the sibling-ticket scan runs after the locked re-check
+        // and under the parent task's own row lock — completing the last open
+        // ticket must still mark its task complete.
         ['user' => $user] = $this->createUserWithUnit(['view_assigned_tickets', 'manage_unit_tickets']);
         $this->actingAs($user);
 
