@@ -828,6 +828,120 @@ test('calendar still shows a ticket task title inside the viewer scope', functio
     expect($event['extendedProps']['task_title'])->toBe('وظیفه مجاز تقویم');
 });
 
+// ==================== #1839 — calendar event column narrowing + row cap ====================
+//
+// `getEvents()` hydrated full `Ticket` rows (including the 20000-char TEXT
+// `content`) and full `Todo` rows, then mapped a handful of scalars. The
+// unfiltered/half-open path also had no row bound at all.
+// =========================================================================
+
+test('calendar ticket events select every mapped column and never content (#1839)', function () {
+    $this->actingAs($this->user);
+
+    $task = Todo::factory()->create([
+        'unit_id' => $this->unit->id,
+        'title' => 'وظیفه تیکت ۱۸۳۹',
+    ]);
+
+    $ticket = Ticket::create([
+        'ticket_code' => 'TKT-1839-SELECT',
+        'user_id' => $this->user->id,
+        'unit_id' => $this->unit->id,
+        'subject' => 'تیکت محتوای بلند',
+        'content' => str_repeat('x', 20000),
+        'priority' => 'urgent',
+        'status' => 'created',
+        'task_id' => $task->id,
+    ]);
+
+    DB::enableQueryLog();
+    DB::flushQueryLog();
+
+    $events = calendarEventsForWideWindow();
+
+    $log = DB::getQueryLog();
+    DB::disableQueryLog();
+
+    $ticketSql = collect($log)->pluck('query')
+        ->first(fn (string $q) => str_contains($q, 'from "tickets"'));
+
+    expect($ticketSql)->toBeString()
+        ->and($ticketSql)->toContain('"created_at"')
+        ->and($ticketSql)->toContain('"subject"')
+        ->and($ticketSql)->toContain('"ticket_code"')
+        ->and($ticketSql)->toContain('"status"')
+        ->and($ticketSql)->toContain('"priority"')
+        ->and($ticketSql)->toContain('"task_id"')
+        ->and($ticketSql)->not->toContain('"content"');
+
+    $event = collect($events)->firstWhere('extendedProps.ticket_code', 'TKT-1839-SELECT');
+
+    expect($event)->not->toBeNull()
+        ->and($event['title'])->toBe('🎫 تیکت محتوای بلند')
+        ->and($event['start'])->not->toBeNull()
+        ->and(Carbon::parse($event['start'])->toDateTimeString())
+        ->toBe($ticket->created_at->toDateTimeString())
+        ->and($event['extendedProps']['status'])->toBe('جدید')
+        ->and($event['extendedProps']['priority'])->toBe('فوری')
+        ->and($event['extendedProps']['task_id'])->toBe($task->id)
+        ->and($event['extendedProps']['task_title'])->toBe('وظیفه تیکت ۱۸۳۹');
+});
+
+test('calendar todo events select only the mapped columns (#1839)', function () {
+    $this->actingAs($this->user);
+    Todo::factory()->create(['unit_id' => $this->unit->id]);
+
+    DB::enableQueryLog();
+    DB::flushQueryLog();
+    calendarEventsForWideWindow();
+    $log = DB::getQueryLog();
+    DB::disableQueryLog();
+
+    $todoSql = collect($log)->pluck('query')->first(
+        fn (string $q) => str_contains($q, 'from "todos"')
+            && ! str_contains($q, '"todos"."id" in') // eager load را رد کن
+    );
+
+    $select = explode(' from "todos"', $todoSql)[0];
+
+    expect($select)->toContain('"title"')
+        ->and($select)->toContain('"start_at"')
+        ->and($select)->toContain('"end_at"')
+        ->and($select)->toContain('"is_completed"')
+        ->and($select)->not->toContain('"unit_id"')
+        ->and($select)->not->toContain('"user_id"')
+        ->and($select)->not->toContain('"created_at"');
+});
+
+test('unbounded calendar load is capped but a windowed load is not (#1839)', function () {
+    $this->actingAs($this->user);
+
+    $rows = [];
+    for ($i = 1; $i <= 501; $i++) {
+        $rows[] = [
+            'title' => 'ردیف '.$i,
+            'start_at' => '2026-10-10 10:00:00',
+            'is_completed' => false,
+            'unit_id' => $this->unit->id,
+        ];
+    }
+    DB::table('todos')->insert($rows);
+
+    $component = Livewire::test('todo.todo')->instance();
+
+    // windowed: هیچ capی اعمال نمی‌شود
+    $component->fetchEvents('2026-10-01 00:00:00', '2026-10-31 23:59:59');
+    expect(collect($component->getEvents())->where('extendedProps.type', 'todo'))->toHaveCount(501);
+
+    // unbounded: cap
+    $component->fetchEvents('', '');
+    expect(collect($component->getEvents())->where('extendedProps.type', 'todo'))->toHaveCount(500);
+
+    // نیم‌باز هم capped است (شرط `||`)
+    $component->fetchEvents('2026-10-01 00:00:00', '');
+    expect(collect($component->getEvents())->where('extendedProps.type', 'todo'))->toHaveCount(500);
+});
+
 // ==================== Issue #891 — stored XSS in the calendar sink ====================
 
 /**
