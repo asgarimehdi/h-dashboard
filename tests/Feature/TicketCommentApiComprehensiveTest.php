@@ -622,6 +622,49 @@ class TicketCommentApiComprehensiveTest extends TestCase
             ->assertStatus(403);
     }
 
+    /**
+     * #1895: deleting a parent must not orphan its replies. The whole subtree
+     * is soft-deleted, the threaded list loses the child, and the child's own
+     * endpoint 404s (the trashed root no longer hides a live descendant).
+     * The API only loads one level of children, so grandchildren are asserted
+     * in the database, never in the payload.
+     */
+    public function test_destroy_parent_soft_deletes_subtree_and_hides_it_from_threaded_list(): void
+    {
+        $this->authAsUserA();
+
+        $root = $this->makeComment(['body' => 'ریشه']);
+        $child = $this->makeComment(['body' => 'پاسخ', 'parent_id' => $root->id]);
+        $grandchild = $this->makeComment(['body' => 'پاسخ به پاسخ', 'parent_id' => $child->id]);
+
+        TicketCommentReaction::create([
+            'comment_id' => $child->id,
+            'user_id' => $this->user->id,
+            'reaction' => 'heart',
+        ]);
+
+        $this->apiDelete("/api/tickets/{$this->ticket->id}/comments/{$root->id}", $this->authToken)
+            ->assertStatus(200);
+
+        $this->assertSoftDeleted('ticket_comments', ['id' => $root->id]);
+        $this->assertSoftDeleted('ticket_comments', ['id' => $child->id]);
+        $this->assertSoftDeleted('ticket_comments', ['id' => $grandchild->id]);
+
+        $this->apiGet("/api/tickets/{$this->ticket->id}/comments?threaded=true", $this->authToken)
+            ->assertStatus(200)
+            ->assertJsonCount(0, 'data');
+
+        $this->apiGet("/api/tickets/{$this->ticket->id}/comments/{$child->id}", $this->authToken)
+            ->assertStatus(404);
+
+        // #1895 owner decision: reaction rows survive the soft delete.
+        $this->assertDatabaseHas('ticket_comment_reactions', [
+            'comment_id' => $child->id,
+            'user_id' => $this->user->id,
+            'reaction' => 'heart',
+        ]);
+    }
+
     // ─── Reactions ───────────────────────────────────────────────────────
 
     public function test_react_is_idempotent(): void

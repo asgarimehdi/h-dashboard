@@ -163,7 +163,7 @@ Unified field-level audit trail (merged with the old `/history` system; `hardwar
 | POST | `.../comments` | Create comment (`body` required, `parent_id` for replies, max depth 3) |
 | GET | `.../comments/{comment}` | Show comment with children + reactions |
 | PUT/PATCH | `.../comments/{comment}` | Update (author only, within 15 min) |
-| DELETE | `.../comments/{comment}` | Soft delete (author or admin/`manage_tickets`) |
+| DELETE | `.../comments/{comment}` | Soft delete (author or admin/`manage_unit_tickets`); replies are soft-deleted with the parent |
 | POST | `.../comments/{comment}/react` | Add reaction (`+1,-1,heart,tada,rocket,eyes`; idempotent) |
 | DELETE | `.../comments/{comment}/react` | Remove reaction |
 | GET | `.../comments/{comment}/reactions` | List reactions grouped with counts + users |

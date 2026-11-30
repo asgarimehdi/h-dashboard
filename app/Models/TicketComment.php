@@ -8,6 +8,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Support\Facades\DB;
 
 /**
  * @property int $id
@@ -155,5 +156,45 @@ class TicketComment extends Model
         }
 
         return $user->can('manage_unit_tickets') || $user->hasRole('admin');
+    }
+
+    /**
+     * #1895: soft-delete this comment and every reply beneath it, atomically.
+     *
+     * `SoftDeletes` stamps only this row and `parent_id`'s `cascadeOnDelete`
+     * fires on HARD deletes only, so a bare `delete()` left the whole subtree
+     * as live rows no list view can reach (roots are queried with
+     * `whereNull('parent_id')` and the soft-delete scope hides the parent).
+     * Both delete paths go through here so they cannot drift again.
+     *
+     * The walk uses `withTrashed()` on purpose: a live reply left under an
+     * already trashed parent (legacy rows, a lost race) is still swept. The
+     * `$seen` set makes a `parent_id` cycle terminate instead of looping —
+     * the same reason `descendantIds` uses UNION rather than UNION ALL.
+     */
+    public function deleteWithReplies(): void
+    {
+        DB::transaction(function (): void {
+            $seen = [$this->id => true];
+            $frontier = [$this->id];
+
+            while ($frontier !== []) {
+                $frontier = static::withTrashed()
+                    ->where('ticket_id', $this->ticket_id)
+                    ->whereIn('parent_id', $frontier)
+                    ->pluck('id')
+                    ->reject(fn ($id): bool => isset($seen[$id]))
+                    ->values()
+                    ->all();
+
+                foreach ($frontier as $id) {
+                    $seen[$id] = true;
+                }
+            }
+
+            foreach (static::query()->whereIn('id', array_keys($seen))->get() as $comment) {
+                $comment->delete();
+            }
+        });
     }
 }

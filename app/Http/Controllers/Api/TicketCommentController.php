@@ -251,7 +251,7 @@ class TicketCommentController extends Controller
             return response()->json(['message' => 'Cannot delete this comment.'], 403);
         }
 
-        $comment->delete();
+        $comment->deleteWithReplies();
 
         return response()->json(['success' => true]);
     }
