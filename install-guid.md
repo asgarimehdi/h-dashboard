@@ -129,14 +129,12 @@ nano .env
 ```
 
 > **Change the template passwords before the first `up`.** `.env.example.pgsql`
-> is a template: `DB_PASSWORD`, `DB_ROOT_PASSWORD`, `DB_DEFAULT_PASSWORD` and
-> `REDIS_PASSWORD` ship with the **same** placeholder value, and that value is
-> committed to this public repository — treat it as public, not as a secret.
-> Replace all four with values of your own; they may stay equal to each other,
-> but none may remain the template value. For an existing install, changing
-> `DB_DEFAULT_PASSWORD` does not rotate an already-seeded admin user.
-> `POSTGRES_PASSWORD` only applies on the first init of the `postgis_data`
-> volume (see §5), so change it now or not at all.
+> is a template: `DB_PASSWORD`, `DB_ROOT_PASSWORD` and `REDIS_PASSWORD` ship
+> with the **same** placeholder value, and that value is committed to this
+> public repository — treat it as public, not as a secret. Replace all three
+> with values of your own; they may stay equal to each other, but none may
+> remain the template value. `POSTGRES_PASSWORD` only applies on the first init
+> of the `postgis_data` volume (see §5), so change it now or not at all.
 >
 > The compose files publish every port on **127.0.0.1 only**: Postgres, Redis,
 > pgAdmin and phpRedisAdmin are reachable from this host and not from the LAN.
@@ -165,9 +163,6 @@ QUEUE_CONNECTION=redis
 REDIS_HOST=127.0.0.1
 REDIS_PORT=6379
 REDIS_PASSWORD=<password from compose env>
-
-DB_DEFAULT_EMAIL=...      # seeded admin login
-DB_DEFAULT_PASSWORD=...
 
 ZABBIX_URL=http://127.0.0.1:8443/api_jsonrpc.php
 ZABBIX_TOKEN=...
@@ -487,8 +482,54 @@ systemctl status nginx php8.5-fpm h-dashboard-queue h-dashboard-queue-maintenanc
 docker ps                            # postgis healthy, redis up
 ```
 
-Then log in through a browser with the seeded admin (`DB_DEFAULT_EMAIL` /
-`DB_DEFAULT_PASSWORD`) and open a few pages — especially `/hr-dashboard`, which
+Then log in through a browser at `/login`. The form asks for the **national
+code** (`n_code`), not an email address: `users` has no `email` column
+(`database/migrations/2025_03_20_000006_create_users_table.php:11-23`) and both
+login paths key on `n_code` (web: `resources/views/livewire/auth/login.blade.php:41`;
+API: `POST /api/login`, `routes/api.php:30-38`).
+
+- **Non-production install** (the template's default `APP_ENV=local`): the seed
+  created three demo accounts in `database/seeders/UsersTableSeeder.php`, and
+  `RoleSeeder` gave them the `admin` role. Log in with one of those national
+  codes and the shared demo password defined in that same seeder. These are
+  demo credentials only: never seed a production database this way, never reuse
+  that password, and treat the seeder's values as public.
+  `UsersTableSeeder::isAllowed()` refuses to run in production.
+- **Production install** (`APP_ENV=production`): the seed creates **no
+  administrator**. `UsersTableSeeder` is skipped; `RoleSeeder` only promotes
+  user ids 1–3, which do not exist on a fresh database; and the staff accounts
+  from `database/seeders/PersonUserFromDeviceSeeder.php` carry only
+  `expert`/`user`/`unit_manager` — none is an administrator. There is **no
+  in-repo artisan command** for this yet. Provision the administrator out of
+  band before §13 (the go-live soak needs a login), from the app root with the
+  deployment's `.env`. Note that `php artisan tinker` is **not** available here:
+  §4 installs `--no-dev` and `laravel/tinker` is a dev dependency.
+
+  ```bash
+  read -rsp 'admin national code: ' ADMIN_N_CODE; echo
+  read -rsp 'admin password: ' ADMIN_PASSWORD; echo
+  read -rsp 'admin unit id: ' ADMIN_UNIT_ID; echo
+  ADMIN_N_CODE="$ADMIN_N_CODE" ADMIN_PASSWORD="$ADMIN_PASSWORD" ADMIN_UNIT_ID="$ADMIN_UNIT_ID" php -r '
+  require "vendor/autoload.php";
+  $app = require "bootstrap/app.php";
+  $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+  $person = App\Models\Person::where("n_code", getenv("ADMIN_N_CODE"))->firstOrFail();
+  $user = App\Models\User::create(["n_code" => $person->n_code, "password" => getenv("ADMIN_PASSWORD")]);
+  $user->assignRole("admin");
+  $user->setPrimaryUnit((int) getenv("ADMIN_UNIT_ID"));
+  echo "admin created: user #{$user->id}\n";
+  '
+  unset ADMIN_PASSWORD ADMIN_N_CODE ADMIN_UNIT_ID
+  ```
+
+  The `persons` row must exist first: `users.n_code` is a foreign key to
+  `persons.n_code` with `ON DELETE RESTRICT`. The account also needs a unit
+  membership: `AccessService::accessibleUnitIds()` reads scope from `user_units`
+  only and returns `[]` — the account sees nothing — without one.
+  `setPrimaryUnit()` writes that `user_units` row; pass the unit the
+  administrator should manage.
+
+After logging in, open a few pages — especially `/hr-dashboard`, which
 exercises Livewire view compilation.
 
 ---

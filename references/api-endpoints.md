@@ -503,8 +503,6 @@ DB_DATABASE=h_dashboard
 DB_USERNAME=...
 DB_PASSWORD=...
 DB_ROOT_PASSWORD=...       # docker postgres superuser
-DB_DEFAULT_EMAIL=...       # seeded admin email
-DB_DEFAULT_PASSWORD=...    # seeded admin password
 
 CACHE_STORE=redis
 SESSION_DRIVER=redis
