@@ -384,7 +384,7 @@ return new class extends Component
 
         $this->validate([
             'n_code' => ['required', $this->personNCodeExistsRule(), 'unique:users,n_code'],
-            'password' => 'required|string|min:6',
+            'password' => 'required|string|min:8',
             // Issue #849: aligned with updateUser() — `nullable|array` let a
             // manage_users-only holder plant a role-less account in any unit;
             // the two paths must not be able to diverge again.
@@ -397,7 +397,7 @@ return new class extends Component
             'n_code.required' => 'کد ملی الزامی است.',
             'n_code.exists' => 'این کد ملی در سیستم وجود ندارد یا خارج از محدودهٔ واحدهای مجاز شماست.',
             'password.required' => 'رمز عبور الزامی است.',
-            'password.min' => 'رمز عبور باید حداقل ۶ کاراکتر باشد.',
+            'password.min' => 'رمز عبور باید حداقل ۸ کاراکتر باشد.',
             'role_ids.required' => 'حداقل یک نقش باید انتخاب شود.',
         ]);
 
@@ -475,7 +475,7 @@ return new class extends Component
 
         $this->validate([
             'n_code' => ['required', $this->personNCodeExistsRule(), 'unique:users,n_code,'.$this->editing_user_id],
-            'password' => 'nullable|string|min:6',
+            'password' => 'nullable|string|min:8',
             'role_ids' => 'required|array|min:1',
             'role_ids.*' => 'exists:roles,id',
             'user_permissions' => 'nullable|array',
@@ -484,7 +484,7 @@ return new class extends Component
             'n_code.unique' => 'این کد ملی قبلاً ثبت شده است.',
             'n_code.required' => 'کد ملی الزامی است.',
             'n_code.exists' => 'این کد ملی در سیستم وجود ندارد یا خارج از محدودهٔ واحدهای مجاز شماست.',
-            'password.min' => 'رمز عبور باید حداقل ۶ کاراکتر باشد.',
+            'password.min' => 'رمز عبور باید حداقل ۸ کاراکتر باشد.',
             'role_ids.required' => 'حداقل یک نقش باید انتخاب شود.',
         ]);
 
