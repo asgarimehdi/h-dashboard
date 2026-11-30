@@ -102,6 +102,55 @@ class HardwareAuditModalLivewireTest extends TestCase
         $this->assertEquals('created', $history[0]['action']);
     }
 
+    /**
+     * #1925 / #2018: operator network identifiers never reach the browser on
+     * this read path — the API projection and this Livewire twin must agree.
+     */
+    public function test_history_omits_operator_ip_and_user_agent(): void
+    {
+        $data = $this->createUserWithUnit(['manage_hardware']);
+        $this->actingAs($data['user']);
+        $hw = $this->createHardware($data['user']);
+
+        $audit = HardwareAudit::create([
+            'hardware_id' => $hw->id,
+            'user_id' => $data['user']->id,
+            'action' => 'updated',
+            'changes' => [['field' => 'cpu', 'old' => 'Intel i5', 'new' => 'Intel i7']],
+            'source' => 'web',
+            'ip_address' => '203.0.113.9',
+            'user_agent' => 'AuditModalFixture/1.0',
+        ]);
+
+        // Fixture guard: recording still works — only the read path changes.
+        $this->assertSame('203.0.113.9', $audit->fresh()->ip_address);
+        $this->assertSame('AuditModalFixture/1.0', $audit->fresh()->user_agent);
+
+        $component = Livewire::test('hardware.index')->call('loadHistory', $hw->id);
+
+        $entry = collect($component->get('history'))->firstWhere('id', $audit->id);
+        $this->assertNotNull($entry);
+
+        $this->assertArrayNotHasKey('ip_address', $entry);
+        $this->assertArrayNotHasKey('user_agent', $entry);
+
+        // Over-stripping guard: the rest of the projection must survive.
+        $this->assertArrayHasKey('changes', $entry);
+        $this->assertArrayHasKey('created_at', $entry);
+        $this->assertArrayHasKey('user', $entry);
+
+        // The values must not ride the Livewire snapshot either
+        // (html() does not contain the snapshot — assert on snapshot itself).
+        $snapshot = json_encode($component->snapshot);
+        $this->assertStringNotContainsString('203.0.113.9', $snapshot);
+        $this->assertStringNotContainsString('AuditModalFixture', $snapshot);
+
+        // ...and the modal must not render them. Never assert on "IP:" —
+        // table.blade.php:32 renders `IP: <ip_local>` on the same page.
+        $component->assertDontSee('203.0.113.9');
+        $component->assertDontSee('AuditModalFixture');
+    }
+
     // ==================== S2: Empty history message ====================
 
     public function test_empty_history_message(): void

@@ -100,9 +100,6 @@
                                 @endif
                             </div>
                         @endif
-                        @if($entry['ip_address'])
-                            <div class="text-[10px] opacity-40 mt-1">IP: {{ $entry['ip_address'] }}</div>
-                        @endif
                     </div>
                 @endforeach
             </div>
