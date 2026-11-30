@@ -139,9 +139,9 @@ nano .env
 > volume (see §5), so change it now or not at all.
 >
 > The compose files publish every port on **127.0.0.1 only**: Postgres, Redis,
-> MySQL, pgAdmin, phpMyAdmin and phpRedisAdmin are reachable from this host and
-> not from the LAN. To expose one on purpose, change its mapping in your local
-> copy to `0.0.0.0:<host>:<container>` — do not commit that change.
+> pgAdmin and phpRedisAdmin are reachable from this host and not from the LAN.
+> To expose one on purpose, change its mapping in your local copy to
+> `0.0.0.0:<host>:<container>` — do not commit that change.
 
 Key values:
 

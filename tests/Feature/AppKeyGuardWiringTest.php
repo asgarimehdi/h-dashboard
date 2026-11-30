@@ -143,7 +143,7 @@ class AppKeyGuardWiringTest extends TestCase
         // root and REMOVED in the `finally` below: `git add` has to see it on
         // disk, and leaving it there would shadow the real template.
         $leak = "APP_NAME=h-dashboard\nAPP_KEY=base64:STAGEDLEAK00000000000000000000000000000=\n";
-        $fixture = $root.'/.env.example.mysql';
+        $fixture = $root.'/.env.example.pgsql';
         $realContents = (string) file_get_contents($fixture);
 
         file_put_contents($fixture, $leak);
@@ -151,7 +151,7 @@ class AppKeyGuardWiringTest extends TestCase
         $gitIndex = 'GIT_INDEX_FILE='.escapeshellarg($alternate);
 
         try {
-            exec($gitIndex.' git -C '.escapeshellarg($root).' add -- .env.example.mysql 2>&1', $ignored, $exit);
+            exec($gitIndex.' git -C '.escapeshellarg($root).' add -- .env.example.pgsql 2>&1', $ignored, $exit);
 
             $this->assertSame(0, $exit, 'could not stage the fixture into the alternate index');
 
@@ -171,11 +171,11 @@ class AppKeyGuardWiringTest extends TestCase
         }
 
         $this->assertSame(1, $guardExit, implode("\n", $output));
-        $this->assertStringContainsString('.env.example.mysql', implode("\n", $output));
+        $this->assertStringContainsString('.env.example.pgsql', implode("\n", $output));
 
         // And the repository's OWN index is untouched — read it WITHOUT the
         // GIT_INDEX_FILE prefix, since that prefix is what selects the copy.
-        exec('git -C '.escapeshellarg($root).' show :.env.example.mysql 2>&1', $staged, $showExit);
+        exec('git -C '.escapeshellarg($root).' show :.env.example.pgsql 2>&1', $staged, $showExit);
 
         $this->assertSame(0, $showExit);
         $this->assertStringNotContainsString(
