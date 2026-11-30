@@ -218,7 +218,10 @@ class TodoReportTest extends TestCase
             ->set('dateTo', Jalalian::fromCarbon($to)->format('Y/m/d'))
             ->instance()->chartPayload();
 
-        $expected = ['واحد فرزند' => 1, 'واحد ریشه' => 1];
+        $expected = [
+            'واحد فرزند ('.$child->id.')' => 1,
+            'واحد ریشه ('.$root->id.')' => 1,
+        ];
         ksort($expected);
         ksort($payload['byUnit']);
 
@@ -228,6 +231,23 @@ class TodoReportTest extends TestCase
             array_sum($payload['byUnit']),
             'the unit bars must add up to the range total (the payload has no `total` key)',
         );
+    }
+
+    public function test_same_named_units_keep_separate_by_unit_buckets(): void
+    {
+        // #1922 — a bare-name key merged same-named units and lost one count.
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['manage_personnel']);
+        $this->actingAs($user);
+
+        $dupA = Unit::factory()->create(['name' => 'همنام', 'parent_id' => $unit->id]);
+        $dupB = Unit::factory()->create(['name' => 'همنام', 'parent_id' => $dupA->id]);
+        $this->createTodo($dupA, ['start_at' => now(), 'end_at' => null]);
+        $this->createTodo($dupB, ['start_at' => now(), 'end_at' => null]);
+
+        $payload = $this->payload();
+        $this->assertSame(1, $payload['byUnit']['همنام ('.$dupA->id.')'] ?? null);
+        $this->assertSame(1, $payload['byUnit']['همنام ('.$dupB->id.')'] ?? null);
+        $this->assertSame($payload['completed'] + $payload['pending'], array_sum($payload['byUnit']));
     }
 
     public function test_by_unit_is_empty_for_a_window_with_no_todos(): void

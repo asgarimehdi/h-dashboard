@@ -282,4 +282,21 @@ class ReportsPersonsLivewireTest extends TestCase
         $this->assertSame($payload['byEstekhdam'], $decoded['byEstekhdam']);
         $this->assertArrayNotHasKey('persons', $decoded);
     }
+
+    public function test_same_named_units_keep_separate_by_unit_buckets(): void
+    {
+        // #1922 — a bare-name key merged same-named units and lost one count.
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['manage_personnel']);
+        $this->actingWithUnit($user);
+
+        $dupA = Unit::factory()->create(['name' => 'همنام', 'parent_id' => $unit->id]);
+        $dupB = Unit::factory()->create(['name' => 'همنام', 'parent_id' => $dupA->id]);
+        $this->createPersonInUnit($dupA);
+        $this->createPersonInUnit($dupB);
+
+        $payload = Livewire::test('reports.persons')->instance()->chartPayload();
+        $this->assertSame(1, $payload['byUnit']['همنام ('.$dupA->id.')'] ?? null);
+        $this->assertSame(1, $payload['byUnit']['همنام ('.$dupB->id.')'] ?? null);
+        $this->assertSame($payload['total'], array_sum($payload['byUnit']));
+    }
 }
