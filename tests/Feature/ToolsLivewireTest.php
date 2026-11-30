@@ -507,6 +507,63 @@ class ToolsLivewireTest extends TestCase
         $this->assertDatabaseHas('notifications', ['title' => 'اعلان واحد ب']);
     }
 
+    /**
+     * Issue #1887 / #950 — the counters and the purge must use the same user
+     * set: `person.u_id` OR a `user_units` membership row, soft-deleted
+     * accounts included. A pivot-only member of the scoped unit is counted
+     * and swept even when their `person.u_id` points elsewhere.
+     */
+    public function test_tools_stats_and_purge_cover_user_units_only_member(): void
+    {
+        ['user' => $actor, 'unit' => $unitA] = $this->createUserWithUnit(['manage_users']);
+        $unitB = Unit::factory()->create();
+
+        $member = User::factory()->create();
+        $member->person->update(['u_id' => $unitB->id]);
+        $member->units()->attach($unitA->id, ['role' => 'staff', 'is_primary' => false]);
+
+        Notification::create(['user_id' => $member->id, 'type' => 'test', 'title' => 'اعلان عضو پیوت']);
+        DB::table('notifications')->where('title', 'اعلان عضو پیوت')->update(['created_at' => now()->subDays(30)]);
+
+        Session::put('current_unit_id', $unitA->id);
+        $this->actingAs($actor);
+
+        Livewire::test('tools.tools')
+            ->assertSet('stats.old_notifications', 1)
+            ->set('notificationDays', 7)
+            ->call('cleanNotifications');
+
+        $this->assertDatabaseMissing('notifications', ['title' => 'اعلان عضو پیوت']);
+    }
+
+    /**
+     * Issue #1887 / #950 — the union must not over-count: a member of a
+     * different unit (person.u_id and pivot both point at unit B) stays out
+     * of unit A's counters and out of unit A's purge.
+     */
+    public function test_tools_stats_do_not_count_other_units_pivot_only_member(): void
+    {
+        ['user' => $actor, 'unit' => $unitA] = $this->createUserWithUnit(['manage_users']);
+        $unitB = Unit::factory()->create();
+
+        $member = User::factory()->create();
+        $member->person->update(['u_id' => $unitB->id]);
+        $member->units()->attach($unitB->id, ['role' => 'staff', 'is_primary' => false]);
+
+        Notification::create(['user_id' => $member->id, 'type' => 'test', 'title' => 'اعلان عضو واحد ب']);
+        DB::table('notifications')->where('title', 'اعلان عضو واحد ب')->update(['created_at' => now()->subDays(30)]);
+
+        Session::put('current_unit_id', $unitA->id);
+        $this->actingAs($actor);
+
+        Livewire::test('tools.tools')
+            ->assertSet('stats.old_notifications', 0)
+            ->set('notificationDays', 7)
+            ->call('cleanNotifications');
+
+        $this->assertDatabaseHas('notifications', ['title' => 'اعلان عضو واحد ب']);
+    }
+
     /** Issue #950, git-confirm constraint (1) — the notification side. */
     public function test_clean_notifications_does_not_dispatch_without_unit_scope(): void
     {

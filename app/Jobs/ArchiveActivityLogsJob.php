@@ -32,7 +32,7 @@ class ArchiveActivityLogsJob implements ShouldQueue
 
     /**
      * @param  int  $days  حذف لاگ‌های قدیمی‌تر از این تعداد روز
-     * @param  array<int>  $unitIds  آی‌دی واحدها؛ خالی یعنی سراسری (همهٔ کاربران زنده)
+     * @param  array<int>  $unitIds  آی‌دی واحدها؛ خالی یعنی سراسری (همهٔ حساب‌ها، شامل soft-deleted)
      */
     public function __construct(int $days = 90, array $unitIds = [])
     {
@@ -44,12 +44,17 @@ class ArchiveActivityLogsJob implements ShouldQueue
     {
         $isOrgWide = $this->unitIds === [];
 
-        // Org-wide retention (empty $unitIds) is every live user, including
-        // accounts whose person has no usable unit — and, if such a row could
-        // ever exist, accounts with no person row at all. Never resolve
-        // accessibleUnitIds() here: it is request-scoped and always [] on a
-        // worker, so the job would silently delete nothing (#836). A caller that
-        // wants a scoped run passes $unitIds (the Tools page does, #950).
+        // Org-wide retention (empty $unitIds) covers every account row, including
+        // soft-deleted accounts: `users` keeps the row (SoftDeletes) and its activity
+        // logs until a hard delete, and no UI path can reach them. Never resolve
+        // accessibleUnitIds() here: it is request-scoped and always [] on a worker,
+        // so the job would silently delete nothing (#836). A caller that wants a
+        // scoped run passes $unitIds (the Tools page does, #950); a scoped run covers
+        // every account attributed to those units either through person.u_id or
+        // through a `user_units` membership row (any role, primary or not). Every
+        // user has a person row (users.n_code FK), so the only person-based gap is
+        // person.u_id IS NULL; an account with neither attribution is out of every
+        // scoped run and only an org-wide run can clean it.
         //
         // Null-actor rows are written by design (queue/scheduler paths,
         // `logAs(null)` on restore, and `ON DELETE SET NULL`). `whereIn('user_id',
@@ -58,8 +63,13 @@ class ArchiveActivityLogsJob implements ShouldQueue
         // a unit, and a unit manager's cleanup must not erase org-wide audit
         // history (#1804).
         $userIds = $isOrgWide
-            ? User::query()->pluck('id')->toArray()
-            : User::whereHas('person', fn ($q) => $q->whereIn('u_id', $this->unitIds))
+            ? User::query()->withTrashed()->pluck('id')->toArray()
+            : User::query()
+                ->withTrashed()
+                ->where(function ($q) {
+                    $q->whereHas('person', fn ($p) => $p->whereIn('u_id', $this->unitIds))
+                        ->orWhereHas('units', fn ($u) => $u->whereIn('units.id', $this->unitIds));
+                })
                 ->pluck('id')
                 ->toArray();
 
