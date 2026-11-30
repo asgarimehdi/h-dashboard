@@ -151,6 +151,17 @@ class DiseaseVisibilityScopeTest extends TestCase
         $this->assertSame(0, DiseaseCase::visibleTo([])->count());
     }
 
+    /**
+     * #1919: the national-code preview relies on this predicate, so an empty
+     * scope must hide every patient rather than expose the registry.
+     */
+    public function test_patient_visible_to_empty_scope_is_fail_closed(): void
+    {
+        $this->makeV1V2V3();
+
+        $this->assertSame(0, Patient::visibleTo([])->count());
+    }
+
     public function test_disease_filter_is_not_bypassed_by_the_visibility_or(): void
     {
         $d1 = Disease::factory()->create();

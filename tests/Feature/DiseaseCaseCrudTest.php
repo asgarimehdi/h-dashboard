@@ -124,6 +124,9 @@ function dc_form(Patient $patient, Disease $disease, array $fields = [])
 {
     return Livewire::test('disease.create')
         ->set('kodMelli', $patient->kod_melli)
+        // The lookup is scoped (#1919) and these fixtures carry no case, so the
+        // selection is set explicitly: these tests are about `save()`, not preview.
+        ->set('patientId', $patient->id)
         ->set('diseaseId', $disease->id)
         ->set('diagnosedAt', '1404/07/05')
         ->set('fields', $fields);
@@ -401,7 +404,7 @@ test('an invalid national code is rejected before a patient row exists', functio
     $this->assertDatabaseCount('patients', 0);
 });
 
-test('a duplicate national code names the existing patient and creates no second row', function () {
+test('a duplicate national code never names the existing patient and creates no second row', function () {
     $existing = dc_patient(['kod_melli' => '0499370899']);
 
     $component = Livewire::test('disease.create')
@@ -417,7 +420,10 @@ test('a duplicate national code names the existing patient and creates no second
     ])
         ->call('createPatient')
         ->assertHasErrors('newPatient.kod_melli')
-        ->assertSee($existing->fullName());
+        // #1919: the write must still fail on the global unique key, but the
+        // message may not leak the holder's identity.
+        ->assertDontSee($existing->fullName())
+        ->assertSee('این کد ملی قبلاً ثبت شده است.');
 
     $this->assertDatabaseCount('patients', 1);
 });
@@ -489,10 +495,98 @@ test('a patient created from the case form without a county is stored with null'
 
 test('persian digits in the national code find the latin patient', function () {
     $patient = dc_patient(['kod_melli' => '0013542419']);
+    // #1919: the lookup is scoped, so the patient needs a visible case.
+    dc_case($this->actorUnit, ['patient_id' => $patient->id]);
 
     Livewire::test('disease.create')
         ->set('kodMelli', '۰۰۱۳۵۴۲۴۱۹')
         ->assertSet('patientId', $patient->id);
+});
+
+// ── #1919: the national code is not an identity oracle ────────────────────
+
+test('a patient whose only case is outside the actor scope is not previewed', function () {
+    $otherUnit = Unit::factory()->create();
+    $hidden = dc_patient(['kod_melli' => '0013542419']);
+    dc_case($otherUnit, ['patient_id' => $hidden->id]);
+
+    Livewire::test('disease.create')
+        ->set('kodMelli', '0013542419')
+        ->assertSet('patientId', null)
+        ->assertSet('patientPreview', null)
+        ->assertSet('inlinePatient', true)
+        ->assertDontSee($hidden->fullName());
+});
+
+test('a patient with a case in the actor scope is previewed by national code', function () {
+    $patient = dc_patient([
+        'kod_melli' => '0013542419',
+        'first_name' => 'زهرا',
+        'last_name' => 'آقایی',
+    ]);
+    dc_case($this->actorUnit, ['patient_id' => $patient->id]);
+
+    Livewire::test('disease.create')
+        ->set('kodMelli', '0013542419')
+        ->assertSet('patientId', $patient->id)
+        ->assertSet('inlinePatient', false)
+        ->assertSee($patient->fullName())
+        ->assertSee('0013542419');
+});
+
+test('an empty scope previews no patient even when a case exists in the former unit', function () {
+    $patient = dc_patient(['kod_melli' => '0013542419']);
+    dc_case($this->actorUnit, ['patient_id' => $patient->id]);
+
+    $this->actor->units()->detach();
+    Session::forget('current_unit_id');
+    app(AccessService::class)->clearCache($this->actor);
+
+    Livewire::test('disease.create')
+        ->set('kodMelli', '0013542419')
+        ->assertSet('patientId', null)
+        ->assertSet('patientPreview', null)
+        ->assertSet('inlinePatient', true);
+});
+
+test('an invisible patient and an unknown code leave exactly the same state', function () {
+    $otherUnit = Unit::factory()->create();
+    $hidden = dc_patient(['kod_melli' => '0013542419']);
+    dc_case($otherUnit, ['patient_id' => $hidden->id]);
+
+    $invisible = Livewire::test('disease.create')->set('kodMelli', '0013542419');
+    $unknown = Livewire::test('disease.create')->set('kodMelli', '0056789012');
+
+    foreach (['patientId', 'patientPreview', 'inlinePatient'] as $property) {
+        expect($invisible->get($property))->toBe($unknown->get($property));
+    }
+});
+
+test('inline create with a hidden patient national code never names that patient', function () {
+    $otherUnit = Unit::factory()->create();
+    $hidden = dc_patient([
+        'kod_melli' => '0499370899',
+        'first_name' => 'پنهان',
+        'last_name' => 'کاربر',
+    ]);
+    dc_case($otherUnit, ['patient_id' => $hidden->id]);
+
+    Livewire::test('disease.create')
+        ->set('kodMelli', '0013542419')
+        ->assertSet('inlinePatient', true)
+        ->set('newPatient', [
+            'kod_melli' => '0499370899',
+            'first_name' => 'دیگر',
+            'last_name' => 'نفر',
+            'birth_date_jalali' => '',
+            'gender' => 'male',
+        ])
+        ->call('createPatient')
+        ->assertHasErrors('newPatient.kod_melli')
+        ->assertDontSee($hidden->fullName())
+        ->assertSee('این کد ملی قبلاً ثبت شده است.');
+
+    $this->assertDatabaseCount('patients', 1);
 });
 
 test('phase two smoke: a disease and field created from the manage UI are usable on the case form', function () {

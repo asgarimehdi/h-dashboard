@@ -88,7 +88,10 @@ return new class extends Component
             return;
         }
 
-        $patient = Patient::query()
+        // #1919: a national code must never act as an identity oracle. The
+        // lookup is scoped exactly like the case path — an invisible patient is
+        // indistinguishable from an unknown one (`visibleTo([])` is `0 = 1`).
+        $patient = Patient::visibleTo(app(AccessService::class)->accessibleUnitIds())
             ->where('kod_melli', $code)
             ->first(['id', 'kod_melli', 'first_name', 'last_name']);
 
@@ -131,13 +134,6 @@ return new class extends Component
         $this->validate($rules);
 
         $service = app(PatientService::class);
-        $existing = $service->findByKodMelli($this->newPatient['kod_melli']);
-
-        if ($existing instanceof Patient) {
-            $this->addError('newPatient.kod_melli', PatientService::duplicateMessage($existing));
-
-            return;
-        }
 
         try {
             $patient = $service->create([
@@ -151,14 +147,12 @@ return new class extends Component
             $errors = $e->errors();
 
             if (array_key_exists('duplicate', $errors)) {
-                // Race: the row appeared between the lookup and the insert.
-                $existing = $service->findByKodMelli($this->newPatient['kod_melli']);
-
+                // A duplicate national code is a global unique key, so the write
+                // must still fail — but the message stays PII-free (#1919): this
+                // form never names the existing patient.
                 $this->addError(
                     'newPatient.kod_melli',
-                    $existing instanceof Patient
-                        ? PatientService::duplicateMessage($existing)
-                        : (string) ($errors['duplicate'][0] ?? 'این کد ملی قبلاً ثبت شده است.'),
+                    (string) ($errors['duplicate'][0] ?? 'این کد ملی قبلاً ثبت شده است.'),
                 );
 
                 return;
