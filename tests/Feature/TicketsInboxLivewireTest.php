@@ -3882,4 +3882,48 @@ class TicketsInboxLivewireTest extends TestCase
             ->assertSet('isCompletionModalOpen', false)
             ->assertSee('محتوای یکتای تیکت الف');
     }
+
+    /**
+     * #1843: the inbox list must select only the columns the table renders and
+     * must never pull the TEXT `content` column. Mirrors #1751's API test
+     * (TicketApiTest::test_index_page_query_selects_the_allowlist_without_content).
+     * The exact-allowlist assertion is load-bearing: `select *` contains no
+     * literal "content", so an absence-only assertion would pass vacuously.
+     */
+    public function test_inbox_page_query_selects_the_allowlist_without_content(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['view_assigned_tickets']);
+        $this->actingAs($user);
+
+        $this->createTicket([
+            'unit' => $unit,
+            'user' => $user,
+            'content' => str_repeat('م', 20000),
+        ]);
+
+        DB::flushQueryLog();
+        DB::enableQueryLog();
+        Livewire::test('tickets.inbox')->assertStatus(200);
+        $log = collect(DB::getQueryLog())->pluck('query');
+        DB::disableQueryLog();
+
+        $pageQueries = $log->filter(fn (string $sql): bool => str_starts_with($sql, 'select ')
+            && str_contains($sql, ' from "tickets"')
+            && ! str_contains($sql, 'count(*)'));
+
+        $this->assertCount(1, $pageQueries, 'exactly one tickets page query expected');
+
+        $sql = (string) $pageQueries->first();
+
+        $this->assertStringNotContainsString('"content"', $sql);
+        $this->assertSame(1, preg_match('/^select (.+?) from "tickets"/s', $sql, $m));
+
+        $columns = array_map(fn (string $c): string => trim($c, ' "'), explode(',', $m[1]));
+        sort($columns);
+
+        $expected = ['id', 'ticket_code', 'subject', 'priority', 'status', 'user_id', 'unit_id'];
+        sort($expected);
+
+        $this->assertSame($expected, $columns, 'the list query must select exactly the allowlist.');
+    }
 }
