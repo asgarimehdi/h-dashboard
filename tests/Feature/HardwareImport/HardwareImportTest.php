@@ -346,11 +346,11 @@ class HardwareImportTest extends TestCase
                 'os' => 'Windows 10',
                 'cpu' => 'Old CPU',
             ]);
-            $rows[] = ['1234567890', 'EXIST-'.$i, 'pc', 'Windows 11', 'New CPU', '16384', 'SSD', 'AA:BB:CC:DD:EE:'.str_pad((string) $i, 2, '0', STR_PAD_LEFT)];
+            $rows[] = ['1234567890', 'EXIST-'.$i, 'pc', 'Windows 11', 'New CPU', '16384', 'SSD', 'AA:BB:CC:DD:EE:'.sprintf('%02X', $i)];
         }
 
         for ($i = 0; $i < 250; $i++) {
-            $rows[] = ['1234567890', 'NEW-'.$i, 'pc', 'Windows 11', 'New CPU', '16384', 'SSD', '11:22:33:44:55:'.str_pad((string) $i, 2, '0', STR_PAD_LEFT)];
+            $rows[] = ['1234567890', 'NEW-'.$i, 'pc', 'Windows 11', 'New CPU', '16384', 'SSD', '11:22:33:44:55:'.sprintf('%02X', $i)];
         }
 
         $file = $this->csvPath($rows, $headers);

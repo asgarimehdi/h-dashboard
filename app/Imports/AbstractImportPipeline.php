@@ -6,6 +6,7 @@ use App\Services\AccessService;
 use App\Services\CacheInvalidationServiceInterface;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Validator;
 
 /**
  * #1813: the orchestration/bookkeeping half of the two sheet importers.
@@ -175,6 +176,28 @@ abstract class AbstractImportPipeline
             'data' => $data,
         ];
         $this->previewErrorMessages[$rowNumber] = $message;
+    }
+
+    /**
+     * #1866: format the first row-validation failure for the preview.
+     *
+     * The rules are the shared `PersonRules`/`HardwareRules` cap sets; the
+     * messages come from `lang/fa/validation.php` (the app locale is `fa`), so the
+     * operator sees the same limits the API enforces. Several failures on one row
+     * are joined like the #1697 lookup message: one preview entry per sheet row.
+     *
+     * @param  array<string, mixed>  $data
+     * @param  array<string, mixed>  $rules
+     */
+    protected function validationMessage(array $data, array $rules): ?string
+    {
+        $validator = Validator::make($data, $rules);
+
+        if ($validator->fails()) {
+            return implode('؛ ', $validator->errors()->all());
+        }
+
+        return null;
     }
 
     protected function clean($value): ?string

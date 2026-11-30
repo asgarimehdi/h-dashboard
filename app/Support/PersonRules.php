@@ -2,6 +2,8 @@
 
 namespace App\Support;
 
+use Illuminate\Support\Arr;
+
 /**
  * Single source of truth for the person write rules (#1745).
  *
@@ -24,8 +26,11 @@ namespace App\Support;
  *
  * Not covered on purpose: `birth_date`, `hire_date` and `status` are fillable
  * but neither write path validates or writes them (`status` comes from the
- * column default). `PersonImport` keeps its own row-level validation; if it
- * ever joins this class, record that decision here.
+ * column default).
+ *
+ * `PersonImport` now uses `importRules()` (#1866): the same name/phone caps
+ * plus `n_code` length, without `unique` and without the `exists` lookup
+ * rules (the importer owns those, scope-filtered).
  */
 class PersonRules
 {
@@ -63,6 +68,30 @@ class PersonRules
         return [
             'n_code' => 'required|string|size:10|unique:persons,n_code,'.($editingId ?: 'NULL'),
         ] + self::commonRules(true);
+    }
+
+    /**
+     * Per-row rules for `PersonImport` (#1866).
+     *
+     * Deliberately not `apiRules()`:
+     *  - no `unique:persons,n_code` — the importer matches an existing person by
+     *    n_code and updates it, so uniqueness would reject every legitimate update;
+     *  - no `exists:` lookup rules — PersonImport validates each lookup id against
+     *    its pre-loaded, scope-filtered tables and `parseLookupId()` already
+     *    rejects non-integers (#1697), so an extra query per row would be N+1.
+     *
+     * The remaining caps are derived from `commonRules()`, so a future cap added
+     * there reaches the import automatically. `n_code` is length-only on purpose:
+     * the API and the web form enforce `size:10`, not `digits:10` and not a
+     * checksum — see the ruling in #1866.
+     *
+     * @return array<string, string>
+     */
+    public static function importRules(): array
+    {
+        return [
+            'n_code' => 'required|string|size:10',
+        ] + Arr::except(self::commonRules(true), ['t_id', 'e_id', 's_id', 'r_id', 'u_id']);
     }
 
     /**
