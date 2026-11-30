@@ -6,6 +6,7 @@ use App\Models\User;
 use Database\Seeders\PermissionSeeder;
 use Database\Seeders\RoleSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Tests\Support\Concerns\InteractsWithApiTokens;
 use Tests\Support\Concerns\InteractsWithTestSetup;
 use Tests\TestCase;
 
@@ -13,6 +14,7 @@ covers(User::class);
 
 class ApiLoginTest extends TestCase
 {
+    use InteractsWithApiTokens;
     use InteractsWithTestSetup;
     use RefreshDatabase;
 
@@ -123,6 +125,40 @@ class ApiLoginTest extends TestCase
             'tokenable_id' => $user->id,
             'tokenable_type' => User::class,
         ]);
+    }
+
+    public function test_login_caps_live_tokens_and_drops_the_oldest(): void
+    {
+        config(['sanctum.max_tokens_per_user' => 3]);
+
+        ['user' => $user] = $this->createUserWithUnit();
+
+        $tokens = [];
+
+        // 4 logins stay under the api-login budget (5/min per IP AND per
+        // account, AppServiceProvider:137,141) — 11 logins would 429.
+        for ($i = 0; $i < 4; $i++) {
+            $tokens[] = $this->postJson('/api/login', [
+                'n_code' => $user->n_code,
+                'password' => 'password',
+            ])->assertOk()->json('token');
+        }
+
+        $this->assertSame(3, $user->tokens()->count());
+
+        // Oldest row was deleted, so its token is dead. apiGet() calls
+        // forgetGuards() first — without it the cached Sanctum user makes
+        // this assertion pass spuriously.
+        $this->apiGet('/api/user', $tokens[0])->assertStatus(401);
+
+        // The token returned by the LAST login is alive — it is never the
+        // one pruned.
+        $this->apiGet('/api/user', $tokens[3])->assertOk();
+    }
+
+    public function test_default_token_cap_is_ten(): void
+    {
+        $this->assertSame(10, config('sanctum.max_tokens_per_user'));
     }
 
     public function test_unauthenticated_api_access_returns_401(): void

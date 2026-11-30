@@ -82,6 +82,11 @@ return [
 
     'expiration' => (int) env('SANCTUM_TOKEN_EXPIRATION', 1440), // 24 hours
 
+    // #1837: how many live Sanctum tokens one user may hold. POST /api/login
+    // mints a token on every call; beyond this cap the oldest are deleted.
+    // 1 = the "single live token" policy the docs leave as an open decision.
+    'max_tokens_per_user' => (int) env('SANCTUM_MAX_TOKENS_PER_USER', 10),
+
     /*
     |--------------------------------------------------------------------------
     | Token Prefix
