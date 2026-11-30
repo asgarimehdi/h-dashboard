@@ -360,10 +360,21 @@ class HardwareImport extends AbstractImportPipeline implements ToCollection, Wit
             $invalid['clean_at'] = $invalidCleanAt;
         }
 
+        // #2019: fold pc_name here so the match keys (the preload keys in
+        // loadExistingRecords() and findExistingRecord()) see the value that
+        // will actually be written. normalizeWriteData() and the model's
+        // saving hook fold it at write time anyway, so this changes only the
+        // match keys — never the written value (normalizeForSearch is
+        // idempotent). Only pc_name: mac is not a folded field.
+        $pcName = $this->clean($row['pc_name'] ?? null);
+        if ($pcName !== null) {
+            $pcName = $this->normalizeSearchValue($pcName);
+        }
+
         return [
             'data' => [
                 'n_code' => $this->clean($row['n_code'] ?? null),
-                'pc_name' => $this->clean($row['pc_name'] ?? null),
+                'pc_name' => $pcName,
                 'type' => $this->clean($row['type'] ?? null),
                 'os' => $this->clean($row['os'] ?? null),
                 'ip_valid' => $this->clean($row['ip_valid'] ?? null),
