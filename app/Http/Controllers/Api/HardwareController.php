@@ -133,7 +133,7 @@ class HardwareController extends Controller
         $perPage = min((int) $request->get('per_page', 10), 100);
 
         $paginator = $query->paginate($perPage);
-        $paginator->getCollection()->load('person.unit');
+        $paginator->getCollection()->load(['person:id,n_code,f_name,l_name,u_id', 'person.unit:id,name']);
         $items = $paginator->getCollection()->map(fn ($hw) => $this->transformHardware($hw))->all();
 
         return [
@@ -167,7 +167,7 @@ class HardwareController extends Controller
         }
 
         $hardware = Hardware::create($validated);
-        $hardware->load('person.unit');
+        $hardware->load(['person:id,n_code,f_name,l_name,u_id', 'person.unit:id,name']);
 
         return response()->json([
             'success' => true,
@@ -179,7 +179,7 @@ class HardwareController extends Controller
     {
         $this->assertAccessible($request, $hardware);
 
-        $hardware->load('person.unit');
+        $hardware->load(['person:id,n_code,f_name,l_name,u_id', 'person.unit:id,name']);
 
         return response()->json([
             'success' => true,
@@ -202,7 +202,7 @@ class HardwareController extends Controller
         }
 
         $hardware->update($validated);
-        $hardware->load('person.unit');
+        $hardware->load(['person:id,n_code,f_name,l_name,u_id', 'person.unit:id,name']);
 
         return response()->json([
             'success' => true,
