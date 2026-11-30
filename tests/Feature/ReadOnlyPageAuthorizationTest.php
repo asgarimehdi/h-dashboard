@@ -10,7 +10,7 @@ use Tests\Support\Concerns\InteractsWithTestSetup;
 use Tests\TestCase;
 
 /**
- * Issue #1632 — thirteen read-only Livewire pages relied solely on their
+ * Issue #1632 — seventeen read-only Livewire pages relied solely on their
  * route's `role_or_permission` middleware, which runs exactly once on the full
  * page load and never on `POST /livewire/update`. A holder whose permission was
  * revoked mid-session could keep pulling the page's data from the open tab.
@@ -32,7 +32,7 @@ use Tests\TestCase;
  * permission name, so a typo would fail CLOSED and every negative test would
  * still pass while the page is locked for legitimate holders.
  *
- * Scope honesty: this is a data-leak fix for nine pages. `hr.dashboard`,
+ * Scope honesty: this is a data-leak fix for fourteen pages. `hr.dashboard`,
  * `it.networks` and `it.wireless` ship their data in public props at mount and
  * do not re-query on update, so for those three the guard is defense in depth
  * (the update endpoint stops accepting requests). The bulk GIS layer
@@ -83,6 +83,9 @@ dataset('readOnlyPages', [
     'map.map-dashboard' => ['map.map-dashboard', ['map'], fn ($c, $u) => $c->call('loadUnitDetails', $u->id)],
     'it.networks' => ['it.networks', ['map'], fn ($c, $u) => $c->set('showHelpModal', true)],
     'it.wireless' => ['it.wireless', ['map'], fn ($c, $u) => $c->call('itemIds')],
+    'maps.unit' => ['maps.unit', ['map'], fn ($c, $u) => $c->call('loadUnits')],
+    'maps.county' => ['maps.county', ['map'], fn ($c, $u) => $c->call('loadData')],
+    'maps.point' => ['maps.point', ['map'], fn ($c, $u) => $c->set('showHelpModal', true)],
 ]);
 
 test('an update request is refused after the page permission is revoked', function (string $component, array $abilities, Closure $probe) {
@@ -99,6 +102,29 @@ test('a holder of the page permission can still mount and read', function (strin
 
     $probe($instance, $unit)->assertStatus(200);
 })->with('readOnlyPages');
+
+test('units.map refuses loadUnit after organization is revoked', function () {
+    ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['organization']);
+    $this->actingAs($user);
+
+    $instance = Livewire::test('units.map', ['id' => $unit->id])->assertStatus(200);
+
+    $user->revokePermissionTo('organization');
+    app(PermissionRegistrar::class)->forgetCachedPermissions();
+
+    $instance->call('loadUnit')->assertForbidden();
+});
+
+test('units.map still mounts and reads for an organization holder', function () {
+    ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['organization']);
+    $this->actingAs($user);
+
+    Livewire::test('units.map', ['id' => $unit->id])
+        ->assertStatus(200)
+        ->call('loadUnit')
+        ->assertStatus(200)
+        ->assertSet('unit.name', $unit->name);
+});
 
 test('hr.org-chart accepts either half of its union gate', function (string $ability) {
     ['user' => $user] = $this->createUserWithUnit([$ability]);
@@ -140,6 +166,10 @@ test('every read-only page pins the same gate its route uses', function () {
         'resources/views/livewire/units/chart.blade.php' => 'organization',
         'resources/views/livewire/hr/dashboard.blade.php' => 'view_hr_dashboard',
         'resources/views/livewire/map/map-dashboard.blade.php' => 'map',
+        'resources/views/livewire/maps/unit.blade.php' => 'map',
+        'resources/views/livewire/maps/county.blade.php' => 'map',
+        'resources/views/livewire/maps/point.blade.php' => 'map',
+        'resources/views/livewire/units/map.blade.php' => 'organization',
     ];
 
     foreach ($single as $file => $permission) {

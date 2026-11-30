@@ -9,6 +9,13 @@ use Livewire\Component;
 
 return new class extends Component
 {
+    // Issue #1632 / #1926: the route gate (`role_or_permission:map`) runs only
+    // on the full page load, never on `/livewire/update`, so it is re-checked here.
+    public function boot(): void
+    {
+        $this->authorize('map');
+    }
+
     public bool $showHelpModal = false;
 
     /**
