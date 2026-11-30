@@ -129,12 +129,23 @@ new class extends Component
     #[Computed]
     public function tickets()
     {
-        // #906: `deleted_at` is selected on purpose — `ActorLabel` tells a
-        // soft-deleted creator («کاربر غیرفعال») from a genuinely ownerless
-        // ticket («سیستم»), and `trashed()` reads that column. Without the
-        // soft-deleted rows in the result both cases resolve to `null` and are
-        // indistinguishable.
+        // #906: the soft-delete distinction rides on the `user` relation, not on
+        // this row — `ActorLabel::eagerLoadActor()` keeps trashed users via
+        // `withoutGlobalScope(SoftDeletingScope::class)` and selects
+        // `users.deleted_at`, so a soft-deleted creator renders «کاربر غیرفعال»
+        // while a genuinely ownerless ticket renders «سیستم». `tickets` has no
+        // `deleted_at` column — never add one to the select below.
+        //
+        // #1846: select only what this list renders. `content` (TEXT, up to
+        // 20000 chars) and `priority` are never read here. `created_at` is
+        // load-bearing — the «انتظار» column is
+        // `Ticket::getWaitingDurationAttribute()`, which calls
+        // `$this->created_at->diffInHours(now())` and fatals on a null.
+        // `user_id` / `unit_id` are mandatory eager-load FKs (#1751): a missing
+        // FK silently nulls its relation.
         $query = Ticket::with(['user' => fn ($q) => \App\Support\ActorLabel::eagerLoadActor($q), 'unit:id,name'])->accessible();
+
+        $query->select(['id', 'ticket_code', 'subject', 'status', 'user_id', 'unit_id', 'created_at']);
 
         if ($this->selectedUnitId) {
             $query->where('unit_id', $this->selectedUnitId);
