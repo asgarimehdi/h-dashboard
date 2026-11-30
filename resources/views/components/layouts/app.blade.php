@@ -37,8 +37,9 @@
            map/map-dashboard, maps/county, maps/unit, maps/point,
            reports/map-no-boundary  -> leaflet core        (8 Leaflet pages total)
            activity-log/index, reports/advanced, reports/todos,
-           tickets/inbox, tickets/monitoring, todo/todo, map/map-dashboard
-                                    -> jalalidatepicker   (7 date pages total)
+           tickets/inbox, tickets/monitoring, todo/todo, map/map-dashboard,
+           disease/create, disease/index, disease/patients
+                                    -> jalalidatepicker   (10 date pages total)
          Two rules for whoever moves the next library:
          1. It goes on the HOST page, never inside `maps/map.blade.php` — the
             child's asset arrives with the child, after the page's Alpine

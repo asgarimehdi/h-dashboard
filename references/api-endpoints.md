@@ -444,8 +444,8 @@ Blade:
 
 ### Third-party JS libraries (loaded in app layout)
 
-- **Leaflet** — `leaflet.js`, `leaflet.draw.js`, `leaflet-routing-machine.min.js`, `leaflet.geometryutil.js`
-- **Highcharts** — `highcharts.js`, `treemap.js`, `treegraph.js`, `exporting.js`
+- **Leaflet** — `leaflet.js`, `leaflet.draw.js`, `leaflet-routing-machine.min.js`
+- **Highcharts** — `highcharts.js`, `accessibility.js`
 - **FullCalendar** — `full-calendar.min.js` (RTL/Farsi locale)
 - **Jalali datepicker** — `jalalidatepicker.min.js` (`data-jdp` attribute)
 - **SweetAlert2** — via `Livewire.on('swal', ...)`

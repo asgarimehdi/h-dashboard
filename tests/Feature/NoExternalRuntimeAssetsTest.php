@@ -160,7 +160,6 @@ final class NoExternalRuntimeAssetsTest extends TestCase
      */
     private const VENDORED_DEFAULTS = [
         'public/js/leaflet/leaflet-routing-machine.min.js' => ['router.project-osrm.org', 'api.mapbox.com'],
-        'public/js/chart/exporting.js' => ['export-svg.highcharts.com'],
     ];
 
     /**
@@ -337,8 +336,8 @@ final class NoExternalRuntimeAssetsTest extends TestCase
         $rows = $this->offlineTableRows();
 
         expect(count($rows))->toBeGreaterThanOrEqual(
-            19,
-            'جدول «Browser runtime loads» در docs/agents/offline.md پیدا نشد یا کمتر از ۱۹ ردیف دارد — بازچینش مستند، allowlist را بی‌صدا حذف کرده است.',
+            18,
+            'جدول «Browser runtime loads» در docs/agents/offline.md پیدا نشد یا کمتر از ۱۸ ردیف دارد — بازچینش مستند، allowlist را بی‌صدا حذف کرده است.',
         );
 
         $missing = [];
@@ -385,7 +384,7 @@ final class NoExternalRuntimeAssetsTest extends TestCase
 
     public function test_vendored_network_defaults_are_still_the_documented_two(): void
     {
-        expect(self::VENDORED_DEFAULTS)->toHaveCount(2);
+        expect(self::VENDORED_DEFAULTS)->toHaveCount(1);
 
         $missing = [];
 
@@ -405,7 +404,7 @@ final class NoExternalRuntimeAssetsTest extends TestCase
             }
         }
 
-        expect($missing)->toBe([], "پیش‌فرضِ شبکه‌ایِ vendored مستند (ردیف ۱۸/۱۹) عوض شده:\n".implode("\n", $missing));
+        expect($missing)->toBe([], "پیش‌فرضِ شبکه‌ایِ vendored مستند (ردیف ۱۸) عوض شده:\n".implode("\n", $missing));
     }
 
     /**
