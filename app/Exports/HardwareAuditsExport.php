@@ -4,6 +4,7 @@ namespace App\Exports;
 
 use App\Support\ExcelCell;
 use App\Support\HardwareAuditChange;
+use App\Support\JalaliDateFormatter;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Maatwebsite\Excel\Concerns\FromQuery;
@@ -11,7 +12,6 @@ use Maatwebsite\Excel\Concerns\WithCustomChunkSize;
 use Maatwebsite\Excel\Concerns\WithHeadings;
 use Maatwebsite\Excel\Concerns\WithMapping;
 use Maatwebsite\Excel\Concerns\WithTitle;
-use Morilog\Jalali\Jalalian;
 
 class HardwareAuditsExport implements FromQuery, WithCustomChunkSize, WithHeadings, WithMapping, WithTitle
 {
@@ -90,9 +90,7 @@ class HardwareAuditsExport implements FromQuery, WithCustomChunkSize, WithHeadin
             $this->getSourceLabel($audit->source),
             $changesSummary,
             $audit->created_at?->toIso8601String() ?? '',
-            $audit->created_at
-                ? Jalalian::fromCarbon($audit->created_at)->format('Y/m/d H:i:s')
-                : '',
+            JalaliDateFormatter::format($audit->created_at, 'Y/m/d H:i:s', ''),
             $this->cell($audit->user?->n_code ?? ''),
             $this->cell($audit->user?->name ?? ''),
         ];

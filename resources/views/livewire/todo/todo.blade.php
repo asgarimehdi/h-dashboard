@@ -4,12 +4,12 @@ use App\Models\Ticket;
 use App\Models\Todo;
 use App\Services\AccessService;
 use App\Services\CacheInvalidationServiceInterface;
+use App\Support\JalaliDateFormatter;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Attributes\Locked;
 use Livewire\Component;
 use Mary\Traits\Toast;
-use Morilog\Jalali\Jalalian;
 
 return new class extends Component
 {
@@ -292,11 +292,11 @@ return new class extends Component
         $this->end_at = $end;
 
         if ($startCarbon) {
-            $this->start_date_picker = Jalalian::fromCarbon($startCarbon)->format('Y/m/d');
+            $this->start_date_picker = JalaliDateFormatter::format($startCarbon);
             $this->start_time_picker = $startCarbon->format('H:i');
         }
         if ($endCarbon) {
-            $this->end_date_picker = Jalalian::fromCarbon($endCarbon)->format('Y/m/d');
+            $this->end_date_picker = JalaliDateFormatter::format($endCarbon);
             $this->end_time_picker = $endCarbon->format('H:i');
         }
 
@@ -376,12 +376,12 @@ return new class extends Component
 
         if ($todo->start_at) {
             $carbon = Carbon::parse($todo->start_at);
-            $this->start_date_picker = Jalalian::fromCarbon($carbon)->format('Y/m/d');
+            $this->start_date_picker = JalaliDateFormatter::format($carbon);
             $this->start_time_picker = $carbon->format('H:i');
         }
         if ($todo->end_at) {
             $carbon = Carbon::parse($todo->end_at);
-            $this->end_date_picker = Jalalian::fromCarbon($carbon)->format('Y/m/d');
+            $this->end_date_picker = JalaliDateFormatter::format($carbon);
             $this->end_time_picker = $carbon->format('H:i');
         }
 

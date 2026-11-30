@@ -5,8 +5,8 @@ use Livewire\Component;
 use Livewire\WithPagination;
 use App\Models\Person;
 use App\Services\AccessService;
+use App\Support\JalaliDateFormatter;
 use Carbon\Carbon;
-use Morilog\Jalali\Jalalian;
 
 return new class extends Component
 {
@@ -44,8 +44,8 @@ return new class extends Component
 
     public function mount(): void
     {
-        $this->dateFrom = Jalalian::fromCarbon(now()->subYears(1))->format('Y/m/d');
-        $this->dateTo = Jalalian::fromCarbon(now())->format('Y/m/d');
+        $this->dateFrom = JalaliDateFormatter::format(Carbon::now()->subYears(1));
+        $this->dateTo = JalaliDateFormatter::format(Carbon::now());
         $this->tahsils = \App\Models\Tahsil::all();
         $this->semats = \App\Models\Semat::all();
         $this->estekhdams = \App\Models\Estekhdam::all();

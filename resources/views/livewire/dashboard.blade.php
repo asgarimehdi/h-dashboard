@@ -274,7 +274,7 @@ return new class extends Component
 
                 return [
                     'categories' => array_map(
-                        fn (array $row) => \Morilog\Jalali\Jalalian::fromCarbon(\Carbon\Carbon::parse($row['day']))->format('m/d'),
+                        fn (array $row) => \App\Support\JalaliDateFormatter::format(\Carbon\Carbon::parse($row['day']), 'm/d'),
                         $days
                     ),
                     'series' => array_column($days, 'count'),

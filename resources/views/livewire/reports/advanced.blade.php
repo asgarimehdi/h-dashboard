@@ -7,6 +7,7 @@ use App\Models\Unit;
 use App\Services\AccessService;
 use App\Services\CacheInvalidationServiceInterface;
 use App\Services\DailySeries;
+use App\Support\JalaliDateFormatter;
 use App\Support\JalaliDateRange;
 use App\Support\ScopeCacheKey;
 use Carbon\Carbon;
@@ -16,7 +17,6 @@ use Illuminate\Database\Query\Builder as QueryBuilder;
 use Livewire\Attributes\Layout;
 use Livewire\Component;
 use Livewire\WithPagination;
-use Morilog\Jalali\Jalalian;
 
 // Versioned cache reads in this component go through CacheInvalidationService (#1348).
 return new class extends Component
@@ -51,8 +51,8 @@ return new class extends Component
 
     public function mount(): void
     {
-        $this->dateFrom = Jalalian::fromCarbon(now()->subDays(30))->format('Y/m/d');
-        $this->dateTo = Jalalian::fromCarbon(now())->format('Y/m/d');
+        $this->dateFrom = JalaliDateFormatter::format(now()->subDays(30));
+        $this->dateTo = JalaliDateFormatter::format(now());
 
         $this->emptyScope = app(AccessService::class)->accessibleUnitIds() === [];
     }
@@ -358,7 +358,7 @@ return new class extends Component
         $byDay = $range
             ? array_map(
                 fn (array $row) => [
-                    'day' => Jalalian::fromCarbon(Carbon::parse($row['day']))->format('Y/m/d'),
+                    'day' => JalaliDateFormatter::format(Carbon::parse($row['day'])),
                     'count' => $row['count'],
                 ],
                 DailySeries::between($range[0], $range[1])->counts($query->clone(), $dateColumn)
@@ -461,7 +461,7 @@ return new class extends Component
         $byDay = $range
             ? array_map(
                 fn (array $row) => [
-                    'day' => Jalalian::fromCarbon(Carbon::parse($row['day']))->format('Y/m/d'),
+                    'day' => JalaliDateFormatter::format(Carbon::parse($row['day'])),
                     'count' => $row['count'],
                 ],
                 DailySeries::between($range[0], $range[1])->counts($query->clone(), 'created_at')

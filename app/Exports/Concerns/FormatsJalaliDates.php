@@ -2,8 +2,8 @@
 
 namespace App\Exports\Concerns;
 
+use App\Support\JalaliDateFormatter;
 use App\Traits\PersianNormalizer;
-use Carbon\Carbon;
 use Morilog\Jalali\Jalalian;
 use Throwable;
 
@@ -36,20 +36,11 @@ trait FormatsJalaliDates
      */
     protected function formatJalaliOrDash(mixed $date): string
     {
-        if ($date === null) {
+        if (! $date instanceof \DateTimeInterface) {
             return '-';
         }
 
-        if ($date instanceof \DateTimeInterface && ! $date instanceof Carbon) {
-            $date = Carbon::instance($date);
-        }
-
-        try {
-            return Jalalian::fromCarbon($date)->format('Y/m/d');
-        } catch (Throwable) {
-            // A single malformed row must not break the operator's export.
-            return '-';
-        }
+        return JalaliDateFormatter::format($date, 'Y/m/d', '-') ?? '-';
     }
 
     /**

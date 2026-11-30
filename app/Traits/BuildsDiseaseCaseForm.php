@@ -4,13 +4,13 @@ namespace App\Traits;
 
 use App\Models\DiseaseFieldDef;
 use App\Services\Disease\DiseaseFieldValidator;
+use App\Support\JalaliDateFormatter;
 use App\Support\JalaliDateRange;
 use Closure;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Carbon;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
-use Morilog\Jalali\Jalalian;
 use Throwable;
 
 /**
@@ -189,7 +189,7 @@ trait BuildsDiseaseCaseForm
                 }
 
                 $fields[$def->field_key] = $carbon instanceof Carbon
-                    ? Jalalian::fromCarbon($carbon)->format('Y/m/d')
+                    ? JalaliDateFormatter::format($carbon)
                     : $value;
 
                 continue;

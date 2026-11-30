@@ -416,7 +416,7 @@ return new class extends Component
                 @endscope
 
                 @scope('cell_birth_date', $patient)
-                    {{ $patient->birth_date ? \Morilog\Jalali\Jalalian::fromCarbon($patient->birth_date)->format('Y/m/d') : '—' }}
+                    {{ \App\Support\JalaliDateFormatter::format($patient->birth_date) }}
                 @endscope
 
                 @scope('cell_gender', $patient)
@@ -449,7 +449,7 @@ return new class extends Component
                 <div><span class="opacity-60">نام خانوادگی:</span> {{ $selectedPatient->last_name }}</div>
                 <div>
                     <span class="opacity-60">تاریخ تولد:</span>
-                    {{ $selectedPatient->birth_date ? \Morilog\Jalali\Jalalian::fromCarbon($selectedPatient->birth_date)->format('Y/m/d') : '—' }}
+                    {{ \App\Support\JalaliDateFormatter::format($selectedPatient->birth_date) }}
                 </div>
                 <div><span class="opacity-60">جنسیت:</span> {{ $selectedPatient->genderLabel() }}</div>
             </div>
@@ -461,10 +461,10 @@ return new class extends Component
                     <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
                         <span class="font-medium">{{ $case->disease->name_fa }}</span>
                         <span class="text-xs opacity-60">
-                            تشخیص: {{ \Morilog\Jalali\Jalalian::fromCarbon($case->diagnosed_at)->format('Y/m/d') }}
+                            تشخیص: {{ \App\Support\JalaliDateFormatter::format($case->diagnosed_at) }}
                         </span>
                         <span class="text-xs opacity-60">
-                            ثبت: {{ \Morilog\Jalali\Jalalian::fromCarbon($case->recorded_at)->format('Y/m/d') }}
+                            ثبت: {{ \App\Support\JalaliDateFormatter::format($case->recorded_at) }}
                         </span>
                         <span class="text-xs opacity-60">{{ $case->subjectUnit->name }}</span>
                     </div>

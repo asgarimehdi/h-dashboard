@@ -55,7 +55,7 @@ return new class extends Component
     public function mount()
     {
         $this->diseaseFrom = \Morilog\Jalali\Jalalian::now()->getYear().'/01/01';
-        $this->diseaseTo = \Morilog\Jalali\Jalalian::now()->format('Y/m/d');
+        $this->diseaseTo = \App\Support\JalaliDateFormatter::format(now());
     }
 
     /**

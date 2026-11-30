@@ -13,13 +13,13 @@ use App\Rules\PerPage;
 use App\Services\HardwareAuditScope;
 use App\Support\ExcelCell;
 use App\Support\HardwareAuditChange;
+use App\Support\JalaliDateFormatter;
 use Carbon\Carbon;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Maatwebsite\Excel\Facades\Excel;
-use Morilog\Jalali\Jalalian;
 
 class HardwareAuditController extends Controller
 {
@@ -408,9 +408,7 @@ class HardwareAuditController extends Controller
             'source_label' => $this->getSourceLabel($audit->source),
             'changes' => $audit->changes,
             'created_at' => $audit->created_at?->toIso8601String(),
-            'created_at_jalali' => $audit->created_at
-                ? Jalalian::fromCarbon($audit->created_at)->format('Y/m/d H:i:s')
-                : null,
+            'created_at_jalali' => JalaliDateFormatter::format($audit->created_at, 'Y/m/d H:i:s', null),
             'user' => $audit->user ? [
                 'id' => $audit->user->id,
                 'n_code' => $audit->user->n_code,

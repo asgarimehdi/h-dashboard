@@ -890,6 +890,9 @@ test('editing changes the dynamic fields and subject unit but never the recorder
         ->call('edit', $case->id)
         ->assertSet('editingId', $case->id)
         ->assertSet('diagnosedAt', dc_jalali('2026-10-01'))
+        // Byte-level oracle: the stored date must render exactly as the old
+        // inline `Jalalian::fromCarbon(...)->format('Y/m/d')` spelled it (#1840).
+        ->assertSet('diagnosedAt', Jalalian::fromCarbon($case->diagnosed_at)->format('Y/m/d'))
         ->assertSet('fields.sys', 120)
         ->set('subjectUnitId', $outside->id)
         ->call('saveEdit')

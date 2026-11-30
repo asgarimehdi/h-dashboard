@@ -10,12 +10,12 @@ use App\Models\Unit;
 use App\Rules\ReportDays;
 use App\Services\CacheInvalidationServiceInterface;
 use App\Services\DailySeries;
+use App\Support\JalaliDateFormatter;
 use App\Support\ScopeCacheKey;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder as EloquentBuilder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\JsonResponse;
-use Morilog\Jalali\Jalalian;
 
 class ReportController extends Controller
 {
@@ -159,7 +159,7 @@ class ReportController extends Controller
     {
         return array_map(
             fn (array $row) => [
-                'day' => Jalalian::fromCarbon(Carbon::parse($row['day']))->format('Y/m/d'),
+                'day' => JalaliDateFormatter::format(Carbon::parse($row['day'])),
                 'count' => $row['count'],
             ],
             DailySeries::lastDays($days)->counts($query, $dateColumn)

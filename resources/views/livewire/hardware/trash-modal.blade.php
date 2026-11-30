@@ -36,7 +36,7 @@
                         $deletedAt = $row['deleted_at'] ?? null;
                     @endphp
                     <span class="text-xs opacity-70">
-                        {{ $deletedAt ? \Morilog\Jalali\Jalalian::fromDateTime($deletedAt)->format('Y/m/d H:i') : 'نامشخص' }}
+                        {{ \App\Support\JalaliDateFormatter::format($deletedAt, 'Y/m/d H:i', 'نامشخص') }}
                     </span>
                 @endscope
 

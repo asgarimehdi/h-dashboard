@@ -280,10 +280,10 @@ return new class extends Component
                             </p>
                             <div class="flex items-center gap-3 text-[10px] text-base-content/40 mt-0.5">
                                 @if($todo->start_at)
-                                    <span>شروع: {{ \Morilog\Jalali\Jalalian::fromCarbon(\Carbon\Carbon::parse($todo->start_at))->format('Y/m/d') }}</span>
+                                    <span>شروع: {{ \App\Support\JalaliDateFormatter::format(\Carbon\Carbon::parse($todo->start_at)) }}</span>
                                 @endif
                                 @if($todo->end_at)
-                                    <span>پایان: {{ \Morilog\Jalali\Jalalian::fromCarbon(\Carbon\Carbon::parse($todo->end_at))->format('Y/m/d') }}</span>
+                                    <span>پایان: {{ \App\Support\JalaliDateFormatter::format(\Carbon\Carbon::parse($todo->end_at)) }}</span>
                                 @endif
                             </div>
                         </div>
