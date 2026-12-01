@@ -13,6 +13,7 @@ use Illuminate\Support\Facades\Log;
 use Tests\Support\Concerns\InteractsWithBackupFiles;
 use Tests\Support\Concerns\InteractsWithTestSetup;
 use Tests\TestCase;
+use ZipArchive;
 
 /**
  * Issue #2056 — backup creation used to be manual-only while pruning was
@@ -48,8 +49,11 @@ function scheduledBackupFiles(): array
 
 /**
  * Drop a real file in the scheduled backup directory, back-dated.
+ *
+ * A `.zip` name gets a COMPLETE archive: retention only counts archives that
+ * are actually readable (review on #2071).
  */
-function seedScheduledBackupFile(string $name, int $ageInDays, string $contents = 'PK'): string
+function seedScheduledBackupFile(string $name, int $ageInDays, ?string $contents = null): string
 {
     $directory = storage_path('app/private/backup/scheduled');
 
@@ -59,7 +63,15 @@ function seedScheduledBackupFile(string $name, int $ageInDays, string $contents 
 
     $path = $directory.'/'.$name;
 
-    file_put_contents($path, $contents);
+    if (str_ends_with($name, '.zip') && $contents === null) {
+        $zip = new ZipArchive;
+        $zip->open($path, ZipArchive::CREATE | ZipArchive::OVERWRITE);
+        $zip->addFromString('users.json', '[]');
+        $zip->close();
+    } else {
+        file_put_contents($path, $contents ?? 'PK');
+    }
+
     touch($path, now()->subDays($ageInDays)->getTimestamp());
 
     return $path;
@@ -180,7 +192,10 @@ test('the in-command lock stops a manual run racing the scheduled one', function
 
 test('pruning scheduled archives leaves the manual directory untouched', function () {
     $manual = storage_path('app/private/backup/backup-full-20250101-000000-manual01.zip');
-    file_put_contents($manual, 'PK');
+    $zip = new ZipArchive;
+    $zip->open($manual, ZipArchive::CREATE | ZipArchive::OVERWRITE);
+    $zip->addFromString('users.json', '[]');
+    $zip->close();
 
     $scheduled = seedScheduledBackupFile('backup-full-20250101-000000-cccccccc.zip', 40);
 

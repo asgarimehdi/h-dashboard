@@ -73,7 +73,7 @@ class CreateBackup extends Command
             ]);
 
             $this->info(sprintf(
-                'آرشیو «%s» ساخته شد؛ %d آرشیو قدیمی حذف شد.',
+                'آرشیو «%s» ساخته شد؛ %d فایل قدیمی حذف شد.',
                 $archive->filename,
                 count($removed),
             ));
