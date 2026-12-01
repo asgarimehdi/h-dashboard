@@ -252,7 +252,7 @@ The two retention jobs accept a `$unitIds` array; **empty resolves `AccessServic
 
 ## Scheduler & Console Commands
 
-**Eight commands plus one queued job** are scheduled in `bootstrap/app.php` via `->withSchedule(...)` — the Laravel 11+ skeleton style (#864, landed by PR #896). The previous home, `app/Console/Kernel.php`, was never bound (`withKernels()` binds the framework's base console kernel), so the schedule silently never ran; that file is deleted — do not recreate it. All app-owned commands take `--dry-run` (plus `--unit` for reports), except `cache:prune-stale` — since #981 it is an audit-only report and takes no options; `sanctum:prune-expired` is Sanctum's command and takes `--hours` (default 24):
+**Nine commands plus one queued job** are scheduled in `bootstrap/app.php` via `->withSchedule(...)` — the Laravel 11+ skeleton style (#864, landed by PR #896). The previous home, `app/Console/Kernel.php`, was never bound (`withKernels()` binds the framework's base console kernel), so the schedule silently never ran; that file is deleted — do not recreate it. All app-owned commands take `--dry-run` (plus `--unit` for reports), except `cache:prune-stale` — since #981 it is an audit-only report and takes no options; `sanctum:prune-expired` is Sanctum's command and takes `--hours` (default 24):
 
 | Scheduled item | Schedule |
 |---|---|
@@ -261,6 +261,7 @@ The two retention jobs accept a `$unitIds` array; **empty resolves `AccessServic
 | `data:archive` | weekly (Mon 04:00), `->withoutOverlapping(120)` + in-command lock |
 | `activity:prune-null-actor` | weekly (Tue 04:00), `->withoutOverlapping(120)` |
 | `backup:prune-archives` | daily 05:00, `->withoutOverlapping(60)` |
+| `backup:create` | daily 02:00, `->withoutOverlapping(120)` + in-command lock |
 | `imports:prune-sheets` | daily 05:15, `->withoutOverlapping(60)` |
 | `sanctum:prune-expired` | daily 05:30, `->withoutOverlapping(60)` |
 | `reports:generate-daily` | daily 06:00, `->withoutOverlapping()` |
@@ -269,6 +270,8 @@ The two retention jobs accept a `$unitIds` array; **empty resolves `AccessServic
 **`activity:prune-null-actor` (#1809) deletes only `user_id IS NULL` rows older than 90 days** — the rows queue/scheduler paths, `logAs(null, …)` on restore and `ON DELETE SET NULL` write. `whereIn('user_id', …)` can never match NULL, so the archive job's window skipped them; scheduling that job org-wide instead would also delete user-owned logs older than 90 days and bypass the policy below. User-owned rows and `data:archive` are untouched, and null-actor rows past 90 days therefore no longer reach `activity_log_archives`. The delete is chunked and idempotent, so the command holds no in-command lock of its own; `withoutOverlapping(120)` is the execution guard.
 
 **Lock expiry is explicit on the mutating commands (#1305)** — the `withoutOverlapping()` default of 1440 minutes is the entire interval of a daily run, so a crashed run would hold the lock right up to the next start. `data:archive` also takes `Cache::lock('command:data:archive', 6h)` inside `ArchiveOldRecords`, because the schedule lock is only read on the `Schedule::run()` path and a manual `php artisan data:archive` would otherwise race it. There is no `--force` flag: an emergency manual run releases the lock with `Cache::lock('command:data:archive', 1)->forceRelease()`.
+
+**Scheduled backups (#2056)** — `backup:create` writes a full archive into `storage/app/private/backup/scheduled/` and keeps the newest **14** (`BackupService::SCHEDULED_RETENTION`). Manual downloads keep the old directory and `backup:prune-archives`' `--days=1` leftover sweep; the sweep globs non-recursively, so the two sets can never delete each other. Every attempt is recorded in `backup_runs` (deliberately **not** in `TableRegistry`); the backup page shows the newest row, and the second consecutive failure notifies admins through `NotificationService::send` with a dedupe key carrying the streak's first failure id, so a success resets the streak and a new streak may notify again. The archives are local only — this is not the off-host copy #958 left open and does not survive losing the host or disk.
 
 `zabbix:sync` (plan 018) is **no longer scheduled** — the schedule dispatches `SyncZabbixJob` instead, so a slow Zabbix API can never block the scheduler. Run `php artisan zabbix:sync` manually when you need the command — since #1935 it has full parity with the job: a success writes the shared `zabbix_traffic_data` cache for 5 minutes (`SyncZabbixJob::CACHE_KEY`/`CACHE_TTL_MINUTES`) plus a `zabbix_sync_logs` success row, and every failure path writes a failure row and leaves the cache untouched.
 

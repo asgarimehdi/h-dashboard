@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\User;
+use App\Services\Backup\BackupService;
 use Database\Seeders\PermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
@@ -149,4 +150,56 @@ test('a real prune writes one backup activity log row, a dry run writes none', f
 
     expect($row->user_id)->toBeNull();
     expect($row->description)->toContain('حذف شد');
+});
+
+/**
+ * Drop a real file in the scheduled backup directory, back-dated.
+ */
+function seedScheduledArchiveFile(string $name, int $ageInDays, string $contents = 'PK'): string
+{
+    $directory = storage_path('app/private/backup/scheduled');
+
+    if (! is_dir($directory)) {
+        mkdir($directory, 0775, true);
+    }
+
+    $path = $directory.'/'.$name;
+
+    file_put_contents($path, $contents);
+    touch($path, now()->subDays($ageInDays)->getTimestamp());
+
+    return $path;
+}
+
+/**
+ * Issue #2056 — the scheduled archives live in their own directory because the
+ * 05:00 sweep exists to clear download leftovers, not to enforce retention.
+ * A scheduled archive inside its 14-version window must survive that sweep.
+ */
+test('the leftover sweep never deletes archives in the scheduled directory', function () {
+    $scheduledOld = seedScheduledArchiveFile('backup-full-20250101-000000-ffffffff.zip', 30);
+
+    $this->artisan('backup:prune-archives')->assertExitCode(0);
+
+    expect(file_exists($scheduledOld))->toBeTrue();
+});
+
+/**
+ * Issue #2056 — scheduled retention is count-based and confined to its own
+ * directory, so it can never delete a manual backup, and the manual sweep can
+ * never delete a scheduled one.
+ */
+test('scheduled retention keeps the newest fourteen and cannot delete manual archives', function () {
+    $manualOld = seedBackupFile('backup-full-20250101-000000-aaaaaaaa.zip', 60);
+    $stale = seedScheduledArchiveFile('backup-full-20250101-000000-bbbbbbbb.zip', 40);
+
+    for ($index = 1; $index <= 14; $index++) {
+        seedScheduledArchiveFile(sprintf('backup-full-202502%02d-000000-cccccccc.zip', $index), $index);
+    }
+
+    $removed = app(BackupService::class)->pruneScheduledArchives(14);
+
+    expect($removed)->toHaveCount(1);
+    expect(file_exists($stale))->toBeFalse();
+    expect(file_exists($manualOld))->toBeTrue();
 });

@@ -1,6 +1,7 @@
 <?php
 
 use App\Exceptions\BackupValidationException;
+use App\Models\BackupRun;
 use App\Models\User;
 use App\Services\ActivityLogService;
 use App\Services\Backup\RestoreService;
@@ -61,6 +62,17 @@ return new class extends Component
     public function backupTables(): array
     {
         return app(TableRegistry::class)->tables();
+    }
+
+    /**
+     * The newest scheduled `backup:create` attempt (issue #2056).
+     *
+     * The page shows its time and outcome so a missed or failed run is visible
+     * without reading logs.
+     */
+    public function latestBackupRun(): ?BackupRun
+    {
+        return BackupRun::latestRun();
     }
 
     /**
@@ -204,6 +216,43 @@ return new class extends Component
             دانلود با لینک انجام می‌شود و بازگردانی همیشه در یک تراکنش انجام می‌گیرد:
             اگر فایل ایرادی داشته باشد، هیچ تغییری در داده‌ها داده نمی‌شود.
         </p>
+
+        <h2 class="font-bold mb-2">بک‌آپ خودکار</h2>
+
+        @php($latestBackupRun = $this->latestBackupRun())
+
+        <div @class([
+            'alert mb-4',
+            'alert-info' => $latestBackupRun === null,
+            'alert-success' => $latestBackupRun?->status === 'success',
+            'alert-error' => $latestBackupRun?->status === 'failure',
+        ]) role="status">
+            <div>
+                <p class="font-bold">آخرین بک‌آپ خودکار (روزانه ساعت ۰۲:۰۰)</p>
+
+                @if($latestBackupRun === null)
+                    <p class="text-sm">هنوز هیچ اجرای خودکاری ثبت نشده است.</p>
+                @else
+                    <p class="text-sm">
+                        زمان: {{ $latestBackupRun->created_at?->format('Y-m-d H:i') }} —
+                        نتیجه: {{ $latestBackupRun->status === 'success' ? 'موفق' : 'ناموفق' }}
+                    </p>
+
+                    @if($latestBackupRun->status === 'success' && $latestBackupRun->archive)
+                        <p class="text-sm font-mono text-xs opacity-70">{{ $latestBackupRun->archive }}</p>
+                    @endif
+
+                    @if($latestBackupRun->status === 'failure' && $latestBackupRun->message)
+                        <p class="text-sm">خطا: {{ $latestBackupRun->message }}</p>
+                    @endif
+                @endif
+
+                <p class="text-xs opacity-70 mt-1">
+                    آرشیوهای خودکار فقط روی همین سرور نگه داشته می‌شوند؛
+                    این نسخهٔ محلی در برابر از دست رفتن کامل سرور یا دیسک محافظت نمی‌کند.
+                </p>
+            </div>
+        </div>
 
         <h2 class="font-bold mb-2">بک‌آپ (دانلود)</h2>
 

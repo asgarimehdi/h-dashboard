@@ -1,5 +1,6 @@
 <?php
 
+use App\Models\BackupRun;
 use App\Models\Hardware;
 use App\Models\Person;
 use App\Models\Unit;
@@ -237,6 +238,28 @@ test('the users restore only runs after the warning was confirmed', function () 
         ->set('restoreConfirmed', true)
         ->call('restoreBackup')
         ->assertHasNoErrors();
+});
+
+test('the backup page shows the latest scheduled run status and failure', function () {
+    BackupRun::create([
+        'status' => BackupRun::STATUS_SUCCESS,
+        'archive' => 'backup-full-20261201-020000-aaaaaaaa.zip',
+    ]);
+
+    $this->actingAs($this->admin);
+
+    Livewire::test('backup.index')
+        ->assertSee('آخرین بک‌آپ خودکار')
+        ->assertSee('موفق');
+
+    BackupRun::create([
+        'status' => BackupRun::STATUS_FAILURE,
+        'message' => 'پوشهٔ بک‌آپ ساخته نشد',
+    ]);
+
+    Livewire::test('backup.index')
+        ->assertSee('ناموفق')
+        ->assertSee('پوشهٔ بک‌آپ ساخته نشد');
 });
 
 test('non-admin does not see the backup menu item', function () {

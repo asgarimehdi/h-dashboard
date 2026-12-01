@@ -348,6 +348,7 @@ test('a failure while zipping the staged files leaves no partial archive behind'
         // completed, and neither the zip nor its `.part` may survive.
         expect(fn () => $writeArchive->invoke(
             app(BackupService::class),
+            $directory,
             $filename,
             ['users.json' => $staged, 'units.json' => $directory.'/a-missing-staged-file.json.part'],
             '{}'

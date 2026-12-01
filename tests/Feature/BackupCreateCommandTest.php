@@ -1,0 +1,195 @@
+<?php
+
+use App\Console\Commands\CreateBackup;
+use App\Models\BackupRun;
+use App\Models\User;
+use App\Services\Backup\BackupService;
+use Database\Seeders\PermissionSeeder;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Log;
+use Tests\Support\Concerns\InteractsWithBackupFiles;
+use Tests\Support\Concerns\InteractsWithTestSetup;
+use Tests\TestCase;
+
+/**
+ * Issue #2056 — backup creation used to be manual-only while pruning was
+ * already scheduled. These tests pin the scheduled path: one archive per run,
+ * a dedicated directory, a 14-archive retention window, a real lock, and a
+ * failure that is recorded and announced instead of swallowed.
+ */
+uses(TestCase::class, RefreshDatabase::class, InteractsWithTestSetup::class, InteractsWithBackupFiles::class);
+
+beforeEach(function () {
+    $this->seed(PermissionSeeder::class);
+    $this->seedLookupTables();
+
+    $this->admin = User::factory()->create();
+    $this->admin->assignRole('admin');
+
+    $this->useIsolatedBackupStorage();
+});
+
+afterEach(function () {
+    $this->removeIsolatedBackupStorage();
+});
+
+/**
+ * Every archive the scheduled command has written.
+ *
+ * @return list<string>
+ */
+function scheduledBackupFiles(): array
+{
+    return glob(storage_path('app/private/backup/scheduled').'/backup-*') ?: [];
+}
+
+/**
+ * Drop a real file in the scheduled backup directory, back-dated.
+ */
+function seedScheduledBackupFile(string $name, int $ageInDays, string $contents = 'PK'): string
+{
+    $directory = storage_path('app/private/backup/scheduled');
+
+    if (! is_dir($directory)) {
+        mkdir($directory, 0775, true);
+    }
+
+    $path = $directory.'/'.$name;
+
+    file_put_contents($path, $contents);
+    touch($path, now()->subDays($ageInDays)->getTimestamp());
+
+    return $path;
+}
+
+/**
+ * Make the scheduled directory impossible to create: the export then fails
+ * with the service's own RuntimeException, which is the real failure path.
+ */
+function blockScheduledBackupDirectory(): string
+{
+    $path = storage_path('app/private/backup/scheduled');
+
+    File::deleteDirectory($path);
+    file_put_contents($path, 'not a directory');
+
+    return $path;
+}
+
+test('the command writes one full archive into the scheduled directory only', function () {
+    $this->artisan('backup:create')->assertExitCode(0);
+
+    expect(glob(storage_path('app/private/backup/scheduled').'/backup-full-*.zip'))->toHaveCount(1);
+    expect(glob(storage_path('app/private/backup').'/backup-*'))->toBe([]);
+
+    $run = BackupRun::query()->latest('id')->first();
+
+    expect($run->status)->toBe(BackupRun::STATUS_SUCCESS);
+    expect($run->archive)->toContain('backup-full-');
+});
+
+test('a dry run reports the target and writes nothing', function () {
+    $this->artisan('backup:create', ['--dry-run' => true])
+        ->expectsOutputToContain('scheduled')
+        ->assertExitCode(0);
+
+    expect(scheduledBackupFiles())->toBe([]);
+    expect(BackupRun::query()->count())->toBe(0);
+});
+
+test('the retention window keeps the fourteen newest scheduled archives', function () {
+    $oldest = seedScheduledBackupFile('backup-full-20250101-000000-aaaaaaaa.zip', 30);
+
+    for ($index = 1; $index <= 13; $index++) {
+        seedScheduledBackupFile(sprintf('backup-full-202501%02d-000000-bbbbbbbb.zip', $index), $index);
+    }
+
+    // 14 seeded + 1 new = 15; exactly the oldest has to go.
+    $this->artisan('backup:create')->assertExitCode(0);
+
+    expect(file_exists($oldest))->toBeFalse();
+    expect(scheduledBackupFiles())->toHaveCount(14);
+});
+
+test('a second consecutive failure records the error and announces it once', function () {
+    Log::spy();
+    blockScheduledBackupDirectory();
+
+    $this->artisan('backup:create')->assertExitCode(1);
+
+    expect(BackupRun::query()->latest('id')->first()->status)->toBe(BackupRun::STATUS_FAILURE);
+    expect(DB::table('notifications')->count())->toBe(0, 'one failure is not a streak');
+
+    $this->artisan('backup:create')->assertExitCode(1);
+
+    expect(DB::table('notifications')->where('user_id', $this->admin->id)->count())->toBe(1);
+    Log::shouldHaveReceived('error')->twice();
+});
+
+test('a third failure does not duplicate the notification', function () {
+    blockScheduledBackupDirectory();
+
+    $this->artisan('backup:create')->assertExitCode(1);
+    $this->artisan('backup:create')->assertExitCode(1);
+    $this->artisan('backup:create')->assertExitCode(1);
+
+    expect(DB::table('notifications')->where('user_id', $this->admin->id)->count())->toBe(1);
+});
+
+test('a success resets the streak and a later streak can notify again', function () {
+    $scheduled = blockScheduledBackupDirectory();
+
+    $this->artisan('backup:create')->assertExitCode(1);
+    $this->artisan('backup:create')->assertExitCode(1);
+
+    expect(DB::table('notifications')->count())->toBe(1);
+
+    // Recovery: the directory becomes creatable again.
+    File::delete($scheduled);
+    $this->artisan('backup:create')->assertExitCode(0);
+
+    expect(BackupRun::query()->latest('id')->first()->status)->toBe(BackupRun::STATUS_SUCCESS);
+
+    // A new streak starts from zero and notifies under a fresh dedupe key.
+    blockScheduledBackupDirectory();
+    $this->artisan('backup:create')->assertExitCode(1);
+    $this->artisan('backup:create')->assertExitCode(1);
+
+    expect(DB::table('notifications')->where('user_id', $this->admin->id)->count())->toBe(2);
+});
+
+test('the in-command lock stops a manual run racing the scheduled one', function () {
+    $lock = Cache::lock(CreateBackup::LOCK_KEY, 60);
+
+    expect($lock->get())->toBeTrue();
+
+    try {
+        $this->artisan('backup:create')
+            ->expectsOutputToContain('is in progress')
+            ->assertExitCode(0);
+    } finally {
+        $lock->release();
+    }
+
+    expect(scheduledBackupFiles())->toBe([]);
+    expect(BackupRun::query()->count())->toBe(0);
+});
+
+test('pruning scheduled archives leaves the manual directory untouched', function () {
+    $manual = storage_path('app/private/backup/backup-full-20250101-000000-manual01.zip');
+    file_put_contents($manual, 'PK');
+
+    $scheduled = seedScheduledBackupFile('backup-full-20250101-000000-cccccccc.zip', 40);
+
+    app(BackupService::class)->pruneScheduledArchives(14);
+
+    expect(file_exists($manual))->toBeTrue();
+    expect(file_exists($scheduled))->toBeTrue();
+});
+
+test('pruning a missing scheduled directory is a safe no-op', function () {
+    expect(app(BackupService::class)->pruneScheduledArchives(14))->toBe([]);
+});
