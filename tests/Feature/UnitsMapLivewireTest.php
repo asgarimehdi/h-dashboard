@@ -446,8 +446,11 @@ class UnitsMapLivewireTest extends TestCase
         ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['organization']);
         $this->actingAs($user);
 
-        // 1. Mount while the permission is still held.
+        // 1. Mount while the permission is still held. The read probe gets its
+        //    own instance: a non-2xx Livewire test response leaves the harness
+        //    without a snapshot, so a second call on the same instance is 404.
         $component = Livewire::test('units.map', ['id' => $unit->id])->assertStatus(200);
+        $readTab = Livewire::test('units.map', ['id' => $unit->id])->assertStatus(200);
 
         // 2. Seed the row the mutator touches, BEFORE the revoke. This also
         //    proves the pre-revoke write works: a typo in the permission name
@@ -466,9 +469,10 @@ class UnitsMapLivewireTest extends TestCase
         $user->revokePermissionTo('organization');
         app(PermissionRegistrar::class)->forgetCachedPermissions();
 
-        // 4. Scope still passes — proving the 403 below comes from
-        //    authorization, not from the #817 scope predicate.
-        $component->call('loadUnit')->assertSet('unit.id', $unit->id);
+        // 4. The boot() guard (#1632/#1926) refuses the read itself. After the
+        //    revoke, a Livewire call can no longer distinguish authorization
+        //    from scope: the guard short-circuits before the #817 predicate.
+        $readTab->call('loadUnit')->assertForbidden();
 
         // 5. Same mounted instance, different geometry.
         $component->call('saveBoundary', $this->makePolygonGeoJson(49.0, 37.0))->assertForbidden();
@@ -483,6 +487,7 @@ class UnitsMapLivewireTest extends TestCase
         $this->actingAs($user);
 
         $component = Livewire::test('units.map', ['id' => $unit->id])->assertStatus(200);
+        $readTab = Livewire::test('units.map', ['id' => $unit->id])->assertStatus(200);
         $component->call('saveBoundary', $this->makePolygonGeoJson());
 
         $unit->refresh();
@@ -492,7 +497,9 @@ class UnitsMapLivewireTest extends TestCase
         $user->revokePermissionTo('organization');
         app(PermissionRegistrar::class)->forgetCachedPermissions();
 
-        $component->call('loadUnit')->assertSet('unit.id', $unit->id);
+        // The boot() guard (#1632/#1926) now refuses the read itself; scope and
+        // authorization are no longer distinguishable through a Livewire call.
+        $readTab->call('loadUnit')->assertForbidden();
 
         $component->call('deleteBoundary')->assertForbidden();
 
