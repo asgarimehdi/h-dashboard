@@ -4,6 +4,7 @@ namespace Tests\Unit;
 
 use App\Models\Hardware;
 use App\Support\HardwareRules;
+use Illuminate\Support\Arr;
 use Tests\TestCase;
 
 /**
@@ -45,5 +46,13 @@ class HardwareRulesTest extends TestCase
     {
         $this->assertSame('required|string|exists:persons,n_code', HardwareRules::apiRules()['n_code']);
         $this->assertIsArray(HardwareRules::webRules([1])['n_code']);
+    }
+
+    public function test_import_rules_are_the_api_caps_minus_n_code(): void
+    {
+        $this->assertSame(
+            Arr::except(HardwareRules::apiRules(), ['n_code']),
+            HardwareRules::importRules()
+        );
     }
 }

@@ -10,6 +10,7 @@ use App\Models\Tahsil;
 use App\Models\Unit;
 use App\Models\User;
 use App\Services\CacheInvalidationServiceInterface;
+use App\Support\PersonRules;
 use App\Traits\PersianNormalizer;
 use Maatwebsite\Excel\Concerns\ToCollection;
 use Maatwebsite\Excel\Concerns\WithCustomCsvSettings;
@@ -178,6 +179,17 @@ class PersonImport extends AbstractImportPipeline implements ToCollection, WithC
         // Validate required fields
         if (empty($data['n_code']) || empty($data['f_name']) || empty($data['l_name'])) {
             $this->recordRejectedRow($rowNumber, 'فیلدهای اجباری n_code، f_name و l_name خالی هستند', $data);
+
+            return;
+        }
+
+        // #1866: enforce the shared length caps before the row can reach the bulk
+        // insert. Runs before the lookup/#1697 check so create and update rows are
+        // treated the same; the empty-field message above is unchanged. A row with
+        // both a length and a lookup problem shows the length message first.
+        $formatError = $this->validationMessage($data, PersonRules::importRules());
+        if ($formatError !== null) {
+            $this->recordRejectedRow($rowNumber, $formatError, $data);
 
             return;
         }
@@ -391,6 +403,20 @@ class PersonImport extends AbstractImportPipeline implements ToCollection, WithC
             $this->importResults['errors'][] = [
                 'row' => $rowNumber,
                 'error' => 'Missing required fields: n_code, f_name, l_name are required',
+                'data' => $data,
+            ];
+            $this->importResults['skipped']++;
+
+            return;
+        }
+
+        // #1866: defence in depth — the preview already rejected this row, but a
+        // direct caller must not be able to queue an over-cap value.
+        $formatError = $this->validationMessage($data, PersonRules::importRules());
+        if ($formatError !== null) {
+            $this->importResults['errors'][] = [
+                'row' => $rowNumber,
+                'error' => $formatError,
                 'data' => $data,
             ];
             $this->importResults['skipped']++;

@@ -1209,4 +1209,143 @@ class HardwareImportEdgeCasesTest extends TestCase
 
         @unlink($file);
     }
+
+    // -----------------------------------------------------------
+    //  ایشو #1866: کپ‌های طول/فرمت پیش از نوشتن انبوه
+    // -----------------------------------------------------------
+
+    public function test_preview_rejects_an_over_long_pc_name(): void
+    {
+        $this->createPerson();
+
+        $file = $this->writeCsv([$this->row(['pc_name' => str_repeat('A', 256)])]);
+
+        $import = $this->scopedImport();
+        Excel::import($import, $file);
+
+        $results = $import->getImportResults();
+
+        $this->assertSame('error', $results['preview'][0]['status']);
+        $this->assertSame(0, $results['created']);
+        $this->assertSame(0, $results['updated']);
+        $this->assertCount(1, $results['errors']);
+        $this->assertSame(2, $results['errors'][0]['row']);
+        $this->assertStringContainsString('pc name', $results['errors'][0]['error']);
+        $this->assertStringContainsString('255', $results['errors'][0]['error']);
+        $this->assertDatabaseCount('hardwares', 0);
+
+        @unlink($file);
+    }
+
+    public function test_preview_rejects_an_over_long_mac_the_database_would_accept(): void
+    {
+        $this->createPerson();
+
+        // hardwares.mac is varchar(255); the API cap is 17. Without the fix this
+        // row is stored silently, so the test proves parity, not just 22001.
+        $file = $this->writeCsv([$this->row(['mac' => str_repeat('A', 18)])]);
+
+        $import = $this->scopedImport();
+        Excel::import($import, $file);
+
+        $results = $import->getImportResults();
+
+        $this->assertSame('error', $results['preview'][0]['status']);
+        $this->assertSame(0, $results['created']);
+        $this->assertStringContainsString('17', $results['errors'][0]['error']);
+        $this->assertDatabaseCount('hardwares', 0);
+
+        @unlink($file);
+    }
+
+    public function test_preview_rejects_an_over_long_comment_the_text_column_would_accept(): void
+    {
+        $this->createPerson();
+
+        // hardwares.comments is TEXT; the API cap is 20000.
+        $file = $this->writeCsv([$this->row(['comments' => str_repeat('x', 20001)])]);
+
+        $import = $this->scopedImport();
+        Excel::import($import, $file);
+
+        $results = $import->getImportResults();
+
+        $this->assertSame('error', $results['preview'][0]['status']);
+        $this->assertSame(0, $results['created']);
+        $this->assertStringContainsString('20000', $results['errors'][0]['error']);
+        $this->assertDatabaseCount('hardwares', 0);
+
+        @unlink($file);
+    }
+
+    public function test_preview_rejects_an_over_long_value_on_an_update_row(): void
+    {
+        $this->createPerson();
+        $hardware = $this->seedHardware();
+
+        $file = $this->writeCsv([$this->row(['os' => str_repeat('B', 101)])]);
+
+        $import = $this->scopedImport();
+        $import->setSelectedActions(['row_2' => 'update']);
+        Excel::import($import, $file);
+
+        $results = $import->getImportResults();
+
+        $this->assertSame('error', $results['preview'][0]['status']);
+        $this->assertSame(0, $results['updated']);
+        $this->assertSame(1, $results['skipped']);
+        $this->assertSame('Windows 11', $hardware->fresh()->os);
+
+        @unlink($file);
+    }
+
+    public function test_a_row_at_the_cap_still_imports(): void
+    {
+        $this->createPerson();
+
+        $pcName = str_repeat('A', 255);
+        $comments = str_repeat('x', 20000);
+
+        $file = $this->writeCsv([$this->row([
+            'pc_name' => $pcName,
+            'mac' => 'AA:BB:CC:DD:EE:FF',
+            'comments' => $comments,
+        ])]);
+
+        $import = $this->scopedImport();
+        $import->setSelectedActions(['row_2' => 'create']);
+        Excel::import($import, $file);
+
+        $results = $import->getImportResults();
+
+        $this->assertSame(1, $results['created']);
+        $this->assertSame(0, count($results['errors']));
+        $this->assertDatabaseHas('hardwares', ['pc_name' => $pcName]);
+
+        @unlink($file);
+    }
+
+    public function test_confirm_pass_carries_a_format_rejection(): void
+    {
+        $this->createPerson();
+
+        $file = $this->writeCsv([
+            $this->row(),
+            $this->row(['pc_name' => str_repeat('A', 256)]),
+        ]);
+
+        $import = $this->scopedImport();
+        $import->setSelectedActions(['row_2' => 'create', 'row_3' => 'create']);
+        Excel::import($import, $file);
+
+        $results = $import->getImportResults();
+
+        $this->assertSame(1, $results['created']);
+        $this->assertSame(1, $results['skipped']);
+        $this->assertSame(1, count($results['errors']));
+        $this->assertSame(3, $results['errors'][0]['row']);
+        $this->assertDatabaseCount('hardwares', 1);
+
+        @unlink($file);
+    }
 }

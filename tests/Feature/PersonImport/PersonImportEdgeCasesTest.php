@@ -774,4 +774,105 @@ class PersonImportEdgeCasesTest extends TestCase
 
         @unlink($file);
     }
+
+    // -----------------------------------------------------------
+    //  ایشو #1866: کپ‌های طول/فرمت پیش از نوشتن انبوه
+    // -----------------------------------------------------------
+
+    public function test_preview_rejects_a_nine_character_n_code(): void
+    {
+        $file = $this->csv([$this->personRow('123456789')]);
+
+        $import = $this->scopedImport();
+        Excel::import($import, $file);
+
+        $results = $import->getImportResults();
+
+        $this->assertSame('error', $results['preview'][0]['status']);
+        $this->assertSame(0, $results['created']);
+        $this->assertCount(1, $results['errors']);
+        $this->assertSame(2, $results['errors'][0]['row']);
+        $this->assertStringContainsString('کد ملی', $results['errors'][0]['error']);
+        $this->assertStringContainsString('10', $results['errors'][0]['error']);
+        $this->assertDatabaseCount('persons', 0);
+
+        @unlink($file);
+    }
+
+    public function test_preview_rejects_an_eleven_character_n_code_before_the_insert(): void
+    {
+        // Without the fix this row throws SQLSTATE 22001 inside the bulk INSERT.
+        $file = $this->csv([$this->personRow('12345678901')]);
+
+        $import = $this->scopedImport();
+        Excel::import($import, $file);
+
+        $results = $import->getImportResults();
+
+        $this->assertSame('error', $results['preview'][0]['status']);
+        $this->assertSame(0, $results['created']);
+        $this->assertSame(0, $results['updated']);
+        $this->assertCount(1, $results['errors']);
+        $this->assertDatabaseCount('persons', 0);
+
+        @unlink($file);
+    }
+
+    public function test_preview_rejects_an_over_long_first_name(): void
+    {
+        $file = $this->csv([$this->personRow('1234567890', str_repeat('ا', 256), 'رضایی')]);
+
+        $import = $this->scopedImport();
+        Excel::import($import, $file);
+
+        $results = $import->getImportResults();
+
+        $this->assertSame('error', $results['preview'][0]['status']);
+        $this->assertSame(0, $results['created']);
+        $this->assertStringContainsString('255', $results['errors'][0]['error']);
+        $this->assertDatabaseCount('persons', 0);
+
+        @unlink($file);
+    }
+
+    /**
+     * Decision pin for #1866: the API's n_code rule is `size:10`, not `digits:10`.
+     * A 10-character non-numeric code is accepted by the API, so the import must
+     * accept it too; if the product ever tightens the API, this test flips with it.
+     */
+    public function test_a_ten_character_non_numeric_n_code_matches_the_api_contract(): void
+    {
+        $file = $this->csv([$this->personRow('abcdefghij')]);
+
+        $import = $this->scopedImport();
+        $import->setSelectedActions(['row_2' => 'create']);
+        Excel::import($import, $file);
+
+        $this->assertSame(1, $import->getImportResults()['created']);
+        $this->assertDatabaseHas('persons', ['n_code' => 'abcdefghij']);
+
+        @unlink($file);
+    }
+
+    public function test_confirm_pass_carries_a_format_rejection(): void
+    {
+        $file = $this->csv([
+            $this->personRow('1234567890'),
+            $this->personRow('123456789'),
+        ]);
+
+        $import = $this->scopedImport();
+        $import->setSelectedActions(['row_2' => 'create', 'row_3' => 'create']);
+        Excel::import($import, $file);
+
+        $results = $import->getImportResults();
+
+        $this->assertSame(1, $results['created']);
+        $this->assertSame(1, $results['skipped']);
+        $this->assertSame(1, count($results['errors']));
+        $this->assertSame(3, $results['errors'][0]['row']);
+        $this->assertDatabaseCount('persons', 1);
+
+        @unlink($file);
+    }
 }

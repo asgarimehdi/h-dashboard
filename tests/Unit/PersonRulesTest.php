@@ -59,4 +59,18 @@ class PersonRulesTest extends TestCase
         $unruled = array_values(array_diff((new Person)->getFillable(), array_keys(PersonRules::webRules())));
         $this->assertSame(['birth_date', 'hire_date', 'status'], $unruled);
     }
+
+    public function test_import_rules_keep_the_caps_but_drop_unique_and_exists(): void
+    {
+        $import = PersonRules::importRules();
+        $api = PersonRules::apiRules();
+
+        $this->assertSame('required|string|size:10', $import['n_code']);
+        $this->assertStringNotContainsString('unique:', $import['n_code']);
+        $this->assertSame($api['f_name'], $import['f_name']);
+        $this->assertSame($api['l_name'], $import['l_name']);
+        $this->assertSame($api['phone'], $import['phone']);
+        $this->assertArrayNotHasKey('t_id', $import);
+        $this->assertArrayNotHasKey('u_id', $import);
+    }
 }

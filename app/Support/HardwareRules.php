@@ -64,6 +64,21 @@ class HardwareRules
     }
 
     /**
+     * Per-row rules for `HardwareImport` (#1866).
+     *
+     * `n_code` is deliberately absent: the importer resolves it against the
+     * scope-filtered `persons` preload and rejects an unknown/out-of-scope code,
+     * which is stricter than a plain `exists`. Everything else is the API cap set,
+     * so a sheet row cannot write a value the API would reject.
+     *
+     * @return array<string, string>
+     */
+    public static function importRules(): array
+    {
+        return self::commonRules(true, false);
+    }
+
+    /**
      * @return array<string, string>
      */
     private static function commonRules(bool $required, bool $includeShutdown): array

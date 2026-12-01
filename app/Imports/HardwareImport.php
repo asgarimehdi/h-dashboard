@@ -7,6 +7,7 @@ use App\Models\Hardware;
 use App\Models\Person;
 use App\Services\HardwareBulkAuditWriter;
 use App\Support\HardwareAuditChange;
+use App\Support\HardwareRules;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Maatwebsite\Excel\Concerns\ToCollection;
@@ -180,6 +181,18 @@ class HardwareImport extends AbstractImportPipeline implements ToCollection, Wit
         // Validate required fields
         if (empty($data['n_code']) || empty($data['pc_name'])) {
             $this->recordRejectedRow($rowNumber, 'فیلدهای اجباری n_code و pc_name خالی هستند', $data);
+
+            return;
+        }
+
+        // #1866: the same cap set the API enforces (minus n_code, which the
+        // scope-filtered person preload already constrains). Runs before the
+        // existing-record branch so an update row cannot write an over-cap value.
+        // A row with both a length and a lookup problem shows the length message
+        // first.
+        $formatError = $this->validationMessage($data, HardwareRules::importRules());
+        if ($formatError !== null) {
+            $this->recordRejectedRow($rowNumber, $formatError, $data);
 
             return;
         }
@@ -407,6 +420,20 @@ class HardwareImport extends AbstractImportPipeline implements ToCollection, Wit
             $this->importResults['errors'][] = [
                 'row' => $rowNumber,
                 'error' => 'Missing required fields: n_code and pc_name are required',
+                'data' => $data,
+            ];
+            $this->importResults['skipped']++;
+
+            return;
+        }
+
+        // #1866: defence in depth — the preview already rejected this row, but a
+        // direct caller must not be able to queue an over-cap value.
+        $formatError = $this->validationMessage($data, HardwareRules::importRules());
+        if ($formatError !== null) {
+            $this->importResults['errors'][] = [
+                'row' => $rowNumber,
+                'error' => $formatError,
                 'data' => $data,
             ];
             $this->importResults['skipped']++;

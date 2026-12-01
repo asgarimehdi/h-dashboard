@@ -737,4 +737,28 @@ class PersonImportTest extends TestCase
 
         @unlink($file);
     }
+
+    public function test_import_rejects_an_over_long_phone(): void
+    {
+        $data = $this->createTestData();
+
+        $csvContent = "n_code\tf_name\tl_name\tt_id\te_id\ts_id\tr_id\tu_id\tphone\n";
+        $csvContent .= "1112223344\tمریم\tاحمدی\t{$data['tahsil']->id}\t{$data['estekhdam']->id}\t{$data['semat']->id}\t{$data['radif']->id}\t{$data['unit']->id}\t".str_repeat('0', 21)."\n";
+
+        $file = tempnam(sys_get_temp_dir(), 'person_import_').'.csv';
+        file_put_contents($file, $csvContent);
+
+        $import = new PersonImport;
+        $import->setAccessibleUnitIds([$data['unit']->id]);
+        Excel::import($import, $file);
+
+        $results = $import->getImportResults();
+
+        $this->assertSame('error', $results['preview'][0]['status']);
+        $this->assertSame(0, $results['created']);
+        $this->assertStringContainsString('20', $results['errors'][0]['error']);
+        $this->assertDatabaseMissing('persons', ['n_code' => '1112223344']);
+
+        @unlink($file);
+    }
 }
