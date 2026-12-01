@@ -76,11 +76,84 @@ test('dashboard shows empty-scope message when no unit is accessible', function 
 
     $this->actingAs($orphan);
 
+    // #2053: the org-wide user/role totals used to ignore the scope entirely.
+    // An empty scope means "in scope of nothing" — the cards must read zero.
     Livewire::test('dashboard')
         ->assertStatus(200)
         ->assertSee('واحدی برای نمایش انتخاب نشده')
         ->assertSet('totalPersons', 0)
-        ->assertSet('totalTickets', 0);
+        ->assertSet('totalTickets', 0)
+        ->assertSet('totalUsers', 0)
+        ->assertSet('totalRoles', 0);
+});
+
+test('dashboard user total counts only users in scope', function () {
+    // A user whose HR person sits in a foreign unit and who holds no
+    // membership must not be counted (#2053).
+    $foreignUnit = Unit::create(['name' => 'واحد بیرونی']);
+    Person::create([
+        'n_code' => '4444444444',
+        'f_name' => 'بیرونی',
+        'l_name' => 'کاربر',
+        'u_id' => $foreignUnit->id,
+        's_id' => 1,
+        't_id' => 1,
+        'e_id' => 1,
+        'r_id' => 1,
+    ]);
+    User::factory()->create(['n_code' => '4444444444']);
+
+    // A member of the in-scope unit counts even without an HR unit (#849
+    // pattern: `person.u_id OR user_units`).
+    $member = User::factory()->create(['n_code' => '5555555555']);
+    Person::where('n_code', '5555555555')->update(['u_id' => null]);
+    $member->units()->attach($this->unit->id, ['role' => 'staff', 'is_primary' => false]);
+
+    $this->actingAs($this->user);
+
+    Livewire::test('dashboard')->assertSet('totalUsers', 2);
+});
+
+test('dashboard user total excludes soft-deleted users', function () {
+    $nCode = '6666666666';
+    Person::create([
+        'n_code' => $nCode,
+        'f_name' => 'حذف',
+        'l_name' => 'شده',
+        'u_id' => $this->unit->id,
+        's_id' => 1,
+        't_id' => 1,
+        'e_id' => 1,
+        'r_id' => 1,
+    ]);
+    User::factory()->create(['n_code' => $nCode])->delete();
+
+    // An active in-scope account keeps the assertion from passing on the old
+    // unscoped count by accident: total must be 1 (me) + 1 (active) = 2.
+    $active = User::factory()->create(['n_code' => '7777777777']);
+    Person::where('n_code', '7777777777')->update(['u_id' => $this->unit->id]);
+    $active->units()->attach($this->unit->id, ['role' => 'staff', 'is_primary' => false]);
+
+    $this->actingAs($this->user);
+
+    // #2053: the display count is not the audit list — trashed accounts are
+    // excluded so the card matches `User::count()` and `/users`.
+    Livewire::test('dashboard')->assertSet('totalUsers', 2);
+});
+
+test('dashboard role card is only visible to a manage_roles holder', function () {
+    $this->actingAs($this->user);
+
+    Livewire::test('dashboard')
+        ->assertSet('totalRoles', 0)
+        ->assertDontSee('تعداد نقش‌های تعریف‌شده');
+
+    $this->user->givePermissionTo('manage_roles');
+
+    // #2053: roles cannot be unit-scoped, so the card is permission-gated.
+    Livewire::test('dashboard')
+        ->assertSet('totalRoles', 1)
+        ->assertSee('تعداد نقش‌های تعریف‌شده');
 });
 
 test('dashboard renders expected sections', function () {

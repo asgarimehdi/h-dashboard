@@ -87,27 +87,30 @@ return new class extends Component
         // Issue #1290: version lookup and key shape are the service's job.
         $cache = app(\App\Services\CacheInvalidationServiceInterface::class);
 
-        // Global stats (not scoped) — 1 query
-        $globalStats = $cache->remember('dashboard', 'global', function () {
-            return [
-                'totalUsers' => User::count(),
-                'totalRoles' => Role::count(),
-            ];
-        }, 5);
-        $this->totalUsers = $globalStats['totalUsers'];
-        $this->totalRoles = $globalStats['totalRoles'];
-
         // Scoped stats — consolidated with PostgreSQL FILTER
         // #1872: the empty-scope early return is gone. Persons/units/tickets
         // already fail closed via `0 = 1`; only the todo counters are
         // user-dependent (a null-unit todo belongs to its creator, #838).
         $stats = $cache->remember('dashboard', $scopeKey, function () use ($accessibleIds, $unitIn, $userId) {
-            // Persons + Units in one shot
+            // Persons + Units + Users in one shot.
+            // #2053: the user total is scoped by the same predicate the
+            // dashboard already uses for "users I can see" (#849 pattern):
+            // the HR person's unit OR an explicit `user_units` membership.
+            // Soft-deleted accounts are excluded — this is a display count,
+            // not the access/audit list of the recent-activities block below.
             $row = DB::selectOne("
                 SELECT
                     (SELECT COUNT(*) FROM persons WHERE {$unitIn('u_id')}) AS total_persons,
-                    (SELECT COUNT(*) FROM units WHERE {$unitIn('id')}) AS total_units
-            ", array_merge($accessibleIds, $accessibleIds));
+                    (SELECT COUNT(*) FROM units WHERE {$unitIn('id')}) AS total_units,
+                    (SELECT COUNT(*) FROM users u
+                        WHERE u.deleted_at IS NULL
+                          AND (
+                              EXISTS (SELECT 1 FROM persons p
+                                      WHERE p.n_code = u.n_code AND {$unitIn('p.u_id')})
+                              OR EXISTS (SELECT 1 FROM user_units uu
+                                         WHERE uu.user_id = u.id AND {$unitIn('uu.unit_id')})
+                          )) AS total_users
+            ", array_merge($accessibleIds, $accessibleIds, $accessibleIds, $accessibleIds));
 
             // Tickets: total, open, completed
             // #1728: OPEN comes from Ticket::openSql() — the single definition.
@@ -143,6 +146,7 @@ return new class extends Component
             return [
                 'totalPersons' => (int) ($row->total_persons ?? 0),
                 'totalUnits' => (int) ($row->total_units ?? 0),
+                'totalUsers' => (int) ($row->total_users ?? 0),
                 'totalTickets' => (int) ($ticketRow->total_tickets ?? 0),
                 'openTickets' => (int) ($ticketRow->open_tickets ?? 0),
                 'completedTickets' => (int) ($ticketRow->completed_tickets ?? 0),
@@ -152,6 +156,15 @@ return new class extends Component
                 'linkedTodos' => (int) ($linkedTodos->cnt ?? 0),
             ];
         }, 5, ['segment' => 'stats', 'uid' => $userId]);
+
+        $this->totalUsers = $stats['totalUsers'];
+
+        // #2053: the `roles` table has no unit column and Spatie teams are
+        // off, so roles cannot be scoped. The card is permission-gated
+        // instead — and the value stays 0 for everyone else, because public
+        // Livewire properties ship in the browser payload even when Blade
+        // hides the card.
+        $this->totalRoles = auth()->user()?->can('manage_roles') ? Role::count() : 0;
 
         // Today stats — 1 consolidated query
         // #1872: no empty-scope early return — only todo counts are
@@ -407,7 +420,7 @@ return new class extends Component
             value="{{ number_format($totalUsers) }}"
             icon="o-users"
             color="text-primary"
-            description="تعداد کل کاربران سیستم"
+            description="تعداد کاربران در محدوده دسترسی"
         />
         <x-stat
             title="پرسنل"
@@ -423,13 +436,17 @@ return new class extends Component
             color="text-accent"
             description="تعداد کل واحدهای سازمانی"
         />
-        <x-stat
-            title="نقش‌ها"
-            value="{{ number_format($totalRoles) }}"
-            icon="o-key"
-            color="text-neutral"
-            description="تعداد نقش‌های تعریف‌شده"
-        />
+        {{-- #2053: roles cannot be unit-scoped, so this card is gated by the
+             existing `manage_roles` permission (never a new one). --}}
+        @can('manage_roles')
+            <x-stat
+                title="نقش‌ها"
+                value="{{ number_format($totalRoles) }}"
+                icon="o-key"
+                color="text-neutral"
+                description="تعداد نقش‌های تعریف‌شده"
+            />
+        @endcan
     </div>
 
     <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 mb-6">
