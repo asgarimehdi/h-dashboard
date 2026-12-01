@@ -68,6 +68,13 @@ return new class extends Component
     public string $search = '';
 
     /**
+     * True when the current search filled the service's match cap (#2050), so
+     * the revealed set may be a prefix of all matches. Drives the hint next to
+     * the search box; the tree itself is never filtered by the term.
+     */
+    public bool $searchTruncated = false;
+
+    /**
      * Units matched by the current search (id => true). Nodes highlight from
      * THIS set instead of re-deriving a match against the raw term, so the
      * highlight and the search can never disagree about what matched.
@@ -351,9 +358,14 @@ return new class extends Component
         $this->expanded = [];
         $this->lazyChildren = [];
         $this->matchIds = [];
+        $this->searchTruncated = false;
 
         $accessibleIds = $this->accessibleIds();
         $matches = app(UnitTreeService::class)->search($this->search, $accessibleIds);
+
+        // A full page of matches may be a prefix of a larger set (#2050): say so
+        // rather than silently revealing only the first N branches.
+        $this->searchTruncated = $matches->count() >= UnitTreeService::SEARCH_LIMIT;
 
         if ($matches->isEmpty()) {
             return;
@@ -458,6 +470,15 @@ return new class extends Component
             class="btn-ghost btn-sm"
         />
     </div>
+
+    @if ($searchTruncated)
+        {{-- سقف matchها (#2050): درخت با جستجو فیلتر نمی‌شود، پس این متن
+             نمی‌گوید «۵۰ نتیجه نمایش داده شد» — فقط می‌گوید ۵۰ مورد نخست
+             برجسته شده‌اند تا کاربر عبارت دقیق‌تری بجوید. --}}
+        <div class="mb-3 -mt-2 text-xs text-base-content/60" dir="rtl">
+            {{ \App\Services\UnitTreeService::SEARCH_LIMIT }} نتیجهٔ اول برجسته شد؛ عبارت دقیق‌تری بجویید.
+        </div>
+    @endif
 
     <x-card shadow>
         <div class="tree-container text-right" dir="rtl">

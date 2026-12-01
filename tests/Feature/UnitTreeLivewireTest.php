@@ -430,6 +430,56 @@ class UnitTreeLivewireTest extends TestCase
         $this->assertNotContains($outsider->id, array_map('intval', $component->get('expanded')));
     }
 
+    public function test_broad_search_shows_the_first_results_hint(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['view_hr_dashboard']);
+        $this->actingAs($user);
+
+        // More in-scope matches than the service cap (#2050).
+        for ($i = 0; $i < 55; $i++) {
+            Unit::create(['name' => "گروه جستجو {$i}", 'parent_id' => $unit->id]);
+        }
+
+        Livewire::test('unit.tree')
+            ->set('search', 'گروه جستجو')
+            ->assertSet('searchTruncated', true)
+            ->assertSee('برجسته')
+            // Pins the interpolated cap: a hint that renders no number (or a
+            // broken constant reference) would still "see برجسته" above.
+            ->assertSee('50 نتیجهٔ اول برجسته شد');
+    }
+
+    public function test_narrow_search_hides_the_hint(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['view_hr_dashboard']);
+        $this->actingAs($user);
+
+        Unit::create(['name' => 'گروه جستجو یگانه', 'parent_id' => $unit->id]);
+
+        Livewire::test('unit.tree')
+            ->set('search', 'گروه جستجو')
+            ->assertSet('searchTruncated', false)
+            ->assertDontSee('برجسته');
+    }
+
+    public function test_a_short_search_clears_a_previous_truncation_hint(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['view_hr_dashboard']);
+        $this->actingAs($user);
+
+        for ($i = 0; $i < 55; $i++) {
+            Unit::create(['name' => "گروه جستجو {$i}", 'parent_id' => $unit->id]);
+        }
+
+        Livewire::test('unit.tree')
+            ->set('search', 'گروه جستجو')
+            ->assertSet('searchTruncated', true)
+            // Below the minimum length: no search ran, so the hint must go too.
+            ->set('search', 'ب')
+            ->assertSet('searchTruncated', false)
+            ->assertDontSee('برجسته');
+    }
+
     public function test_visible_unexpanded_nodes_do_not_each_query_for_children(): void
     {
         ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['view_hr_dashboard']);
