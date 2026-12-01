@@ -215,6 +215,44 @@ test('search matches a two-character term', function () {
     expect($matches->pluck('name')->all())->toContain('میانی');
 });
 
+test('search fetches one sentinel row past the display cap, ordered by id', function () {
+    // 60 in-scope matches — more than the cap (#2050).
+    for ($i = 0; $i < 60; $i++) {
+        Unit::create(['name' => "گروه آزمون {$i}", 'parent_id' => $this->root->id]);
+    }
+
+    // An out-of-scope match with the SAME term must not consume a slot.
+    Unit::create(['name' => 'گروه آزمون بیرونی']);
+
+    $ids = Unit::descendantIds($this->root->id)->toArray();
+
+    $matches = app(UnitTreeService::class)->search('گروه آزمون', $ids);
+    $matched = $matches->pluck('id')->all();
+
+    // 50 display rows + 1 sentinel: the sentinel is what proves a 51st match
+    // exists, so the caller never confuses "exactly 50" with "truncated".
+    expect($matched)->toHaveCount(UnitTreeService::SEARCH_FETCH_LIMIT)
+        ->and(UnitTreeService::SEARCH_FETCH_LIMIT)->toBe(UnitTreeService::SEARCH_LIMIT + 1)
+        // Deterministic order: an unordered limit() is non-deterministic in
+        // Postgres and would make both this assertion and the UI flaky.
+        ->and($matched)->toBe(collect($matched)->sort()->values()->all())
+        ->and(array_diff($matched, $ids))->toBe([]);
+});
+
+test('search returns every match when the cap is not reached', function () {
+    $names = ['گروه آزمون الف', 'گروه آزمون ب', 'گروه آزمون ج'];
+
+    foreach ($names as $name) {
+        Unit::create(['name' => $name, 'parent_id' => $this->root->id]);
+    }
+
+    $ids = Unit::descendantIds($this->root->id)->toArray();
+
+    $matches = app(UnitTreeService::class)->search('گروه آزمون', $ids);
+
+    expect($matches->pluck('name')->sort()->values()->all())->toBe($names);
+});
+
 test('ancestorChain returns the full root to unit chain', function () {
     $ids = Unit::descendantIds($this->root->id)->toArray();
 

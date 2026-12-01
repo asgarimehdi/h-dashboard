@@ -9,6 +9,7 @@ use App\Models\Notification;
 use App\Models\Person;
 use App\Models\Region;
 use App\Models\Ticket;
+use App\Models\Todo;
 use App\Models\Unit;
 use App\Models\UnitType;
 use App\Models\User;
@@ -404,6 +405,62 @@ class CacheVersionMigration1348Test extends TestCase
 
         Livewire::test('tools.tools')
             ->assertSet('stats', fn ($stats) => $stats['total_tickets'] === 2);
+    }
+
+    // -----------------------------------------------------------
+    // Site: todo calendar (Todo writes feed `calendar`)
+    // -----------------------------------------------------------
+
+    /**
+     * The todo calendar caches its event payload per scope + window, and a
+     * Todo write used to bump only `report_todos`/`dashboard`. The calendar
+     * page then kept serving the pre-write list for the 60-minute TTL — a
+     * created todo missing from the very page that shows todos, a toggled one
+     * still at its old colour, a deleted one still on the grid.
+     *
+     * The fixture pins `end_at` to null on purpose: the factory draws a random
+     * end from its own generated start, and an end before the month window
+     * hides the row by the calendar's overlap rule. That random draw — not
+     * cache staleness — is what made the visibility assertions red in some
+     * runs (the same reason TodoLivewireTest's creator test now pins it too).
+     */
+    public function test_calendar_events_refresh_after_todo_create_update_and_delete(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['calendar']);
+        $this->actingAs($user);
+
+        /** @return array<int, string> */
+        $eventIds = fn (): array => array_column(Livewire::test('todo.todo')->viewData('events'), 'id');
+
+        // Warm the window's cache entry with an empty calendar.
+        $this->assertSame([], $eventIds());
+
+        $todo = Todo::factory()->create([
+            'unit_id' => null,
+            'user_id' => $user->id,
+            'title' => 'تسک تازه',
+            // Inside the seeded month window, like the calendar's own fixtures.
+            'start_at' => now()->toDateTimeString(),
+            // The factory draws a RANDOM `end_at` from the generated start, so
+            // it can land before this month's window and the calendar then
+            // hides the row by its own overlap rule — a flaky "created todo
+            // missing" red. A null end makes it a point event at `start_at`.
+            'end_at' => null,
+        ]);
+
+        // … a created todo appears on the next read …
+        $this->assertContains('todo-'.$todo->id, $eventIds());
+
+        $todo->update(['title' => 'عنوان تازه']);
+
+        // … an edit is visible …
+        $titles = array_column(Livewire::test('todo.todo')->viewData('events'), 'title');
+        $this->assertContains('عنوان تازه', $titles);
+
+        $todo->delete();
+
+        // … and a delete leaves the grid.
+        $this->assertNotContains('todo-'.$todo->id, $eventIds());
     }
 
     // -----------------------------------------------------------
