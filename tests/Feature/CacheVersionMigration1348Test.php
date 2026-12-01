@@ -437,6 +437,11 @@ class CacheVersionMigration1348Test extends TestCase
             'title' => 'تسک تازه',
             // Inside the seeded month window, like the calendar's own fixtures.
             'start_at' => now()->toDateTimeString(),
+            // The factory draws a RANDOM `end_at` from the generated start, so
+            // it can land before this month's window and the calendar then
+            // hides the row by its own overlap rule — a flaky "created todo
+            // missing" red. A null end makes it a point event at `start_at`.
+            'end_at' => null,
         ]);
 
         // … a created todo appears on the next read …
