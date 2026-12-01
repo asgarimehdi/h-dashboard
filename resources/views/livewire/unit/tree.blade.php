@@ -68,9 +68,9 @@ return new class extends Component
     public string $search = '';
 
     /**
-     * True when the current search filled the service's match cap (#2050), so
-     * the revealed set may be a prefix of all matches. Drives the hint next to
-     * the search box; the tree itself is never filtered by the term.
+     * True when more units matched than the service's display cap (#2050), so
+     * the revealed set is a prefix of all matches. Drives the hint next to the
+     * search box; the tree itself is never filtered by the term.
      */
     public bool $searchTruncated = false;
 
@@ -363,9 +363,11 @@ return new class extends Component
         $accessibleIds = $this->accessibleIds();
         $matches = app(UnitTreeService::class)->search($this->search, $accessibleIds);
 
-        // A full page of matches may be a prefix of a larger set (#2050): say so
-        // rather than silently revealing only the first N branches.
-        $this->searchTruncated = $matches->count() >= UnitTreeService::SEARCH_LIMIT;
+        // The service fetches one row past the cap (#2050 review): a 51st match
+        // is the only proof that something was actually truncated. Exactly 50
+        // matches must NOT raise the hint, and the sentinel row is never shown.
+        $this->searchTruncated = $matches->count() > UnitTreeService::SEARCH_LIMIT;
+        $matches = $matches->take(UnitTreeService::SEARCH_LIMIT);
 
         if ($matches->isEmpty()) {
             return;

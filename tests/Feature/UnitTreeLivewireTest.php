@@ -6,6 +6,7 @@ use App\Models\Person;
 use App\Models\Unit;
 use App\Models\User;
 use App\Services\AccessService;
+use App\Services\UnitTreeService;
 use Database\Seeders\PermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
@@ -447,6 +448,44 @@ class UnitTreeLivewireTest extends TestCase
             // Pins the interpolated cap: a hint that renders no number (or a
             // broken constant reference) would still "see برجسته" above.
             ->assertSee('50 نتیجهٔ اول برجسته شد');
+    }
+
+    public function test_exactly_the_limit_matches_do_not_show_the_hint(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['view_hr_dashboard']);
+        $this->actingAs($user);
+
+        // Exactly SEARCH_LIMIT matches: nothing was dropped, so the hint must
+        // stay hidden. `count() >= limit` wrongly raised it here (#2050 review).
+        for ($i = 0; $i < UnitTreeService::SEARCH_LIMIT; $i++) {
+            Unit::create(['name' => "دقیق پنجاه {$i}", 'parent_id' => $unit->id]);
+        }
+
+        $component = Livewire::test('unit.tree')
+            ->set('search', 'دقیق پنجاه')
+            ->assertSet('searchTruncated', false)
+            ->assertDontSee('برجسته');
+
+        $this->assertCount(UnitTreeService::SEARCH_LIMIT, $component->get('matchIds'));
+    }
+
+    public function test_one_match_past_the_limit_shows_the_hint_and_drops_the_sentinel(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['view_hr_dashboard']);
+        $this->actingAs($user);
+
+        for ($i = 0; $i < UnitTreeService::SEARCH_LIMIT + 1; $i++) {
+            Unit::create(['name' => "دقیق پنجاه و یک {$i}", 'parent_id' => $unit->id]);
+        }
+
+        $component = Livewire::test('unit.tree')
+            ->set('search', 'دقیق پنجاه و یک')
+            ->assertSet('searchTruncated', true)
+            ->assertSee('50 نتیجهٔ اول برجسته شد');
+
+        // The 51st row is fetched only to prove truncation: it must never be
+        // kept as a match nor revealed in the tree.
+        $this->assertCount(UnitTreeService::SEARCH_LIMIT, $component->get('matchIds'));
     }
 
     public function test_narrow_search_hides_the_hint(): void

@@ -61,6 +61,15 @@ class UnitTreeService
     public const SEARCH_LIMIT = 50;
 
     /**
+     * How many rows `search()` actually fetches: one past the cap. The extra
+     * row is never shown — it exists only so the caller can tell "exactly 50
+     * matches" from "at least 51" and set its truncation hint accordingly
+     * (#2050 review). Returning exactly `SEARCH_LIMIT` rows cannot make that
+     * distinction.
+     */
+    public const SEARCH_FETCH_LIMIT = self::SEARCH_LIMIT + 1;
+
+    /**
      * The roots of an access-scoped tree: accessible units whose parent is
      * either absent or OUTSIDE the scope.
      *
@@ -221,7 +230,9 @@ class UnitTreeService
      * Bounded and deterministically ordered (#2050): `limit()` without an
      * `orderBy()` is non-deterministic in Postgres, and the cap is what keeps a
      * two-character term from hydrating every match plus six parent hops on
-     * every debounced keystroke.
+     * every debounced keystroke. The query fetches `SEARCH_FETCH_LIMIT` rows
+     * (50 + 1 sentinel) so the caller can prove a 51st match exists; callers
+     * that display matches must keep only the first `SEARCH_LIMIT`.
      *
      * @param  array<int>  $accessibleIds
      * @return Collection<int, Unit>
@@ -244,7 +255,7 @@ class UnitTreeService
                 $query->where('name_folded', 'LIKE', "%{$folded}%");
             })
             ->orderBy('id')
-            ->limit(self::SEARCH_LIMIT)
+            ->limit(self::SEARCH_FETCH_LIMIT)
             ->get();
     }
 
