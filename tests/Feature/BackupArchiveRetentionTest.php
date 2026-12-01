@@ -8,7 +8,6 @@ use Illuminate\Support\Facades\DB;
 use Tests\Support\Concerns\InteractsWithBackupFiles;
 use Tests\Support\Concerns\InteractsWithTestSetup;
 use Tests\TestCase;
-use ZipArchive;
 
 /**
  * Issue #1692 — a backup archive must not outlive the download that served it,

@@ -13,7 +13,6 @@ use Illuminate\Support\Facades\Log;
 use Tests\Support\Concerns\InteractsWithBackupFiles;
 use Tests\Support\Concerns\InteractsWithTestSetup;
 use Tests\TestCase;
-use ZipArchive;
 
 /**
  * Issue #2056 — backup creation used to be manual-only while pruning was
