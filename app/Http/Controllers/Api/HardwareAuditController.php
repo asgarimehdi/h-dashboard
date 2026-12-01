@@ -15,6 +15,7 @@ use App\Support\ExcelCell;
 use App\Support\HardwareAuditChange;
 use App\Support\JalaliDateFormatter;
 use Carbon\Carbon;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\DB;
@@ -50,24 +51,7 @@ class HardwareAuditController extends Controller
             ->latest('created_at');
 
         // Filters
-        if ($request->filled('field')) {
-            $query->whereJsonContains('changes', ['field' => $validated['field']]);
-        }
-        if ($request->filled('user_id')) {
-            $query->where('user_id', $validated['user_id']);
-        }
-        if ($request->filled('date_from')) {
-            $query->where('created_at', '>=', Carbon::parse((string) $validated['date_from'])->toDateTimeString());
-        }
-        if ($request->filled('date_to')) {
-            $query->where('created_at', '<=', Carbon::parse((string) $validated['date_to'])->toDateTimeString());
-        }
-        if ($request->filled('action')) {
-            $query->where('action', $validated['action']);
-        }
-        if ($request->filled('source')) {
-            $query->where('source', $validated['source']);
-        }
+        $this->applyFilters($request, $validated, $query);
 
         // Issue #894: see UnitController::index(). `min(...)` bounds only the upper
         // side; a negative `per_page` reaches `limit(-1)`, which the query builder
@@ -351,25 +335,8 @@ class HardwareAuditController extends Controller
             ->with('user.person:id,n_code,f_name,l_name')
             ->latest('created_at');
 
-        // Apply same filters as index
-        if ($request->filled('field')) {
-            $query->whereJsonContains('changes', ['field' => $validated['field']]);
-        }
-        if ($request->filled('user_id')) {
-            $query->where('user_id', $validated['user_id']);
-        }
-        if ($request->filled('date_from')) {
-            $query->where('created_at', '>=', Carbon::parse((string) $validated['date_from'])->toDateTimeString());
-        }
-        if ($request->filled('date_to')) {
-            $query->where('created_at', '<=', Carbon::parse((string) $validated['date_to'])->toDateTimeString());
-        }
-        if ($request->filled('action')) {
-            $query->where('action', $validated['action']);
-        }
-        if ($request->filled('source')) {
-            $query->where('source', $validated['source']);
-        }
+        // Same filters as index()
+        $this->applyFilters($request, $validated, $query);
 
         // #1766: format used to reach Excel::download unvalidated, which let a
         // caller select any writer the library accepts (html/xls/ods download
@@ -393,6 +360,46 @@ class HardwareAuditController extends Controller
             new HardwareAuditsExport($query, csv: $format === 'csv'),
             "{$filename}.{$format}"
         );
+    }
+
+    /**
+     * Apply the audit-trail filters shared by index() and export().
+     *
+     * Both endpoints used to carry their own copy of this block, which is how
+     * #2054's bound could live twice. Keep them here together so a filter can
+     * never mean two different things in the list and in the export.
+     *
+     * Issue #2054: `date_to` is day-granular. Its upper bound is the start of
+     * the NEXT day (`<`) — the old `<=` against midnight of the `to` day kept
+     * only rows stamped at exactly 00:00:00 and dropped the rest of the day.
+     *
+     * @param  array<string, mixed>  $validated
+     * @param  Builder<HardwareAudit>  $query
+     */
+    private function applyFilters(UnitScopedRequest $request, array $validated, Builder $query): void
+    {
+        if ($request->filled('field')) {
+            $query->whereJsonContains('changes', ['field' => $validated['field']]);
+        }
+        if ($request->filled('user_id')) {
+            $query->where('user_id', $validated['user_id']);
+        }
+        if ($request->filled('date_from')) {
+            $query->where('created_at', '>=', Carbon::parse((string) $validated['date_from'])->toDateTimeString());
+        }
+        if ($request->filled('date_to')) {
+            $query->where(
+                'created_at',
+                '<',
+                Carbon::parse((string) $validated['date_to'])->startOfDay()->addDay()->toDateTimeString()
+            );
+        }
+        if ($request->filled('action')) {
+            $query->where('action', $validated['action']);
+        }
+        if ($request->filled('source')) {
+            $query->where('source', $validated['source']);
+        }
     }
 
     /**

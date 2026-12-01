@@ -511,6 +511,107 @@ class HardwareAuditControllerTest extends TestCase
         $this->assertGreaterThan(0, $response->json('meta.total'));
     }
 
+    /**
+     * Insert one audit row stamped with an explicit `created_at`, so the
+     * day-bound tests control the instant Postgres compares against.
+     */
+    private function auditAt(string $createdAt): HardwareAudit
+    {
+        $id = HardwareAudit::insertGetId([
+            'hardware_id' => $this->hardware->id,
+            'action' => 'updated',
+            'changes' => json_encode([['field' => 'cpu', 'old' => 'Intel i5', 'new' => 'Intel i7']], JSON_UNESCAPED_UNICODE),
+            'source' => 'bulk',
+            'created_at' => $createdAt,
+            'updated_at' => $createdAt,
+        ]);
+
+        return HardwareAudit::query()->findOrFail($id);
+    }
+
+    /**
+     * #2054: `date_to` is a day-granular bound. A date-only value must keep
+     * the whole calendar day — including rows stamped at 23:59:59 — instead
+     * of stopping at that day's midnight.
+     */
+    public function test_index_date_to_includes_the_whole_to_day(): void
+    {
+        HardwareAudit::where('hardware_id', $this->hardware->id)->delete();
+
+        $startOfDay = $this->auditAt('2026-02-08 00:00:00');
+        $midday = $this->auditAt('2026-02-08 12:00:00');
+        $endOfDay = $this->auditAt('2026-02-08 23:59:59');
+        $nextDay = $this->auditAt('2026-02-09 00:00:00');
+
+        $token = $this->createTokenForUser($this->user, ['hardware:read']);
+        $response = $this->apiGet("/api/hardware/{$this->hardware->id}/audits?date_to=2026-02-08", $token);
+
+        $response->assertStatus(200)
+            ->assertJsonPath('meta.total', 3);
+
+        $ids = $response->json('data.*.id');
+        $this->assertEqualsCanonicalizing([$startOfDay->id, $midday->id, $endOfDay->id], $ids);
+        $this->assertNotContains($nextDay->id, $ids);
+    }
+
+    /**
+     * #2054: the export shares the list's filter block, so it must agree with
+     * the list — asserted on the CSV row count, not just the status.
+     */
+    public function test_export_date_to_includes_the_whole_to_day(): void
+    {
+        HardwareAudit::where('hardware_id', $this->hardware->id)->delete();
+
+        $startOfDay = $this->auditAt('2026-02-08 00:00:00');
+        $midday = $this->auditAt('2026-02-08 12:00:00');
+        $endOfDay = $this->auditAt('2026-02-08 23:59:59');
+        $nextDay = $this->auditAt('2026-02-09 00:00:00');
+
+        $token = $this->createTokenForUser($this->user, ['hardware:read']);
+        $response = $this->apiGet("/api/hardware/{$this->hardware->id}/audits/export?format=csv&date_to=2026-02-08", $token);
+
+        $response->assertStatus(200);
+
+        $rows = array_values(array_filter(
+            preg_split('/\r\n|\n/', trim((string) $response->streamedContent())) ?: []
+        ));
+
+        // Header row + the three rows stamped on the `to` day.
+        $this->assertCount(4, $rows);
+
+        $ids = array_map(
+            static fn (string $row): string => (string) str_getcsv($row)[0],
+            array_slice($rows, 1)
+        );
+        $this->assertEqualsCanonicalizing(
+            [(string) $startOfDay->id, (string) $midday->id, (string) $endOfDay->id],
+            $ids
+        );
+        $this->assertNotContains((string) $nextDay->id, $ids);
+    }
+
+    /**
+     * #2054: widening the upper bound must not move the lower one — a
+     * `date_from` still starts at that day's midnight.
+     */
+    public function test_index_date_from_keeps_its_start_of_day_bound(): void
+    {
+        HardwareAudit::where('hardware_id', $this->hardware->id)->delete();
+
+        $previousDay = $this->auditAt('2026-02-07 23:59:59');
+        $startOfDay = $this->auditAt('2026-02-08 00:00:00');
+
+        $token = $this->createTokenForUser($this->user, ['hardware:read']);
+        $response = $this->apiGet("/api/hardware/{$this->hardware->id}/audits?date_from=2026-02-08", $token);
+
+        $response->assertStatus(200)
+            ->assertJsonPath('meta.total', 1);
+
+        $ids = $response->json('data.*.id');
+        $this->assertSame([$startOfDay->id], $ids);
+        $this->assertNotContains($previousDay->id, $ids);
+    }
+
     public function test_export_rejects_non_integer_user_id(): void
     {
         $token = $this->createTokenForUser($this->user, ['hardware:read']);
