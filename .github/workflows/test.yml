@@ -149,7 +149,13 @@ jobs:
   test:
     name: Tests & Coverage
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # 15, not 10: the suite is ~4,600 tests and the *expected* duration on a
+    # quiet runner is 7–10 min, so the old 10-minute cap silently cancelled
+    # green runs (2026-12-01: runs 46680020272 and 46680006401 both printed
+    # "4592 passed" / "4582 passed" and were cancelled at 10m04/09m59; run
+    # 46669883938 was cancelled the same way at 14:39). This is a safety cap,
+    # not a target — raise it rather than let a completed suite fail.
+    timeout-minutes: 15
 
     services:
       postgres:
@@ -1565,7 +1571,9 @@ jobs:
   test-php86:
     name: PHP 8.6 Preview (non-blocking)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # Same suite as `test`, same 7–10 min expected duration: keep the cap at
+    # 15 so a slow runner does not report a false 8.6 regression.
+    timeout-minutes: 15
     # Informational only: PHP 8.6 went GA on 2026-11-19, but this job is still
     # non-blocking until the owner promotes it in a separate policy change
     # (#1945 PR 1 is the migration only). It surfaces 8.6 incompatibilities and

@@ -730,10 +730,11 @@ test('creator can list, edit, toggle and delete their own null-unit todo', funct
         // #1169: the initial payload is bounded to the visible month now, and
         // the factory back-dates up to a month — pin the date inside the
         // window so this visibility assertion is not date-dependent.
+        // #1871's overlap rule also hides a finished todo whose `end_at` lies
+        // before the window start, and the factory's random `end_at` can land
+        // there ~12% of the time (3/25 local runs). A null-unit personal todo
+        // is a point event, so pin it end-less.
         'start_at' => now()->toDateTimeString(),
-        // Pin the end too: the factory draws it at random from the generated
-        // start, so it can land before the window and the calendar's overlap
-        // rule then hides the row. That was the red — not cache staleness.
         'end_at' => null,
     ]);
 
