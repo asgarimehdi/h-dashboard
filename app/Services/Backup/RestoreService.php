@@ -77,11 +77,25 @@ use RuntimeException;
  * that admin's account, the next request resolves no user and the browser is
  * logged out by authentication itself.
  *
- * The database driver revocation runs inside the restore transaction;
- * file/redis stores are not transactional, so their purge is deferred with
+ * The database driver revocation runs inside the restore transaction and is
+ * exact (`WHERE user_id IN (...)`): only the rows of the revoked accounts go.
+ * File/redis stores are not transactional, so their purge is deferred with
  * `DB::afterCommit` — a rolled-back restore touches no session (#1776
- * precedent). `array` (the test driver) is a no-op; any other driver fails
- * closed instead of silently leaving sessions alive.
+ * precedent). Those stores cannot be queried by owner: they are keyed by the
+ * random session id and the payload that carries the user id may be
+ * encrypted (`SESSION_ENCRYPT`). Their purge is therefore BROADER on purpose:
+ * every session except the one running the restore is dropped, including
+ * guest sessions (`user_id` is null on the database store, so those survive
+ * there) and any session started between the snapshot and the commit.
+ * Over-revocation costs a re-login; leaving a replaced account's session
+ * alive hands its browser to whoever holds that id next, which is the bug
+ * #1979 closes.
+ *
+ * The store is validated BEFORE the transaction: `array` (the test driver)
+ * is a no-op, and a driver whose sessions cannot be revoked — `cookie`,
+ * `dynamodb`, or a `redis` driver whose handler, store or client is not the
+ * scanned one — refuses the restore instead of reporting success while the
+ * sessions stay alive.
  *
  * `tokenable_type` and `model_type` hold the raw FQCN `App\Models\User`: no
  * morph map is registered. If `personal_access_tokens` is ever registered in
@@ -186,6 +200,14 @@ class RestoreService
     {
         $source = $rows instanceof BackupSource ? $rows : new ArrayBackupSource([$table => $rows]);
 
+        if ($table === 'users') {
+            // Outside the transaction: an unrevocable session store refuses
+            // the restore before the first write, so a failure can never
+            // leave a half-revoked install or a "restored" message next to
+            // sessions that still authenticate a replaced account.
+            $this->requireRevocableSessionStore();
+        }
+
         return DB::transaction(function () use ($table, $source): RestoreResult {
             $this->validator->validateTable($table, $source);
 
@@ -234,12 +256,17 @@ class RestoreService
     public function restoreFull(BackupSource|array $tables): RestoreResult
     {
         $source = $tables instanceof BackupSource ? $tables : new ArrayBackupSource($tables);
+        $order = $this->registry->topologicalOrder();
 
-        return DB::transaction(function () use ($source): RestoreResult {
+        if (in_array('users', $order, true)) {
+            // See restoreTable(): refuse before the transaction.
+            $this->requireRevocableSessionStore();
+        }
+
+        return DB::transaction(function () use ($source, $order): RestoreResult {
             $this->requireEveryRegisteredTable($source->tables());
             $this->validator->validateFullBackup($source);
 
-            $order = $this->registry->topologicalOrder();
             $available = array_flip($source->tables());
 
             // BEFORE the tables are emptied — `attachments` is one of them,
@@ -339,12 +366,39 @@ class RestoreService
     }
 
     /**
+     * Refuse a `users` restore when the configured session store cannot be
+     * revoked.
+     *
+     * A silent return here would let the restore report success while every
+     * session that re-binds to a replaced account stays alive — the exact
+     * hazard #1979 exists to close, and the admin has already confirmed a
+     * warning that says the browsers are logged out. Fail closed instead: the
+     * store is checked before the transaction, so nothing is written.
+     *
+     * @throws RuntimeException
+     */
+    private function requireRevocableSessionStore(): void
+    {
+        $driver = (string) config('session.driver');
+
+        if (in_array($driver, ['database', 'file', 'array'], true)) {
+            return;
+        }
+
+        if ($driver !== 'redis') {
+            throw new RuntimeException(
+                "درایور نشست «{$driver}» برای ابطال نشست‌های وب هنگام بازگردانی پشتیبانی نمی‌شود."
+            );
+        }
+
+        $this->redisSessionStore();
+    }
+
+    /**
      * Invalidate the web session of every given account, except the one that
      * is running the restore.
      *
      * @param  list<int>  $ids
-     *
-     * @throws RuntimeException When the configured driver cannot be revoked.
      */
     private function revokeWebSessions(array $ids): void
     {
@@ -368,16 +422,51 @@ class RestoreService
             return;
         }
 
-        if (in_array($driver, ['file', 'redis'], true)) {
-            // Neither store is transactional: purge only after the commit.
-            DB::afterCommit(fn () => $this->purgeSessionStore($driver, $current));
+        // file|redis: neither store is transactional, so purge only after the
+        // commit. requireRevocableSessionStore() has already proved that the
+        // driver is one of these two and that the store can be scanned.
+        DB::afterCommit(fn () => $this->purgeSessionStore($driver, $current));
+    }
 
-            return;
+    /**
+     * The redis session store and its client connection.
+     *
+     * `Session::getHandler()` is the handler the CURRENT store writes through,
+     * so a `redis` driver that was re-bound to another handler, store or
+     * client is not the one this service can scan — and scanning it with the
+     * wrong prefix would silently delete nothing.
+     *
+     * @return array{RedisStore, PhpRedisConnection|PredisConnection}
+     *
+     * @throws RuntimeException
+     */
+    private function redisSessionStore(): array
+    {
+        $handler = Session::getHandler();
+
+        if (! $handler instanceof CacheBasedSessionHandler) {
+            throw new RuntimeException(
+                'درایور نشست «redis» با CacheBasedSessionHandler اجرا نمی‌شود؛ ابطال نشست‌های وب ممکن نیست.'
+            );
         }
 
-        throw new RuntimeException(
-            "درایور نشست «{$driver}» برای ابطال نشست‌های وب هنگام بازگردانی پشتیبانی نمی‌شود."
-        );
+        $store = $handler->getCache()->getStore();
+
+        if (! $store instanceof RedisStore) {
+            throw new RuntimeException(
+                'درایور نشست «redis» روی RedisStore سوار نیست؛ ابطال نشست‌های وب ممکن نیست.'
+            );
+        }
+
+        $connection = $store->connection();
+
+        if (! $connection instanceof PhpRedisConnection && ! $connection instanceof PredisConnection) {
+            throw new RuntimeException(
+                'اتصال Redisِ نشست‌ها PhpRedis یا Predis نیست؛ ابطال نشست‌های وب ممکن نیست.'
+            );
+        }
+
+        return [$store, $connection];
     }
 
     /**
@@ -400,12 +489,18 @@ class RestoreService
     }
 
     /**
-     * Remove the sessions of the non-transactional stores.
+     * Remove every session of the non-transactional stores, except the one
+     * running the restore.
      *
-     * Every session belongs to a pre-restore id, so "everything except the
-     * current session" is the same set as "every session of the revoked ids"
-     * — and it does not have to decode an ENCRYPTED payload (`SESSION_ENCRYPT`
-     * may be on) to find the owner.
+     * The file and redis stores key sessions by a random id and index no
+     * owner, and the payload that holds the user id may be encrypted
+     * (`SESSION_ENCRYPT`). "The sessions of THESE ids" is therefore not
+     * cheaper than "everything except the current session", and decoding
+     * every payload on every restore is the fragile half of the two. The
+     * broader purge is the documented behaviour: guest sessions and sessions
+     * started between the snapshot and the commit go too. Missing a replaced
+     * account's session hands its browser to whoever holds that id next;
+     * over-revocation only forces a re-login.
      */
     private function purgeSessionStore(string $driver, ?string $current): void
     {
@@ -438,23 +533,7 @@ class RestoreService
      */
     private function purgeRedisSessions(?string $current): void
     {
-        $handler = Session::getHandler();
-
-        if (! $handler instanceof CacheBasedSessionHandler) {
-            return;
-        }
-
-        $store = $handler->getCache()->getStore();
-
-        if (! $store instanceof RedisStore) {
-            return;
-        }
-
-        $connection = $store->connection();
-
-        if (! $connection instanceof PhpRedisConnection && ! $connection instanceof PredisConnection) {
-            return;
-        }
+        [$store, $connection] = $this->redisSessionStore();
 
         $connectionPrefix = match (true) {
             $connection instanceof PhpRedisConnection => (string) $connection->_prefix(''),

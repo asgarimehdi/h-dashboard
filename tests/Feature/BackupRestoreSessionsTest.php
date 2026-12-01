@@ -7,7 +7,13 @@ use App\Services\Backup\BackupService;
 use App\Services\Backup\RestoreService;
 use Database\Seeders\PermissionSeeder;
 use Illuminate\Auth\SessionGuard;
+use Illuminate\Cache\ArrayStore;
+use Illuminate\Cache\RedisStore;
+use Illuminate\Cache\Repository;
+use Illuminate\Contracts\Redis\Factory;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Session\CacheBasedSessionHandler;
+use Illuminate\Session\FileSessionHandler;
 use Illuminate\Session\Store;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
@@ -71,6 +77,31 @@ function craftRestoreSession(TestCase $test, string $prefix, User $user): string
     $store->put('login_web_'.sha1(SessionGuard::class), $user->id);
     $store->put('password_hash_web', $user->password);
     $store->put('_token', 'token-'.$id);
+    $store->save();
+
+    return $id;
+}
+
+/**
+ * Craft a session with NO login key: a visitor who never signed in.
+ *
+ * The file and redis stores have no owner index, so the restore cannot tell
+ * these apart from an account's session and drops them too (the database
+ * store keeps them, because its revocation filters on `user_id`).
+ */
+function craftRestoreGuestSession(string $prefix): string
+{
+    $id = str_pad($prefix, 40, 'x');
+
+    $store = freshRestoreSessionStore();
+    $store->setId($id);
+    $store->start();
+
+    foreach (array_keys($store->all()) as $key) {
+        $store->forget($key);
+    }
+
+    $store->put('_token', 'guest-'.$id);
     $store->save();
 
     return $id;
@@ -264,4 +295,182 @@ test('a users restore deletes the redis session of every pre-restore account and
     expect($sessions->get($adminSession))->not->toBeNull();
 
     $sessions->forget($adminSession);
+});
+
+test('a users restore is refused when the session driver cannot be revoked', function () {
+    useRestoreSessionDriver(['session.driver' => 'cookie']);
+
+    $victim = makeRestoreSessionUser(970, '1515151515');
+    $archive = app(BackupService::class)->exportTable('users');
+
+    // A row the file does NOT contain: a restore that started would delete
+    // it, so its survival proves the refusal ran before the transaction.
+    $this->resyncSequence('users');
+    $late = User::factory()->create(['id' => 971, 'n_code' => '1616161616']);
+
+    expect(fn () => app(RestoreService::class)->restoreArchive($archive->path, 'users'))
+        ->toThrow(RuntimeException::class);
+
+    expect(User::query()->whereKey($late->id)->exists())->toBeTrue()
+        ->and(User::query()->whereKey($victim->id)->exists())->toBeTrue();
+});
+
+test('a users restore is refused when the redis session handler is not cache based', function () {
+    $directory = storage_path('framework/testing/sessions-'.Str::random(8));
+    File::ensureDirectoryExists($directory);
+
+    // A custom creator wins over the built-in `redis` driver, so the store
+    // reports `redis` while its handler is a file handler.
+    app('session')->extend('redis', fn () => new FileSessionHandler(app('files'), $directory, 120));
+    useRestoreSessionDriver(['session.driver' => 'redis']);
+
+    $victim = makeRestoreSessionUser(972, '1717171717');
+    $archive = app(BackupService::class)->exportTable('users');
+
+    $this->resyncSequence('users');
+    $late = User::factory()->create(['id' => 973, 'n_code' => '1818181818']);
+
+    expect(fn () => app(RestoreService::class)->restoreArchive($archive->path, 'users'))
+        ->toThrow(RuntimeException::class);
+
+    expect(User::query()->whereKey($late->id)->exists())->toBeTrue()
+        ->and(User::query()->whereKey($victim->id)->exists())->toBeTrue();
+
+    File::deleteDirectory($directory);
+});
+
+test('a users restore is refused when the redis session cache is not a RedisStore', function () {
+    app('session')->extend('redis', fn () => new CacheBasedSessionHandler(
+        new Repository(new ArrayStore),
+        120
+    ));
+    useRestoreSessionDriver(['session.driver' => 'redis']);
+
+    $victim = makeRestoreSessionUser(974, '1919191919');
+    $archive = app(BackupService::class)->exportTable('users');
+
+    $this->resyncSequence('users');
+    $late = User::factory()->create(['id' => 975, 'n_code' => '2020202020']);
+
+    expect(fn () => app(RestoreService::class)->restoreArchive($archive->path, 'users'))
+        ->toThrow(RuntimeException::class);
+
+    expect(User::query()->whereKey($late->id)->exists())->toBeTrue()
+        ->and(User::query()->whereKey($victim->id)->exists())->toBeTrue();
+});
+
+test('a users restore is refused when the redis session client is neither PhpRedis nor Predis', function () {
+    $factory = new class implements Factory
+    {
+        public function connection($name = null)
+        {
+            return new stdClass;
+        }
+    };
+
+    app('session')->extend('redis', fn () => new CacheBasedSessionHandler(
+        new Repository(new RedisStore($factory, 'restore-session-client-test_')),
+        120
+    ));
+    useRestoreSessionDriver(['session.driver' => 'redis']);
+
+    $victim = makeRestoreSessionUser(976, '2121212121');
+    $archive = app(BackupService::class)->exportTable('users');
+
+    $this->resyncSequence('users');
+    $late = User::factory()->create(['id' => 977, 'n_code' => '2222222222']);
+
+    expect(fn () => app(RestoreService::class)->restoreArchive($archive->path, 'users'))
+        ->toThrow(RuntimeException::class);
+
+    expect(User::query()->whereKey($late->id)->exists())->toBeTrue()
+        ->and(User::query()->whereKey($victim->id)->exists())->toBeTrue();
+});
+
+test('a users restore also drops guest sessions from the file store', function () {
+    $directory = storage_path('framework/testing/sessions-'.Str::random(8));
+    File::ensureDirectoryExists($directory);
+
+    useRestoreSessionDriver(['session.driver' => 'file', 'session.files' => $directory]);
+
+    $admin = makeRestoreSessionUser(978, '2323232323');
+    $this->resyncSequence('users');
+
+    $guestSession = craftRestoreGuestSession('guest978');
+    $adminSession = craftRestoreSession($this, 'admin979', $admin);
+
+    expect(File::exists($directory.'/'.$guestSession))->toBeTrue();
+
+    useRestoreSessionAsCurrent($adminSession);
+    $this->actingAs($admin);
+
+    $archive = app(BackupService::class)->exportTable('users');
+
+    app(RestoreService::class)->restoreArchive($archive->path, 'users');
+
+    // No owner index to narrow the purge: the guest goes with the accounts,
+    // and only the session running the restore survives.
+    expect(File::exists($directory.'/'.$guestSession))->toBeFalse()
+        ->and(File::exists($directory.'/'.$adminSession))->toBeTrue();
+
+    File::deleteDirectory($directory);
+});
+
+test('a users restore also drops guest sessions from the redis store', function () {
+    try {
+        app('redis')->connection('cache')->ping();
+    } catch (Throwable $exception) {
+        $this->markTestSkipped('Redis is not available: '.$exception->getMessage());
+    }
+
+    useRestoreSessionDriver([
+        'session.driver' => 'redis',
+        'session.store' => 'redis',
+        'cache.prefix' => 'restore-guest-'.Str::random(8).'_',
+    ]);
+    app('cache')->forgetDriver('redis');
+
+    $admin = makeRestoreSessionUser(980, '2424242424');
+    $this->resyncSequence('users');
+
+    $guestSession = craftRestoreGuestSession('guest980');
+    $adminSession = craftRestoreSession($this, 'admin981', $admin);
+
+    $sessions = app('session')->driver()->getHandler()->getCache();
+
+    expect($sessions->get($guestSession))->not->toBeNull();
+
+    useRestoreSessionAsCurrent($adminSession);
+    $this->actingAs($admin);
+
+    $archive = app(BackupService::class)->exportTable('users');
+
+    app(RestoreService::class)->restoreArchive($archive->path, 'users');
+
+    expect($sessions->get($guestSession))->toBeNull()
+        ->and($sessions->get($adminSession))->not->toBeNull();
+
+    $sessions->forget($adminSession);
+});
+
+test('a users restore keeps guest sessions of the database store, which belong to no account', function () {
+    useRestoreSessionDriver(['session.driver' => 'database']);
+
+    $admin = makeRestoreSessionUser(982, '2525252525');
+    $this->resyncSequence('users');
+
+    $guestSession = craftRestoreGuestSession('guest982');
+    $adminSession = craftRestoreSession($this, 'admin983', $admin);
+
+    useRestoreSessionAsCurrent($adminSession);
+    $this->actingAs($admin);
+
+    $archive = app(BackupService::class)->exportTable('users');
+
+    app(RestoreService::class)->restoreArchive($archive->path, 'users');
+
+    // The database revocation filters on `user_id`, so a guest row is not in
+    // the revoked set; only the file/redis purge is broader.
+    expect(DB::table('sessions')->where('id', $guestSession)->exists())->toBeTrue()
+        ->and(DB::table('sessions')->where('id', $adminSession)->exists())->toBeTrue();
 });
