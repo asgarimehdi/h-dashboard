@@ -10,7 +10,14 @@ use App\Support\AttachmentFiles;
 use App\Support\AttachmentPath;
 use App\Support\Backup\RestoreResult;
 use App\Support\Backup\TableRegistry;
+use Illuminate\Cache\RedisStore;
+use Illuminate\Redis\Connections\PhpRedisConnection;
+use Illuminate\Redis\Connections\PredisConnection;
+use Illuminate\Session\CacheBasedSessionHandler;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Session;
+use RuntimeException;
 
 /**
  * Restores a backup file.
@@ -35,7 +42,8 @@ use Illuminate\Support\Facades\DB;
  * belong to a later one). The ids are staged in a transaction-local temp
  * table and the delete is an anti-join.
  *
- * ## Revoking the grants of the replaced accounts (owner decision Q2-(a))
+ * ## Revoking the grants and the web sessions of the replaced accounts
+ * (owner decision Q2-(a), issue #1979)
  *
  * Replacing the `users` table replaces the ACCOUNTS, while the tables that
  * point at an account are NOT part of the backup and have no foreign key to
@@ -44,23 +52,36 @@ use Illuminate\Support\Facades\DB;
  * - `model_has_roles` / `model_has_permissions` — polymorphic (`model_type` +
  *   `model_id`), so the database cannot cascade a replaced account,
  * - `personal_access_tokens` — polymorphic as well (`tokenable_type` +
- *   `tokenable_id`), so no FK protects a token either.
+ *   `tokenable_id`), so no FK protects a token either,
+ * - the web session — the `sessions` table (and the file/redis stores) are
+ *   outside {@see TableRegistry}, and `AuthenticateSession` only compares the
+ *   password hash, so a session survives a replaced account whose hash did
+ *   not change.
  *
  * Left alone, those rows keep the numeric id and re-bind to whoever holds
- * that id after the restore — a former staff member's mobile token, or a
- * token leaked from another instance, becomes a live session for a different
- * account (an admin one, when the ids line up). A restore therefore REVOKES
- * the grants of every account that existed BEFORE it, inside the same
- * transaction as the replacement: every one of those ids is either
- * re-upserted from the file or deleted by it, and neither may keep a token
- * or a role it did not carry.
+ * that id after the restore — a former staff member's mobile token, their
+ * browser session, or a credential leaked from another instance, becomes a
+ * live session for a different account (an admin one, when the ids line up).
+ * A restore therefore REVOKES the grants AND the web sessions of every
+ * account that existed BEFORE it: every one of those ids is either
+ * re-upserted from the file or deleted by it, and neither may keep a token,
+ * a role or a browser session it did not carry.
  *
  * The set is deliberately the PRE-restore ids, not only the ids in the file.
  * Role re-sync stays out of scope (Q2-(a)): no role is backfilled, so the
- * admin assigns roles again after a `users` restore, and the Flutter app has
- * to log in again to mint a new token. Web sessions are NOT affected —
- * `SESSION_DRIVER=file` keeps them alive independently of the token table —
- * so "log in again" is true of the mobile app, not of the browser.
+ * admin assigns roles again after a `users` restore, and both the Flutter app
+ * and the browser have to log in again to mint a new token or session.
+ *
+ * The session currently running the restore is EXCLUDED, so the admin who
+ * confirmed the warning is not logged out mid-request. If the file also drops
+ * that admin's account, the next request resolves no user and the browser is
+ * logged out by authentication itself.
+ *
+ * The database driver revocation runs inside the restore transaction;
+ * file/redis stores are not transactional, so their purge is deferred with
+ * `DB::afterCommit` — a rolled-back restore touches no session (#1776
+ * precedent). `array` (the test driver) is a no-op; any other driver fails
+ * closed instead of silently leaving sessions alive.
  *
  * `tokenable_type` and `model_type` hold the raw FQCN `App\Models\User`: no
  * morph map is registered. If `personal_access_tokens` is ever registered in
@@ -284,11 +305,13 @@ class RestoreService
     }
 
     /**
-     * Delete the role/permission assignments and API tokens of the given ids.
+     * Delete the role/permission assignments, API tokens and web sessions of
+     * the given ids.
      *
      * HAS to run inside the restore transaction and BEFORE the rows are
      * replaced, so any failure rolls the revocation back together with the
-     * restore.
+     * restore (file and redis session stores are not transactional, so their
+     * purge is deferred to `afterCommit` instead).
      *
      * @param  list<int>  $ids
      */
@@ -311,6 +334,174 @@ class RestoreService
                 ->whereIn('model_id', $ids)
                 ->delete();
         }
+
+        $this->revokeWebSessions($ids);
+    }
+
+    /**
+     * Invalidate the web session of every given account, except the one that
+     * is running the restore.
+     *
+     * @param  list<int>  $ids
+     *
+     * @throws RuntimeException When the configured driver cannot be revoked.
+     */
+    private function revokeWebSessions(array $ids): void
+    {
+        $driver = (string) config('session.driver');
+        $current = $this->currentSessionId();
+
+        if ($driver === 'database') {
+            // Inside the restore transaction: the sessions table lives in the
+            // same database, so a rolled-back restore restores the rows.
+            DB::connection(config('session.connection'))
+                ->table((string) config('session.table', 'sessions'))
+                ->whereIn('user_id', $ids)
+                ->when($current !== null, static fn ($query) => $query->where('id', '!=', $current))
+                ->delete();
+
+            return;
+        }
+
+        // `array` is the phpunit driver: nothing survives the request.
+        if ($driver === 'array') {
+            return;
+        }
+
+        if (in_array($driver, ['file', 'redis'], true)) {
+            // Neither store is transactional: purge only after the commit.
+            DB::afterCommit(fn () => $this->purgeSessionStore($driver, $current));
+
+            return;
+        }
+
+        throw new RuntimeException(
+            "درایور نشست «{$driver}» برای ابطال نشست‌های وب هنگام بازگردانی پشتیبانی نمی‌شود."
+        );
+    }
+
+    /**
+     * The id of the session that is serving this request, if it is started.
+     *
+     * `null` in a console command or a test that never started a session; the
+     * restore then revokes every pre-restore session, which is the safe answer.
+     */
+    private function currentSessionId(): ?string
+    {
+        $session = app('session');
+
+        if (! $session->isStarted()) {
+            return null;
+        }
+
+        $id = $session->getId();
+
+        return $id !== '' ? $id : null;
+    }
+
+    /**
+     * Remove the sessions of the non-transactional stores.
+     *
+     * Every session belongs to a pre-restore id, so "everything except the
+     * current session" is the same set as "every session of the revoked ids"
+     * — and it does not have to decode an ENCRYPTED payload (`SESSION_ENCRYPT`
+     * may be on) to find the owner.
+     */
+    private function purgeSessionStore(string $driver, ?string $current): void
+    {
+        if ($driver === 'file') {
+            $directory = (string) config('session.files', storage_path('framework/sessions'));
+
+            foreach (File::glob($directory.'/*') ?: [] as $path) {
+                if ($current !== null && basename($path) === $current) {
+                    continue;
+                }
+
+                File::delete($path);
+            }
+
+            return;
+        }
+
+        if ($driver === 'redis') {
+            $this->purgeRedisSessions($current);
+        }
+    }
+
+    /**
+     * Scan the session cache for 40-character session ids and forget them.
+     *
+     * The scan mirrors {@see RedisStore::currentTags()} on purpose: the cache
+     * prefix, the connection-level prefix and phpredis' `SCAN_PREFIX` mode
+     * differ between clients and Laravel versions. Cache entries share the
+     * same store, so the match is narrowed to the session-id shape.
+     */
+    private function purgeRedisSessions(?string $current): void
+    {
+        $handler = Session::getHandler();
+
+        if (! $handler instanceof CacheBasedSessionHandler) {
+            return;
+        }
+
+        $store = $handler->getCache()->getStore();
+
+        if (! $store instanceof RedisStore) {
+            return;
+        }
+
+        $connection = $store->connection();
+
+        if (! $connection instanceof PhpRedisConnection && ! $connection instanceof PredisConnection) {
+            return;
+        }
+
+        $connectionPrefix = match (true) {
+            $connection instanceof PhpRedisConnection => (string) $connection->_prefix(''),
+            $connection instanceof PredisConnection => (string) ($connection->client()->getOptions()->prefix ?? ''),
+        };
+
+        $prefix = $connectionPrefix.$store->getPrefix();
+
+        $defaultCursor = $connection instanceof PhpRedisConnection
+            && version_compare((string) phpversion('redis'), '6.1.0', '>=')
+                ? null
+                : '0';
+
+        // PhpRedis prepends the connection prefix to the pattern itself when
+        // "SCAN_PREFIX" is enabled; the returned keys still carry it.
+        $match = $connection instanceof PhpRedisConnection
+            && defined('Redis::SCAN_PREFIX')
+            && $connection->client()->getOption(\Redis::OPT_SCAN) === \Redis::SCAN_PREFIX
+                ? $store->getPrefix().str_repeat('?', 40)
+                : $prefix.str_repeat('?', 40);
+
+        $cursor = $defaultCursor;
+
+        do {
+            $result = $connection->scan($cursor, ['match' => $match, 'count' => 1000]);
+
+            if (! is_array($result)) {
+                break;
+            }
+
+            [$cursor, $keys] = $result;
+
+            if (! is_array($keys)) {
+                break;
+            }
+
+            foreach (array_unique($keys) as $key) {
+                $key = (string) $key;
+                $id = str_starts_with($key, $prefix) ? substr($key, strlen($prefix)) : $key;
+
+                if ($id === $current || preg_match('/^[A-Za-z0-9]{40}$/', $id) !== 1) {
+                    continue;
+                }
+
+                $store->forget($id);
+            }
+        } while ((string) $cursor !== (string) $defaultCursor);
     }
 
     /**
