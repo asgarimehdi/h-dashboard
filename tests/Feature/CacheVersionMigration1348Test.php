@@ -9,6 +9,7 @@ use App\Models\Notification;
 use App\Models\Person;
 use App\Models\Region;
 use App\Models\Ticket;
+use App\Models\Todo;
 use App\Models\Unit;
 use App\Models\UnitType;
 use App\Models\User;
@@ -404,6 +405,53 @@ class CacheVersionMigration1348Test extends TestCase
 
         Livewire::test('tools.tools')
             ->assertSet('stats', fn ($stats) => $stats['total_tickets'] === 2);
+    }
+
+    // -----------------------------------------------------------
+    // Site: todo calendar (Todo writes feed `calendar`)
+    // -----------------------------------------------------------
+
+    /**
+     * The todo calendar caches its event payload per scope + window, and a
+     * Todo write used to bump only `report_todos`/`dashboard`. The calendar
+     * page then kept serving the pre-write list for the 60-minute TTL — a
+     * created todo missing from the very page that shows todos, a toggled one
+     * still at its old colour, a deleted one still on the grid. It also made
+     * TodoLivewireTest's creator test order-dependent: an earlier test in the
+     * same worker warmed the cache, so the new todo never appeared.
+     */
+    public function test_calendar_events_refresh_after_todo_create_update_and_delete(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['calendar']);
+        $this->actingAs($user);
+
+        /** @return array<int, string> */
+        $eventIds = fn (): array => array_column(Livewire::test('todo.todo')->viewData('events'), 'id');
+
+        // Warm the window's cache entry with an empty calendar.
+        $this->assertSame([], $eventIds());
+
+        $todo = Todo::factory()->create([
+            'unit_id' => null,
+            'user_id' => $user->id,
+            'title' => 'تسک تازه',
+            // Inside the seeded month window, like the calendar's own fixtures.
+            'start_at' => now()->toDateTimeString(),
+        ]);
+
+        // … a created todo appears on the next read …
+        $this->assertContains('todo-'.$todo->id, $eventIds());
+
+        $todo->update(['title' => 'عنوان تازه']);
+
+        // … an edit is visible …
+        $titles = array_column(Livewire::test('todo.todo')->viewData('events'), 'title');
+        $this->assertContains('عنوان تازه', $titles);
+
+        $todo->delete();
+
+        // … and a delete leaves the grid.
+        $this->assertNotContains('todo-'.$todo->id, $eventIds());
     }
 
     // -----------------------------------------------------------

@@ -205,7 +205,13 @@ class AppServiceProvider extends ServiceProvider
             });
         };
 
-        $todoNamespaces = ['report_todos', 'dashboard'];
+        // `calendar` belongs here too: the todo calendar caches its event
+        // payload per scope + window, so a Todo write that misses this bump
+        // leaves the calendar page serving the pre-write list for the full
+        // 60-minute TTL — a created todo absent, an edited one stale, a
+        // deleted one still on the grid (#2050 surfaced it as an
+        // order-dependent TodoLivewireTest failure).
+        $todoNamespaces = ['report_todos', 'dashboard', 'calendar'];
         Todo::created(fn () => $invalidate($todoNamespaces));
         Todo::updated(fn () => $invalidate($todoNamespaces));
         Todo::deleted(fn () => $invalidate($todoNamespaces));

@@ -1274,12 +1274,20 @@ test('navigating to the next month fetches that month with its own cache entry',
     // A row inserted into October after the November fetch must still be
     // missing when October is requested again: November did not clobber and
     // then re-query October's cache entry.
-    $lateOctober = Todo::factory()->create([
+    //
+    // The insert goes through the query builder on purpose: an Eloquent write
+    // bumps the `calendar` namespace (Todo write invalidates the calendar
+    // cache), which would re-query the window and defeat the observation.
+    // This assertion is about the KEY, not about write staleness — same shape
+    // as the `tools_stats` query-builder probe in CacheVersionMigration1348Test.
+    DB::table('todos')->insert(Todo::factory()->make([
         'unit_id' => $this->unit->id,
         'title' => 'وظیفه دیررس مهر',
         'start_at' => '2026-10-22 10:00:00',
         'end_at' => null,
-    ]);
+    ])->getAttributes());
+
+    $lateOctober = Todo::where('title', 'وظیفه دیررس مهر')->firstOrFail();
 
     [$octStart, $octEnd] = $component->calendarWindowFor(Carbon::parse('2026-10-15'));
     $component->fetchEvents($octStart, $octEnd);
