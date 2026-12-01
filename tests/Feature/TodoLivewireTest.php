@@ -731,6 +731,10 @@ test('creator can list, edit, toggle and delete their own null-unit todo', funct
         // the factory back-dates up to a month — pin the date inside the
         // window so this visibility assertion is not date-dependent.
         'start_at' => now()->toDateTimeString(),
+        // Pin the end too: the factory draws it at random from the generated
+        // start, so it can land before the window and the calendar's overlap
+        // rule then hides the row. That was the red — not cache staleness.
+        'end_at' => null,
     ]);
 
     // Listed in the creator's own calendar …

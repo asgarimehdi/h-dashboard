@@ -416,9 +416,13 @@ class CacheVersionMigration1348Test extends TestCase
      * Todo write used to bump only `report_todos`/`dashboard`. The calendar
      * page then kept serving the pre-write list for the 60-minute TTL — a
      * created todo missing from the very page that shows todos, a toggled one
-     * still at its old colour, a deleted one still on the grid. It also made
-     * TodoLivewireTest's creator test order-dependent: an earlier test in the
-     * same worker warmed the cache, so the new todo never appeared.
+     * still at its old colour, a deleted one still on the grid.
+     *
+     * The fixture pins `end_at` to null on purpose: the factory draws a random
+     * end from its own generated start, and an end before the month window
+     * hides the row by the calendar's overlap rule. That random draw — not
+     * cache staleness — is what made the visibility assertions red in some
+     * runs (the same reason TodoLivewireTest's creator test now pins it too).
      */
     public function test_calendar_events_refresh_after_todo_create_update_and_delete(): void
     {
