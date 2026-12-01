@@ -10,7 +10,14 @@ use App\Support\AttachmentFiles;
 use App\Support\AttachmentPath;
 use App\Support\Backup\RestoreResult;
 use App\Support\Backup\TableRegistry;
+use Illuminate\Cache\RedisStore;
+use Illuminate\Redis\Connections\PhpRedisConnection;
+use Illuminate\Redis\Connections\PredisConnection;
+use Illuminate\Session\CacheBasedSessionHandler;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Session;
+use RuntimeException;
 
 /**
  * Restores a backup file.
@@ -35,7 +42,8 @@ use Illuminate\Support\Facades\DB;
  * belong to a later one). The ids are staged in a transaction-local temp
  * table and the delete is an anti-join.
  *
- * ## Revoking the grants of the replaced accounts (owner decision Q2-(a))
+ * ## Revoking the grants and the web sessions of the replaced accounts
+ * (owner decision Q2-(a), issue #1979)
  *
  * Replacing the `users` table replaces the ACCOUNTS, while the tables that
  * point at an account are NOT part of the backup and have no foreign key to
@@ -44,23 +52,50 @@ use Illuminate\Support\Facades\DB;
  * - `model_has_roles` / `model_has_permissions` — polymorphic (`model_type` +
  *   `model_id`), so the database cannot cascade a replaced account,
  * - `personal_access_tokens` — polymorphic as well (`tokenable_type` +
- *   `tokenable_id`), so no FK protects a token either.
+ *   `tokenable_id`), so no FK protects a token either,
+ * - the web session — the `sessions` table (and the file/redis stores) are
+ *   outside {@see TableRegistry}, and `AuthenticateSession` only compares the
+ *   password hash, so a session survives a replaced account whose hash did
+ *   not change.
  *
  * Left alone, those rows keep the numeric id and re-bind to whoever holds
- * that id after the restore — a former staff member's mobile token, or a
- * token leaked from another instance, becomes a live session for a different
- * account (an admin one, when the ids line up). A restore therefore REVOKES
- * the grants of every account that existed BEFORE it, inside the same
- * transaction as the replacement: every one of those ids is either
- * re-upserted from the file or deleted by it, and neither may keep a token
- * or a role it did not carry.
+ * that id after the restore — a former staff member's mobile token, their
+ * browser session, or a credential leaked from another instance, becomes a
+ * live session for a different account (an admin one, when the ids line up).
+ * A restore therefore REVOKES the grants AND the web sessions of every
+ * account that existed BEFORE it: every one of those ids is either
+ * re-upserted from the file or deleted by it, and neither may keep a token,
+ * a role or a browser session it did not carry.
  *
  * The set is deliberately the PRE-restore ids, not only the ids in the file.
  * Role re-sync stays out of scope (Q2-(a)): no role is backfilled, so the
- * admin assigns roles again after a `users` restore, and the Flutter app has
- * to log in again to mint a new token. Web sessions are NOT affected —
- * `SESSION_DRIVER=file` keeps them alive independently of the token table —
- * so "log in again" is true of the mobile app, not of the browser.
+ * admin assigns roles again after a `users` restore, and both the Flutter app
+ * and the browser have to log in again to mint a new token or session.
+ *
+ * The session currently running the restore is EXCLUDED, so the admin who
+ * confirmed the warning is not logged out mid-request. If the file also drops
+ * that admin's account, the next request resolves no user and the browser is
+ * logged out by authentication itself.
+ *
+ * The database driver revocation runs inside the restore transaction and is
+ * exact (`WHERE user_id IN (...)`): only the rows of the revoked accounts go.
+ * File/redis stores are not transactional, so their purge is deferred with
+ * `DB::afterCommit` — a rolled-back restore touches no session (#1776
+ * precedent). Those stores cannot be queried by owner: they are keyed by the
+ * random session id and the payload that carries the user id may be
+ * encrypted (`SESSION_ENCRYPT`). Their purge is therefore BROADER on purpose:
+ * every session except the one running the restore is dropped, including
+ * guest sessions (`user_id` is null on the database store, so those survive
+ * there) and any session started between the snapshot and the commit.
+ * Over-revocation costs a re-login; leaving a replaced account's session
+ * alive hands its browser to whoever holds that id next, which is the bug
+ * #1979 closes.
+ *
+ * The store is validated BEFORE the transaction: `array` (the test driver)
+ * is a no-op, and a driver whose sessions cannot be revoked — `cookie`,
+ * `dynamodb`, or a `redis` driver whose handler, store or client is not the
+ * scanned one — refuses the restore instead of reporting success while the
+ * sessions stay alive.
  *
  * `tokenable_type` and `model_type` hold the raw FQCN `App\Models\User`: no
  * morph map is registered. If `personal_access_tokens` is ever registered in
@@ -165,6 +200,14 @@ class RestoreService
     {
         $source = $rows instanceof BackupSource ? $rows : new ArrayBackupSource([$table => $rows]);
 
+        if ($table === 'users') {
+            // Outside the transaction: an unrevocable session store refuses
+            // the restore before the first write, so a failure can never
+            // leave a half-revoked install or a "restored" message next to
+            // sessions that still authenticate a replaced account.
+            $this->requireRevocableSessionStore();
+        }
+
         return DB::transaction(function () use ($table, $source): RestoreResult {
             $this->validator->validateTable($table, $source);
 
@@ -213,12 +256,17 @@ class RestoreService
     public function restoreFull(BackupSource|array $tables): RestoreResult
     {
         $source = $tables instanceof BackupSource ? $tables : new ArrayBackupSource($tables);
+        $order = $this->registry->topologicalOrder();
 
-        return DB::transaction(function () use ($source): RestoreResult {
+        if (in_array('users', $order, true)) {
+            // See restoreTable(): refuse before the transaction.
+            $this->requireRevocableSessionStore();
+        }
+
+        return DB::transaction(function () use ($source, $order): RestoreResult {
             $this->requireEveryRegisteredTable($source->tables());
             $this->validator->validateFullBackup($source);
 
-            $order = $this->registry->topologicalOrder();
             $available = array_flip($source->tables());
 
             // BEFORE the tables are emptied — `attachments` is one of them,
@@ -284,11 +332,13 @@ class RestoreService
     }
 
     /**
-     * Delete the role/permission assignments and API tokens of the given ids.
+     * Delete the role/permission assignments, API tokens and web sessions of
+     * the given ids.
      *
      * HAS to run inside the restore transaction and BEFORE the rows are
      * replaced, so any failure rolls the revocation back together with the
-     * restore.
+     * restore (file and redis session stores are not transactional, so their
+     * purge is deferred to `afterCommit` instead).
      *
      * @param  list<int>  $ids
      */
@@ -311,6 +361,226 @@ class RestoreService
                 ->whereIn('model_id', $ids)
                 ->delete();
         }
+
+        $this->revokeWebSessions($ids);
+    }
+
+    /**
+     * Refuse a `users` restore when the configured session store cannot be
+     * revoked.
+     *
+     * A silent return here would let the restore report success while every
+     * session that re-binds to a replaced account stays alive — the exact
+     * hazard #1979 exists to close, and the admin has already confirmed a
+     * warning that says the browsers are logged out. Fail closed instead: the
+     * store is checked before the transaction, so nothing is written.
+     *
+     * @throws RuntimeException
+     */
+    private function requireRevocableSessionStore(): void
+    {
+        $driver = (string) config('session.driver');
+
+        if (in_array($driver, ['database', 'file', 'array'], true)) {
+            return;
+        }
+
+        if ($driver !== 'redis') {
+            throw new RuntimeException(
+                "درایور نشست «{$driver}» برای ابطال نشست‌های وب هنگام بازگردانی پشتیبانی نمی‌شود."
+            );
+        }
+
+        $this->redisSessionStore();
+    }
+
+    /**
+     * Invalidate the web session of every given account, except the one that
+     * is running the restore.
+     *
+     * @param  list<int>  $ids
+     */
+    private function revokeWebSessions(array $ids): void
+    {
+        $driver = (string) config('session.driver');
+        $current = $this->currentSessionId();
+
+        if ($driver === 'database') {
+            // Inside the restore transaction: the sessions table lives in the
+            // same database, so a rolled-back restore restores the rows.
+            DB::connection(config('session.connection'))
+                ->table((string) config('session.table', 'sessions'))
+                ->whereIn('user_id', $ids)
+                ->when($current !== null, static fn ($query) => $query->where('id', '!=', $current))
+                ->delete();
+
+            return;
+        }
+
+        // `array` is the phpunit driver: nothing survives the request.
+        if ($driver === 'array') {
+            return;
+        }
+
+        // file|redis: neither store is transactional, so purge only after the
+        // commit. requireRevocableSessionStore() has already proved that the
+        // driver is one of these two and that the store can be scanned.
+        DB::afterCommit(fn () => $this->purgeSessionStore($driver, $current));
+    }
+
+    /**
+     * The redis session store and its client connection.
+     *
+     * `Session::getHandler()` is the handler the CURRENT store writes through,
+     * so a `redis` driver that was re-bound to another handler, store or
+     * client is not the one this service can scan — and scanning it with the
+     * wrong prefix would silently delete nothing.
+     *
+     * @return array{RedisStore, PhpRedisConnection|PredisConnection}
+     *
+     * @throws RuntimeException
+     */
+    private function redisSessionStore(): array
+    {
+        $handler = Session::getHandler();
+
+        if (! $handler instanceof CacheBasedSessionHandler) {
+            throw new RuntimeException(
+                'درایور نشست «redis» با CacheBasedSessionHandler اجرا نمی‌شود؛ ابطال نشست‌های وب ممکن نیست.'
+            );
+        }
+
+        $store = $handler->getCache()->getStore();
+
+        if (! $store instanceof RedisStore) {
+            throw new RuntimeException(
+                'درایور نشست «redis» روی RedisStore سوار نیست؛ ابطال نشست‌های وب ممکن نیست.'
+            );
+        }
+
+        $connection = $store->connection();
+
+        if (! $connection instanceof PhpRedisConnection && ! $connection instanceof PredisConnection) {
+            throw new RuntimeException(
+                'اتصال Redisِ نشست‌ها PhpRedis یا Predis نیست؛ ابطال نشست‌های وب ممکن نیست.'
+            );
+        }
+
+        return [$store, $connection];
+    }
+
+    /**
+     * The id of the session that is serving this request, if it is started.
+     *
+     * `null` in a console command or a test that never started a session; the
+     * restore then revokes every pre-restore session, which is the safe answer.
+     */
+    private function currentSessionId(): ?string
+    {
+        $session = app('session');
+
+        if (! $session->isStarted()) {
+            return null;
+        }
+
+        $id = $session->getId();
+
+        return $id !== '' ? $id : null;
+    }
+
+    /**
+     * Remove every session of the non-transactional stores, except the one
+     * running the restore.
+     *
+     * The file and redis stores key sessions by a random id and index no
+     * owner, and the payload that holds the user id may be encrypted
+     * (`SESSION_ENCRYPT`). "The sessions of THESE ids" is therefore not
+     * cheaper than "everything except the current session", and decoding
+     * every payload on every restore is the fragile half of the two. The
+     * broader purge is the documented behaviour: guest sessions and sessions
+     * started between the snapshot and the commit go too. Missing a replaced
+     * account's session hands its browser to whoever holds that id next;
+     * over-revocation only forces a re-login.
+     */
+    private function purgeSessionStore(string $driver, ?string $current): void
+    {
+        if ($driver === 'file') {
+            $directory = (string) config('session.files', storage_path('framework/sessions'));
+
+            foreach (File::glob($directory.'/*') ?: [] as $path) {
+                if ($current !== null && basename($path) === $current) {
+                    continue;
+                }
+
+                File::delete($path);
+            }
+
+            return;
+        }
+
+        if ($driver === 'redis') {
+            $this->purgeRedisSessions($current);
+        }
+    }
+
+    /**
+     * Scan the session cache for 40-character session ids and forget them.
+     *
+     * The scan mirrors {@see RedisStore::currentTags()} on purpose: the cache
+     * prefix, the connection-level prefix and phpredis' `SCAN_PREFIX` mode
+     * differ between clients and Laravel versions. Cache entries share the
+     * same store, so the match is narrowed to the session-id shape.
+     */
+    private function purgeRedisSessions(?string $current): void
+    {
+        [$store, $connection] = $this->redisSessionStore();
+
+        $connectionPrefix = match (true) {
+            $connection instanceof PhpRedisConnection => (string) $connection->_prefix(''),
+            $connection instanceof PredisConnection => (string) ($connection->client()->getOptions()->prefix ?? ''),
+        };
+
+        $prefix = $connectionPrefix.$store->getPrefix();
+
+        $defaultCursor = $connection instanceof PhpRedisConnection
+            && version_compare((string) phpversion('redis'), '6.1.0', '>=')
+                ? null
+                : '0';
+
+        // PhpRedis prepends the connection prefix to the pattern itself when
+        // "SCAN_PREFIX" is enabled; the returned keys still carry it.
+        $match = $connection instanceof PhpRedisConnection
+            && defined('Redis::SCAN_PREFIX')
+            && $connection->client()->getOption(\Redis::OPT_SCAN) === \Redis::SCAN_PREFIX
+                ? $store->getPrefix().str_repeat('?', 40)
+                : $prefix.str_repeat('?', 40);
+
+        $cursor = $defaultCursor;
+
+        do {
+            $result = $connection->scan($cursor, ['match' => $match, 'count' => 1000]);
+
+            if (! is_array($result)) {
+                break;
+            }
+
+            [$cursor, $keys] = $result;
+
+            if (! is_array($keys)) {
+                break;
+            }
+
+            foreach (array_unique($keys) as $key) {
+                $key = (string) $key;
+                $id = str_starts_with($key, $prefix) ? substr($key, strlen($prefix)) : $key;
+
+                if ($id === $current || preg_match('/^[A-Za-z0-9]{40}$/', $id) !== 1) {
+                    continue;
+                }
+
+                $store->forget($id);
+            }
+        } while ((string) $cursor !== (string) $defaultCursor);
     }
 
     /**
