@@ -880,6 +880,14 @@ return new class extends Component
                 <x-icon name="o-arrow-down-tray" class="w-5 h-5"/>
                 <span class="hidden 2xl:inline">خروجی اکسل</span>
             </a>
+            @can('import-units')
+                <a href="{{ route('units.import') }}"
+                   class="btn btn-outline btn-sm"
+                   title="ورود واحدها از فایل اکسل">
+                    <x-icon name="o-arrow-up-tray" class="w-5 h-5"/>
+                    <span class="hidden 2xl:inline">ورود از اکسل</span>
+                </a>
+            @endcan
             <div class="flex-1">
                 <x-input
                     placeholder="جستجو..."

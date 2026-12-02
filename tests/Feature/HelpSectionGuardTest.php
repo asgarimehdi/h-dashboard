@@ -8,7 +8,7 @@ use Tests\TestCase;
 /**
  * Issue #1537 — pin every help call site to the section it actually documents.
  *
- * The modal renders all 27 content bodies into the open response (#1166), so a
+ * The modal renders all 28 content bodies into the open response (#1166), so a
  * Pest `assertSee` on the modal body cannot tell which section is active. What
  * *is* per-section is the wrapper's `data-section` (modal.blade.php:13), which
  * comes from the `section` prop of the `<x-help:modal>` call site. Before #1537
@@ -38,8 +38,8 @@ final class HelpSectionGuardTest extends TestCase
 
     private const SECTION_ATTR = '/\bsection\s*=\s*["\']([^"\']*)["\']/';
 
-    /** The registry must hold exactly 27 sections. */
-    private const CONTENT_SECTIONS = 27;
+    /** The registry must hold exactly 28 sections. */
+    private const CONTENT_SECTIONS = 28;
 
     /**
      * A1 — no `<x-help:modal>` call site may fall back to a guessed section.

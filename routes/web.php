@@ -73,6 +73,13 @@ Route::middleware('auth')->group(function () {
             Route::get('/units/export', [UnitsExportController::class, 'export'])
                 ->middleware('throttle:web-downloads')
                 ->name('units.export');
+            // #2055: whole-tree write, so the route carries the ministry/admin
+            // ability as well as the organization permission of this group.
+            // The wizard re-checks it in-component (Livewire bypasses route
+            // middleware on /livewire/update) and the queued job re-validates it.
+            Route::livewire('/units/import', 'units.import-units.import-units')
+                ->middleware('can:import-units')
+                ->name('units.import');
             Route::livewire('/units/chart', 'units.chart');
             Route::livewire('/units/{id}/map', 'units.map');
         });
