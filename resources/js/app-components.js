@@ -382,6 +382,83 @@ export function registerAppComponents(Alpine) {
     },
   }));
 
+  // Import wizard status poll (livewire/partials/import-wizard.blade.php).
+  // #2063: the wizard's `wire:poll` only *throttles* while the tab is in the
+  // background (Livewire drops ~95% of ticks, so it still requests) and it
+  // never stopped when the queued job published nothing. This timer runs only
+  // while the tab is visible; the server-side deadline (30 min from dispatch)
+  // stops it for good. No immediate check on init: the page was just rendered.
+  Alpine.data('importStatusPoll', () => ({
+    interval: 0,
+    /** @type {any} */
+    timer: null,
+    /** @type {(() => void) | null} */
+    _onVisibility: null,
+
+    init() {
+      this.interval = parseInt(this.$el.dataset.interval || '0', 10) || 0;
+      if (this.interval <= 0) {
+        return;
+      }
+
+      if (this._onVisibility) {
+        document.removeEventListener('visibilitychange', this._onVisibility);
+      }
+      this._onVisibility = this.handleVisibilityChange.bind(this);
+      document.addEventListener('visibilitychange', this._onVisibility);
+
+      if (document.visibilityState === 'visible') {
+        this.scheduleTimer();
+      }
+    },
+
+    scheduleTimer() {
+      if (this.timer || this.interval <= 0) {
+        return;
+      }
+      this.timer = setInterval(() => {
+        // Defence in depth: a tick that lands between a visibility change and
+        // the listener, or while the browser is offline, must not request.
+        if (document.visibilityState !== 'visible') return;
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+        this.$wire.checkImportStatus();
+      }, this.interval);
+    },
+
+    stopTimer() {
+      if (this.timer) {
+        clearInterval(this.timer);
+        this.timer = null;
+      }
+    },
+
+    handleVisibilityChange() {
+      if (this.interval <= 0) {
+        return;
+      }
+      if (document.visibilityState === 'hidden') {
+        this.stopTimer();
+
+        return;
+      }
+      if (this.timer) {
+        return;
+      }
+      this.scheduleTimer();
+      // One immediate check on return: the result may have been published
+      // while the tab was hidden and no tick will arrive for `interval` ms.
+      this.$wire.checkImportStatus();
+    },
+
+    destroy() {
+      this.stopTimer();
+      if (this._onVisibility) {
+        document.removeEventListener('visibilitychange', this._onVisibility);
+        this._onVisibility = null;
+      }
+    },
+  }));
+
   // Unit tree picker (livewire/partials/unit-tree-picker.blade.php).
   // The $watch calls from the old x-init (arrows) live in init() as
   // plain-JS getter functions, so no parser is involved. `selected`

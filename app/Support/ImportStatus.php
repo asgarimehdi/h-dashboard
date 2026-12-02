@@ -73,6 +73,17 @@ final class ImportStatus
     }
 
     /**
+     * #2063: does this dispatch token still own the user's import claim?
+     *
+     * Read-only diagnostic used by the wizard's unknown-status message. It does
+     * not touch the TTLs: the claim is still the same wall-clock window.
+     */
+    public static function claimHeldBy(int $userId, string $token): bool
+    {
+        return Cache::get(self::claimKey($userId)) === $token;
+    }
+
+    /**
      * Release the import slot — called by the worker when the import ended,
      * successfully or not.
      *

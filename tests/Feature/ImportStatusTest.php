@@ -65,4 +65,26 @@ class ImportStatusTest extends TestCase
         $this->assertSame($token, Cache::get(ImportStatus::claimKey($userId)));
         $this->assertFalse(ImportStatus::claim($userId, '4244-next'));
     }
+
+    /**
+     * #2063: the wizard's unknown-status message asks whether the dispatch
+     * token still owns the claim. Read-only: it must not extend or free the
+     * slot, and it must never match another token.
+     */
+    public function test_claim_held_by_matches_only_the_owning_token(): void
+    {
+        $userId = 4245;
+        $token = '4245-owner';
+
+        $this->assertFalse(ImportStatus::claimHeldBy($userId, $token));
+
+        $this->assertTrue(ImportStatus::claim($userId, $token));
+        $this->assertTrue(ImportStatus::claimHeldBy($userId, $token));
+        $this->assertFalse(ImportStatus::claimHeldBy($userId, '4245-other'));
+        // Read-only: asking did not release the slot.
+        $this->assertSame($token, Cache::get(ImportStatus::claimKey($userId)));
+
+        ImportStatus::release($userId, $token);
+        $this->assertFalse(ImportStatus::claimHeldBy($userId, $token));
+    }
 }

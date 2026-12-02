@@ -470,6 +470,98 @@ test('person import notifies the parent only after the queued job published its 
 });
 
 /**
+ * #2063: a job that never publishes (worker down, evicted cache key) used to
+ * leave the wizard polling forever. After the 30-minute deadline the poll must
+ * stop, keep the dispatch token (the result may still arrive) and surface the
+ * unknown-status state instead of spinning silently.
+ */
+test('the import poll stops at the deadline when no result is published', function () {
+    $csvContent = "n_code\tpc_name\ttype\tos\tcpu\tram\thdd\tmac\n";
+    $csvContent .= "1234567890\tPC-NEW\tpc\tWindows 11\tIntel i7\t16384\tSSD 512GB\t11:22:33:44:55:66\n";
+    $file = UploadedFile::fake()->createWithContent('hardware.csv', $csvContent);
+
+    Queue::fake();
+
+    $component = Livewire::actingAs($this->user)
+        ->test('hardware.import-hardware.import-hardware')
+        ->set('file', $file)
+        ->call('importPreview')
+        ->call('confirmImport')
+        ->assertSet('importRunning', true)
+        ->assertSet('importStatusUnknown', false)
+        // #2063: the poll is the visibility-aware Alpine timer, not
+        // `wire:poll` (which requests in a background tab).
+        ->assertSeeHtml('x-data="importStatusPoll"')
+        ->assertDontSeeHtml('wire:poll');
+
+    $token = $component->get('statusToken');
+
+    // Still inside the window: keep polling, stay quiet.
+    $this->travel(29)->minutes();
+    $component->call('checkImportStatus')
+        ->assertSet('importRunning', true)
+        ->assertSet('importStatusUnknown', false);
+
+    $this->travel(2)->minutes(); // 31 minutes since dispatch
+    $component->call('checkImportStatus')
+        ->assertSet('importRunning', false)
+        ->assertSet('importStatusUnknown', true)
+        // The owner decision: the token survives, so a late result is readable.
+        ->assertSet('statusToken', $token)
+        // The claim TTL is 900s, so at the 30-minute deadline it has expired —
+        // the message must not claim the job is still queued.
+        ->assertSet('importClaimHeld', false)
+        ->assertNotDispatched('hardware-imported')
+        ->assertSee('وضعیت ایمپورت نامشخص')
+        ->assertSee('نشانه‌ای از اجرای آن در صف نیست');
+
+    // "Check again" is a single request, not a restarted poll: still nothing
+    // published, so the state (and the token) stays.
+    $component->call('recheckImportStatus')
+        ->assertSet('importRunning', false)
+        ->assertSet('importStatusUnknown', true)
+        ->assertSet('statusToken', $token)
+        ->assertNotDispatched('hardware-imported');
+});
+
+/**
+ * #2063: the kept token is not decoration — "check again" applies a result the
+ * worker published after the deadline, once, and does not restart the poll.
+ */
+test('rechecking after the poll deadline applies a late result once', function () {
+    $csvContent = "n_code\tpc_name\ttype\tos\tcpu\tram\thdd\tmac\n";
+    $csvContent .= "1234567890\tPC-NEW\tpc\tWindows 11\tIntel i7\t16384\tSSD 512GB\t11:22:33:44:55:66\n";
+    $file = UploadedFile::fake()->createWithContent('hardware.csv', $csvContent);
+
+    Queue::fake();
+
+    $component = Livewire::actingAs($this->user)
+        ->test('hardware.import-hardware.import-hardware')
+        ->set('file', $file)
+        ->call('importPreview')
+        ->call('confirmImport')
+        ->assertSet('importRunning', true);
+
+    $this->travel(31)->minutes();
+    $component->call('checkImportStatus')
+        ->assertSet('importRunning', false)
+        ->assertSet('importStatusUnknown', true);
+
+    $token = $component->get('statusToken');
+    ImportStatus::publish($this->user->id, $token, ['created' => 1, 'updated' => 0, 'skipped' => 0, 'errors' => []]);
+
+    $component->call('recheckImportStatus')
+        ->assertSet('importRunning', false)
+        ->assertSet('importStatusUnknown', false)
+        ->assertSet('statusToken', null)
+        ->assertSet('importStats.new', 1)
+        ->assertDispatched('hardware-imported');
+
+    expect(assertToastContains($component, 'ایمپورت تکمیل شد'))
+        ->toContain('1 ایجاد');
+});
+
+/**
  * #1194: a failed import left the browser waiting forever — the component
  * had dispatched "in progress" and nothing ever told it that the job died.
  */
