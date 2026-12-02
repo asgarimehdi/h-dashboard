@@ -9,6 +9,7 @@ use App\Support\Backup\RestoreResult;
 use App\Support\Backup\TableRegistry;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\URL;
 use Livewire\Attributes\Layout;
 use Livewire\Component;
 use Livewire\Features\SupportFileUploads\TemporaryUploadedFile;
@@ -73,6 +74,27 @@ return new class extends Component
     public function latestBackupRun(): ?BackupRun
     {
         return BackupRun::latestRun();
+    }
+
+    /**
+     * A short-lived signed download link for one of the two backup routes
+     * (issue #2049).
+     *
+     * The route requires `signed:relative`, so the URL is signed over its
+     * relative form and verified the same way: a host/proxy mismatch cannot
+     * reject a legitimate admin (#855). The page re-renders on every visit, so
+     * a fresh 60-minute link is always one click away.
+     *
+     * @param  array<string, string>  $parameters
+     */
+    public function downloadUrl(string $route, array $parameters = []): string
+    {
+        return URL::temporarySignedRoute(
+            $route,
+            now()->addMinutes(60),
+            $parameters,
+            absolute: false,
+        );
     }
 
     /**
@@ -257,7 +279,7 @@ return new class extends Component
         <h2 class="font-bold mb-2">بک‌آپ (دانلود)</h2>
 
         <div class="flex flex-wrap gap-2 mb-4">
-            <a href="{{ route('backup.full') }}" class="btn btn-primary btn-sm">
+            <a href="{{ $this->downloadUrl('backup.full') }}" class="btn btn-primary btn-sm">
                 <x-icon name="o-arrow-down-tray" />
                 بک‌آپ کامل
             </a>
@@ -265,7 +287,7 @@ return new class extends Component
 
         <div class="grid gap-2 md:grid-cols-3 mb-6">
             @foreach($this->backupTables() as $backupTable)
-                <a href="{{ route('backup.table', ['table' => $backupTable]) }}"
+                <a href="{{ $this->downloadUrl('backup.table', ['table' => $backupTable]) }}"
                    class="btn btn-outline btn-sm justify-between font-mono text-xs"
                    wire:key="backup-table-{{ $backupTable }}">
                     <span>{{ $backupTable }}</span>

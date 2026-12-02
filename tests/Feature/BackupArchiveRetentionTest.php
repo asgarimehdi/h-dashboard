@@ -68,7 +68,7 @@ function seedBackupFile(string $name, int $ageInDays, ?string $contents = null):
 }
 
 test('a full backup download leaves no archive on disk', function () {
-    $response = $this->actingAs($this->admin)->get(route('backup.full'));
+    $response = $this->actingAs($this->admin)->get($this->signedBackupUrl('backup.full'));
 
     $response->assertOk()->assertDownload();
 
@@ -83,7 +83,7 @@ test('a full backup download leaves no archive on disk', function () {
 });
 
 test('a table backup download leaves no archive on disk', function () {
-    $response = $this->actingAs($this->admin)->get(route('backup.table', 'users'));
+    $response = $this->actingAs($this->admin)->get($this->signedBackupUrl('backup.table', ['table' => 'users']));
 
     $response->assertOk()->assertDownload();
 
@@ -97,7 +97,7 @@ test('a table backup download leaves no archive on disk', function () {
 
 test('two downloads in a row both yield a valid archive', function () {
     foreach ([1, 2] as $attempt) {
-        $response = $this->actingAs($this->admin)->get(route('backup.table', 'users'));
+        $response = $this->actingAs($this->admin)->get($this->signedBackupUrl('backup.table', ['table' => 'users']));
 
         $response->assertOk()->assertDownload();
 
