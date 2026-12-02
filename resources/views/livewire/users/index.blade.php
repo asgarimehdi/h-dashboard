@@ -497,7 +497,11 @@ return new class extends Component
             // the password change must not leave a new password with live
             // tokens. `$passwordChanged` stays outside for the success message.
             $user = \Illuminate\Support\Facades\DB::transaction(function () use ($passwordChanged, $passwordHash): User {
-                $user = User::withTrashed()->findOrFail($this->editing_user_id);
+                // #2052: lock the user row FIRST, before `units()->sync()`
+                // touches the pivot. `setPrimaryUnit()` takes the same lock, so
+                // two concurrent edits serialize here instead of deadlocking
+                // mid-transaction (owner decision on #2052).
+                $user = User::withTrashed()->lockForUpdate()->findOrFail($this->editing_user_id);
 
                 if ($user->hasRole('admin') && ! $this->actor()->hasRole('admin')) {
                     abort(403, 'تنها مدیران می‌توانند کاربران مدیر را ویرایش کنند.');
