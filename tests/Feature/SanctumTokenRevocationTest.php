@@ -45,6 +45,7 @@ beforeEach(function () {
     $this->admin->givePermissionTo(['manage_users', 'manage_roles', 'manage_hardware']);
 
     Session::put('current_unit_id', $this->unit->id);
+    $this->confirmedPasswordSession();
 });
 
 test('#1823: removing a direct permission revokes the holder\'s token (401, not a stale ability)', function () {
