@@ -295,6 +295,43 @@ class UnitsChartLivewireTest extends TestCase
     }
 
     /**
+     * Issue #2017: the roster map must never dereference a missing person nor
+     * render an empty row. `assignedUsers()` deliberately keeps every pivot row
+     * (no `whereHas('person')` filter), so the fallback lives in the map.
+     *
+     * A person-less user is guarded with `?->` for deployments where the
+     * `persons` row is absent (a real, accepted state per the owner decision);
+     * this schema's `users.n_code` FK to `persons.n_code` makes that branch
+     * unreachable from a test, so the reachable fallback branch — blank
+     * `f_name`/`l_name` — is pinned here.
+     */
+    public function test_select_unit_falls_back_for_a_person_with_blank_names(): void
+    {
+        ['user' => $actor, 'unit' => $root] = $this->createUserWithUnit(['organization']);
+        $this->actingAs($actor);
+
+        $child = Unit::create(['name' => 'زیرمجموعهٔ بی‌نام', 'parent_id' => $root->id]);
+
+        $nCode = (string) fake()->unique()->numerify('##########');
+        Person::factory()->create([
+            'n_code' => $nCode,
+            'f_name' => '',
+            'l_name' => '',
+            'u_id' => $child->id,
+        ]);
+        $blank = User::factory()->create(['n_code' => $nCode]);
+        $blank->units()->attach($child->id, ['role' => 'staff', 'is_primary' => true]);
+
+        $component = Livewire::test('units.chart')->call('selectUnit', $child->id);
+
+        $this->assertSame(
+            [['id' => $blank->id, 'name' => 'کاربر بدون پروفایل']],
+            $component->get('assignedUserRows'),
+        );
+        $component->assertSee('کاربر بدون پروفایل');
+    }
+
+    /**
      * Issue #1850: a round-trip (search keystroke) must not re-query the roster
      * or its persons — the plain-array state survives hydration.
      */
