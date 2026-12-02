@@ -407,7 +407,7 @@ trait ImportWizardFlow
         ];
 
         $this->success(sprintf(
-            'ایمپورت تکمیل شد: %d ایجاد، %d به‌روزرسانی، %d بدون تغییر، %d خطا.',
+            'ایمپورت تکمیل شد: %d ایجاد، %d به‌روزرسانی، %d رد شده / بدون تغییر، %d خطا.',
             $this->importStats['new'],
             $this->importStats['updated'],
             $this->importStats['unchanged'],
