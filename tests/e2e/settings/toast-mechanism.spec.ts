@@ -207,7 +207,9 @@ test.describe('toast mechanism — restore success (admin)', () => {
     await uploadFile(page, zipPath);
 
     const update = livewireUpdate(page);
-    await page.locator('button[wire\\:click="restoreBackup"]').click();
+    // The step-up modal's confirm button carries the same wire:click, so target
+    // the page-level trigger by its exact label, not by the action attribute.
+    await page.getByRole('button', { name: 'بازگردانی', exact: true }).click();
     await update;
 
     await confirmRestorePassword(page);
@@ -262,7 +264,9 @@ test.describe('toast mechanism — error toast (admin)', () => {
     await uploadFile(page, zipPath);
 
     const update = livewireUpdate(page);
-    await page.locator('button[wire\\:click="restoreBackup"]').click();
+    // Same reason as restoreDownloadedTable(): the modal's confirm button also
+    // carries wire:click="restoreBackup".
+    await page.getByRole('button', { name: 'بازگردانی', exact: true }).click();
     await update;
 
     // The step-up gate runs before the users warning, so confirm the password
