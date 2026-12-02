@@ -68,6 +68,11 @@
                         'editCommentId' => $editCommentId,
                     ])
                 @endforeach
+                {{-- #2072: each level is capped per parent; never hide the
+                     remainder silently. --}}
+                @if (($comment->children_count ?? 0) > $comment->children->count())
+                    <x-button label="نمایش پاسخ‌های بیشتر" wire:click="loadMoreReplies" class="btn-ghost btn-xs" />
+                @endif
             </div>
         @endif
     @endif
