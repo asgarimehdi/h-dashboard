@@ -45,6 +45,13 @@ class BackupService
      */
     private const CHUNK_SIZE = 500;
 
+    /**
+     * How many scheduled archives the daily `backup:create` keeps (issue #2056,
+     * owner decision 2). This is a retention policy, deliberately separate from
+     * `backup:prune-archives`' `--days=1`, which clears download leftovers.
+     */
+    public const SCHEDULED_RETENTION = 14;
+
     public function __construct(private readonly TableRegistry $registry) {}
 
     /**
@@ -59,7 +66,8 @@ class BackupService
         }
 
         $filename = $this->archiveFilename('backup-'.$table);
-        $temp = $this->backupDirectory().'/'.$filename.'.'.$table.'.json.part';
+        $directory = $this->backupDirectory();
+        $temp = $directory.'/'.$filename.'.'.$table.'.json.part';
         $rows = 0;
 
         try {
@@ -71,7 +79,7 @@ class BackupService
 
             // A one-table archive stays a PER-TABLE archive: it carries no
             // manifest, so the reader does not mistake it for a full backup.
-            $path = $this->writeArchive($filename, [$table.'.json' => $temp]);
+            $path = $this->writeArchive($directory, $filename, [$table.'.json' => $temp]);
 
             return new BackupArchive($path, $filename, $manifestTables);
         } finally {
@@ -81,12 +89,17 @@ class BackupService
 
     /**
      * Back up every registered table into one archive.
+     *
+     * `$directory` lets the scheduled path write into its own directory
+     * (issue #2056) while the manual download path keeps `backupPath()` — the
+     * staged files and the finished archive live together, so neither path can
+     * see the other's leftovers.
      */
-    public function exportAll(): BackupArchive
+    public function exportAll(?string $directory = null): BackupArchive
     {
         $tables = $this->registry->tables();
         $filename = $this->archiveFilename('backup-full');
-        $directory = $this->backupDirectory();
+        $directory = $this->ensureDirectory($directory ?? $this->backupPath());
 
         /** @var array<string, string> $files entry name => staged file */
         $files = [];
@@ -102,7 +115,7 @@ class BackupService
                 }
             });
 
-            $path = $this->writeArchive($filename, $files, $this->manifest($manifestTables));
+            $path = $this->writeArchive($directory, $filename, $files, $this->manifest($manifestTables));
 
             return new BackupArchive($path, $filename, $manifestTables);
         } finally {
@@ -231,13 +244,23 @@ class BackupService
     }
 
     /**
-     * The directory the archives and their staged files live in.
+     * The directory the manual (download) archives and their staged files live in.
      */
     private function backupDirectory(): string
     {
-        $directory = $this->backupPath();
+        return $this->ensureDirectory($this->backupPath());
+    }
 
-        if (! is_dir($directory) && ! mkdir($directory, 0775, true) && ! is_dir($directory)) {
+    /**
+     * Create the directory if it is missing.
+     *
+     * `@mkdir` so a path that exists as a FILE (the failure test does exactly
+     * that) yields our own RuntimeException instead of a PHP warning turned
+     * into an ErrorException.
+     */
+    private function ensureDirectory(string $directory): string
+    {
+        if (! is_dir($directory) && ! @mkdir($directory, 0775, true) && ! is_dir($directory)) {
             throw new RuntimeException("پوشهٔ بک‌آپ ساخته نشد: {$directory}");
         }
 
@@ -258,32 +281,169 @@ class BackupService
     }
 
     /**
+     * Where the scheduled command writes its archives (issue #2056).
+     *
+     * A subdirectory, because `backup:prune-archives` globs its directory
+     * NON-recursively: the leftover sweep cannot reach these files, and
+     * `pruneScheduledArchives()` cannot reach the manual ones.
+     */
+    public function scheduledBackupPath(): string
+    {
+        return $this->backupPath().'/scheduled';
+    }
+
+    /**
+     * The name shape of a COMPLETE archive — exactly what `archiveFilename()`
+     * writes: `backup-{prefix}-{Ymd-His}-{8 random}.zip`.
+     *
+     * Retention must never treat anything else as an archive. A staged
+     * `*.users.json.part` or a `*.zip.part` left by a killed run carries the
+     * same `backup-` prefix, and a newer mtime, so counting it would evict a
+     * healthy archive from the retained window (review on #2071).
+     */
+    private const ARCHIVE_NAME_PATTERN = '/^backup-[A-Za-z0-9_]+-\d{8}-\d{6}-[A-Za-z0-9]{8}\.zip$/';
+
+    /**
+     * How old a staged `*.part` file must be before the scheduled sweep treats
+     * it as a leftover (review on #2071).
+     *
+     * The scheduled directory has exactly one writer — `backup:create` — and
+     * that run holds `Cache::lock('command:backup:create', 6h)` for its whole
+     * duration, so a `.part` older than the lock's TTL cannot belong to a live
+     * export. Deleting sooner could destroy a concurrent run's staged data.
+     */
+    private const LEFTOVER_GRACE_HOURS = 6;
+
+    /**
      * Delete leftover archives from earlier runs (issue #1692).
      *
-     * Only files whose name matches `backup-*` with a `.zip` / `.part`
-     * suffix are candidates, so a hand-placed archive in this directory is
-     * never touched. The age comes from `filemtime`, never from parsing the
-     * name — and a file whose mtime cannot be read is skipped, never deleted.
+     * Age-based, and it sweeps BOTH the complete archives and the leftovers a
+     * killed worker leaves behind (`*.json.part`, `*.zip.part`, a truncated
+     * `.zip`) — a download leftover has no retention value at any age. Only
+     * files whose name starts with `backup-` are candidates, so a hand-placed
+     * archive in this directory is never touched. The age comes from
+     * `filemtime`, never from parsing the name — and a file whose mtime cannot
+     * be read is skipped, never deleted.
+     *
+     * `$directory` is optional for the shared cleanup core; the scheduled
+     * archives use `pruneScheduledArchives()` instead, because their policy is
+     * count-based (issue #2056) and the two directories must stay exclusive.
      *
      * @return list<string> file names that were (or, in a dry run, would be) removed
      */
-    public function pruneArchives(int $retainDays, bool $dryRun = false): array
+    public function pruneArchives(int $retainDays, bool $dryRun = false, ?string $directory = null): array
     {
         if ($retainDays < 1) {
             throw new InvalidArgumentException('پنجرهٔ نگهداری باید دست‌کم یک روز باشد.');
         }
 
-        $directory = $this->backupPath();
+        $directory ??= $this->backupPath();
 
         if (! is_dir($directory)) {
             return [];
         }
 
         $cutoff = now()->subDays($retainDays)->getTimestamp();
-        $removed = [];
+
+        $stale = array_values(array_filter(
+            array_merge($this->completeArchives($directory), $this->leftoverFiles($directory)),
+            static fn (array $file): bool => $file['modified'] <= $cutoff,
+        ));
+
+        return $this->removeArchiveFiles($stale, $dryRun);
+    }
+
+    /**
+     * Keep the newest `$keep` scheduled archives and delete the rest
+     * (issue #2056, owner decision 2).
+     *
+     * Count-based, not age-based: "14 daily backups" must hold whether or not
+     * the scheduler ran on a given day. Only COMPLETE archives compete for a
+     * slot — a staged `*.part` is never counted, so it cannot displace a
+     * healthy archive. The leftovers get their own policy instead: they are
+     * deleted by age, after `LEFTOVER_GRACE_HOURS`, so a crashed run's staged
+     * files cannot accumulate forever (review on #2071).
+     *
+     * Only the dedicated scheduled directory is scanned, so a manual backup
+     * can never be deleted here, and the 05:00 leftover sweep (non-recursive)
+     * can never delete a scheduled archive.
+     *
+     * @return list<string> file names that were (or, in a dry run, would be) removed
+     */
+    public function pruneScheduledArchives(int $keep = self::SCHEDULED_RETENTION, bool $dryRun = false): array
+    {
+        if ($keep < 1) {
+            throw new InvalidArgumentException('تعداد آرشیوهای نگهداری‌شده باید دست‌کم یک باشد.');
+        }
+
+        $directory = $this->scheduledBackupPath();
+
+        if (! is_dir($directory)) {
+            return [];
+        }
+
+        $archives = $this->completeArchives($directory);
+
+        usort($archives, static function (array $a, array $b): int {
+            return $b['modified'] <=> $a['modified'] ?: strcmp($b['name'], $a['name']);
+        });
+
+        $leftoverCutoff = now()->subHours(self::LEFTOVER_GRACE_HOURS)->getTimestamp();
+
+        $leftovers = array_values(array_filter(
+            $this->leftoverFiles($directory),
+            static fn (array $file): bool => $file['modified'] <= $leftoverCutoff,
+        ));
+
+        return $this->removeArchiveFiles(
+            array_merge(array_slice($archives, $keep), $leftovers),
+            $dryRun,
+        );
+    }
+
+    /**
+     * Every COMPLETE archive in one directory (glob order, unsorted).
+     *
+     * "Complete" means the file carries the archive name shape AND is a
+     * readable ZIP: a truncated `.zip` from a run that died before
+     * `ZipArchive::close()` is not an archive and must not hold a slot.
+     *
+     * @return list<array{path: string, name: string, modified: int}>
+     */
+    private function completeArchives(string $directory): array
+    {
+        $files = [];
+
+        foreach (glob($directory.'/backup-*.zip') ?: [] as $path) {
+            if (! is_file($path) || ! $this->isCompleteArchive($path)) {
+                continue;
+            }
+
+            $modified = @filemtime($path);
+
+            if ($modified === false) {
+                continue;
+            }
+
+            $files[] = ['path' => $path, 'name' => basename($path), 'modified' => $modified];
+        }
+
+        return $files;
+    }
+
+    /**
+     * Every prunable file in one directory that is NOT a complete archive
+     * (glob order, unsorted): the staged `*.part` files and truncated `.zip`
+     * files a killed run leaves behind.
+     *
+     * @return list<array{path: string, name: string, modified: int}>
+     */
+    private function leftoverFiles(string $directory): array
+    {
+        $files = [];
 
         foreach (glob($directory.'/backup-*') ?: [] as $path) {
-            if (! is_file($path)) {
+            if (! is_file($path) || $this->isCompleteArchive($path)) {
                 continue;
             }
 
@@ -293,18 +453,60 @@ class BackupService
 
             $modified = @filemtime($path);
 
-            if ($modified === false || $modified > $cutoff) {
+            if ($modified === false) {
                 continue;
             }
 
+            $files[] = ['path' => $path, 'name' => basename($path), 'modified' => $modified];
+        }
+
+        return $files;
+    }
+
+    /**
+     * Is this a complete, readable archive the retention policy may count?
+     *
+     * The name shape is checked first (cheap, and it rejects every `.part`
+     * file), then the ZIP structure with `CHECKCONS`, which verifies the
+     * central directory and entry CRCs — a truncated archive fails here.
+     */
+    private function isCompleteArchive(string $path): bool
+    {
+        if (preg_match(self::ARCHIVE_NAME_PATTERN, basename($path)) !== 1) {
+            return false;
+        }
+
+        $zip = new ZipArchive;
+
+        // A file that is not a zip at all makes `open()` warn.
+        if (@$zip->open($path, ZipArchive::CHECKCONS) !== true) {
+            return false;
+        }
+
+        $zip->close();
+
+        return true;
+    }
+
+    /**
+     * The single delete/dry-run loop shared by both retention policies.
+     *
+     * @param  list<array{path: string, name: string, modified: int}>  $files
+     * @return list<string>
+     */
+    private function removeArchiveFiles(array $files, bool $dryRun): array
+    {
+        $removed = [];
+
+        foreach ($files as $file) {
             if ($dryRun) {
-                $removed[] = basename($path);
+                $removed[] = $file['name'];
 
                 continue;
             }
 
-            if (@unlink($path)) {
-                $removed[] = basename($path);
+            if (@unlink($file['path'])) {
+                $removed[] = $file['name'];
             }
         }
 
@@ -321,9 +523,9 @@ class BackupService
      *
      * @param  array<string, string>  $files  entry name => staged file path
      */
-    private function writeArchive(string $filename, array $files, ?string $manifest = null): string
+    private function writeArchive(string $directory, string $filename, array $files, ?string $manifest = null): string
     {
-        $path = $this->backupDirectory().'/'.$filename;
+        $path = $directory.'/'.$filename;
         $partial = $path.'.part';
 
         $zip = new ZipArchive;
