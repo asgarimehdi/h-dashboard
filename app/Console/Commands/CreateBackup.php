@@ -131,7 +131,7 @@ class CreateBackup extends Command
                 return;
             }
 
-            $dedupeKey = 'backup:scheduled:failures:'.(BackupRun::failureStreakStartId($failures) ?? 'unknown');
+            $dedupeKey = 'backup:scheduled:failures:'.(BackupRun::failureStreakStartId() ?? 'unknown');
 
             $body = sprintf(
                 '%d اجرای پیاپی بک‌آپ خودکار ناموفق بود. آخرین خطا: %s',

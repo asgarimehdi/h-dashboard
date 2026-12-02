@@ -28,6 +28,8 @@ class BackupRun extends Model
     /**
      * The number of recent rows `consecutiveFailureCount()` inspects. A longer
      * streak than this is still a streak; the count only feeds the message.
+     * It must never be used to locate the start of the streak — see
+     * `failureStreakStartId()`.
      */
     private const STREAK_SCAN_LIMIT = 100;
 
@@ -72,16 +74,33 @@ class BackupRun extends Model
 
     /**
      * The id of the oldest failure in the current streak — the stable part of
-     * the notification's dedupe key. A new streak (after a success) has a new
-     * id, so it is allowed to notify again; retries within one streak reuse it.
+     * the notification's dedupe key.
+     *
+     * Found from the last `success` row, NOT from `consecutiveFailureCount()`:
+     * that count is capped at `STREAK_SCAN_LIMIT`, so a streak longer than the
+     * cap would make a count-based lookup slide its window on every new failure
+     * and mint a fresh dedupe key (re-notifying daily for one continuous
+     * streak). The last success is the true streak boundary, and it is stable
+     * for as long as the streak lasts. A new streak (after a success) has a new
+     * first-failure id, so it is allowed to notify again; retries within one
+     * streak reuse it.
+     *
+     * Two bounded queries on a small scheduler table; the streak length is
+     * never materialized in PHP.
      */
-    public static function failureStreakStartId(int $failures): ?int
+    public static function failureStreakStartId(): ?int
     {
-        $id = static::query()
-            ->orderByDesc('id')
-            ->limit($failures)
-            ->pluck('id')
-            ->min();
+        $lastSuccessId = static::query()
+            ->where('status', self::STATUS_SUCCESS)
+            ->max('id');
+
+        $query = static::query()->where('status', self::STATUS_FAILURE);
+
+        if ($lastSuccessId !== null) {
+            $query->where('id', '>', (int) $lastSuccessId);
+        }
+
+        $id = $query->min('id');
 
         return is_numeric($id) ? (int) $id : null;
     }
