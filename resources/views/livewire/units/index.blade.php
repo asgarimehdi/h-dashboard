@@ -34,6 +34,12 @@ return new class extends Component
 
     public $parent_id;
 
+    /**
+     * #2044: the parent picker is search-gated. This is the typed term, not
+     * the list page's `$search`.
+     */
+    public string $parentSearch = '';
+
     public bool $can_receive_tickets = false;
 
     /**
@@ -301,6 +307,13 @@ return new class extends Component
      * re-built from `unit_type_id` on the next request after
      * `wire:model.live`, so the dropdown stays in sync without a snapshot.
      *
+     * #2044: the modal slot renders on every request (MaryUI renders the slot
+     * unconditionally), so the `$modal` gate below is what keeps list/search/
+     * pagination round-trips from re-running this query at all. While the modal
+     * IS open the picker is search-gated (2+ characters) and capped — the
+     * ministry fallback rides the same capped, searched query instead of being
+     * an uncapped second one.
+     *
      * The query is deliberately NOT `accessible()`-scoped here (parity with
      * the old `getAllowedParentUnitsProperty()`): allowed-parent TYPES are
      * filtered below by the caller's provincial/county reach through the
@@ -308,11 +321,19 @@ return new class extends Component
      * unconditional their-selves — an empty `region_id` list means "nothing
      * in scope", never "no filter" (AGENTS.md fail-closed rule).
      *
+     * The edited unit's stored parent is always injected into the option list
+     * (owner decision on #2044): it is pre-filled into a required select, so
+     * hiding it behind the search term would render the field blank.
+     *
      * @return \Illuminate\Support\Collection<int, \App\Models\Unit>
      */
     #[\Livewire\Attributes\Computed]
     public function parentUnits(): \Illuminate\Support\Collection
     {
+        if (! $this->modal) {
+            return collect();
+        }
+
         if (! $this->unit_type_id) {
             return collect();
         }
@@ -324,21 +345,55 @@ return new class extends Component
         $allowedParentTypeIds = UnitTypeRelationship::where('child_unit_type_id', $this->unit_type_id)
             ->pluck('allowed_parent_unit_type_id');
 
-        $parentUnits = Unit::query()->whereIn('unit_type_id', $allowedParentTypeIds)
-            ->when($this->userUnitLevel === 'county', function ($query) {
-                return $query->where('region_id', $this->userRegionId);
-            })
-            ->when($this->userUnitLevel === 'province', function ($query) {
-                return $query->whereIn('region_id', Region::where('parent_id', $this->userRegionId)->pluck('id')->push($this->userRegionId));
-            })
-            ->get(['id', 'name']);
+        $term = trim((string) $this->parentSearch);
 
-        if ($parentUnits->isEmpty() && $this->userUnitLevel === 'ministry') {
-            $parentUnits = Unit::where('unit_type_id', 1)->get(['id', 'name']);
+        $parentUnits = collect();
+
+        if (mb_strlen($term) >= self::PARENT_SEARCH_MIN_LENGTH) {
+            $query = Unit::query()->whereIn('unit_type_id', $allowedParentTypeIds)
+                ->when($this->userUnitLevel === 'county', function ($query) {
+                    return $query->where('region_id', $this->userRegionId);
+                })
+                ->when($this->userUnitLevel === 'province', function ($query) {
+                    return $query->whereIn('region_id', Region::where('parent_id', $this->userRegionId)->pluck('id')->push($this->userRegionId));
+                });
+
+            // The old fallback was an uncapped second query that ran whenever
+            // the allowed-parent query came back empty. Decide it on the
+            // term-free query (a search miss must not surface an invalid
+            // parent type) and run the fallback through the same cap.
+            if ($this->userUnitLevel === 'ministry' && ! (clone $query)->exists()) {
+                $query = Unit::query()->where('unit_type_id', UnitType::ROOT_ID);
+            }
+
+            $parentUnits = $query
+                ->where('name_folded', 'LIKE', '%'.self::foldedTerm($term).'%')
+                ->orderBy('name_folded')
+                ->take(self::PARENT_SEARCH_LIMIT)
+                ->get(['id', 'name']);
+        }
+
+        if ($this->editingId && $this->parent_id) {
+            $selectedParent = Unit::query()->whereKey($this->parent_id)->first(['id', 'name']);
+
+            if ($selectedParent && ! $parentUnits->contains('id', $selectedParent->id)) {
+                // Keep the hard ceiling: the injected option replaces the last
+                // search hit rather than pushing the list to LIMIT + 1.
+                $parentUnits = $parentUnits
+                    ->take(self::PARENT_SEARCH_LIMIT - 1)
+                    ->prepend($selectedParent)
+                    ->values();
+            }
         }
 
         return $parentUnits;
     }
+
+    /** #2044: the parent picker only queries once the term is this long. */
+    private const int PARENT_SEARCH_MIN_LENGTH = 2;
+
+    /** #2044: hard ceiling on parent-picker options, never a scope limit. */
+    private const int PARENT_SEARCH_LIMIT = 20;
 
     /**
      * Is the type currently selected in the form a base unit?
@@ -765,7 +820,7 @@ return new class extends Component
 
     public function resetForm(): void
     {
-        $this->reset(['name', 'description', 'unit_type_id', 'region_id', 'province_id', 'parent_id', 'editingId', 'can_receive_tickets', 'population']);
+        $this->reset(['name', 'description', 'unit_type_id', 'region_id', 'province_id', 'parent_id', 'parentSearch', 'editingId', 'can_receive_tickets', 'population']);
         $this->loadDropdowns();
     }
 
@@ -964,6 +1019,12 @@ return new class extends Component
                 <x-select wire:model.live="region_id" label="شهرستان" :options="$counties" option-value="id"
                           option-label="name" placeholder="انتخاب کنید"/>
             @endif
+
+            {{-- #2044: the parent picker is search-gated and capped (20 rows)
+                 so the modal never ships the whole parent table. --}}
+            <x-input wire:model.live.debounce.300ms="parentSearch" label="جست‌وجوی واحد بالادستی"
+                     placeholder="حداقل ۲ حرف از نام واحد" icon="o-magnifying-glass"
+                     hint="برای دیدن گزینه‌ها حداقل ۲ حرف از نام واحد بالادستی را بنویسید."/>
 
             <x-select wire:model.live="parent_id" label="واحد بالادستی" :options="$this->parentUnits" option-value="id"
                       option-label="name" :required="$unit_type_id != \App\Models\UnitType::ROOT_ID" placeholder="انتخاب کنید"/>
