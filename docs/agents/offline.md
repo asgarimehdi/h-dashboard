@@ -56,7 +56,7 @@ row carries `file:line` and local/external, never a general description.
 | 14 | `resources/js/zabbix-gauges.js:291` (traffic), `:415` (multi-latest) | fetch | `/api/zabbix/*` (same origin) | local | — |
 | 15 | `resources/views/livewire/todo/todo.blade.php:758` | JS | `js/other/full-calendar.min.js` | local | — |
 | 16 | `resources/views/livewire/dashboard.blade.php:655-656`, `reports/advanced.blade.php:672-673`, `reports/{persons,units,todos}.blade.php`, `hr/dashboard.blade.php:172`, `it/network-traffic-chart.blade.php:55` | JS | `js/chart/highcharts.js` (+ `accessibility.js` only on dashboard/advanced) | local | — |
-| 17 | `resources/views/op/index.php:525-527` | CDN scripts | `cdnjs.cloudflare.com` → React 18 / ReactDOM 18 / axios | **external — `/op`, local-only** | — (needs a code change; separate issue) |
+| 17 | `resources/views/op/index.php:536-538` | CDN scripts | `cdnjs.cloudflare.com` → React 18 / ReactDOM 18 / axios | **external — `/op`, local-only** | — (needs a code change; separate issue) |
 | 18 | `public/js/leaflet/leaflet-routing-machine.min.js` | library default | `router.project-osrm.org`, `api.mapbox.com` | external defaults, overridden on both pages via `serviceUrl` | `ROUTING_SERVER_*` |
 
 Verified absences (re-run the greps below): no `<iframe>`, `<object>`, `<embed>`,
@@ -69,12 +69,14 @@ same-origin.
 
 ## Vendored library versions
 
-`public/js/` is not covered by `npm audit` or Dependabot — the files are hand-vendored, so
-their versions are pinned in `tests/Feature/VendoredAssetsVersionTest.php` (version header,
-sha256 and a `min_safe` floor per file, plus a canary `highcharts` entry in `package.json`
-`devDependencies` so the weekly audit still sees the advisory feed). Bumping or adding a
-vendored file without updating that manifest turns the suite red — do not delete the test
-or the canary to make a bump pass (#1978).
+`public/js/` and the vendored OPcache GUI under `resources/views/op/` are not covered by
+`npm audit` or Dependabot — the files are hand-vendored, so their versions are pinned in
+`tests/Feature/VendoredAssetsVersionTest.php` (version header(s), sha256 and a `min_safe`
+floor per file, plus a canary `highcharts` entry in `package.json` `devDependencies` so the
+weekly audit still sees the advisory feed). Bumping or adding a vendored file without
+updating that manifest turns the suite red — do not delete the test or the canary to make a
+bump pass (#1978, #2051). `resources/views/op/` is excluded from Pint (`pint.json`) so the
+GUI stays byte-identical to its upstream release and the pinned sha256 remains verifiable.
 
 ## Offline matrix
 

@@ -6,14 +6,16 @@ use Illuminate\Support\Facades\File;
 use Tests\TestCase;
 
 /**
- * Issue #1978 — the guard against silent staleness of hand-vendored JS.
+ * Issues #1978 and #2051 — the guard against silent staleness of hand-vendored files.
  *
- * `public/js/` is not a package manager tree: Dependabot never sees these files and
- * `npm audit` / `composer audit` never read them, so a vendored library could sit on a
- * known-bad version indefinitely. This manifest pins every file's version header,
- * sha256 and a `min_safe` floor, and fails when:
+ * `public/js/` and the vendored OPcache GUI at `resources/views/op/index.php` are not a
+ * package manager tree: Dependabot never sees these files and `npm audit` / `composer
+ * audit` never read them, so a vendored library could sit on a known-bad version
+ * indefinitely. This manifest pins every file's version header(s), sha256 and a
+ * `min_safe` floor, and fails when:
  *
- * 1. a file appears under `public/js/` without a manifest entry (or vice versa),
+ * 1. a file appears under `public/js/` or `resources/views/op/` without a manifest
+ *    entry (or vice versa),
  * 2. the version header or the bytes drift from the pin,
  * 3. the version drops below the safe floor (downgrade / advisory range),
  * 4. a page loads `js/…` that is not a recorded vendored file,
@@ -24,12 +26,15 @@ use Tests\TestCase;
  * Files without a version header (Leaflet Routing Machine, jalalidatepicker) are pinned
  * by sha256 only: `version` and `min_safe` are `null` and `pattern` is `null`.
  *
+ * The OPcache GUI carries a second version string (`Service::VERSION`); `const_pattern`
+ * pins it too, so a bump that updates only one of the two strings fails.
+ *
  * Static file scan — no database, no Vite, no Node.
  */
 final class VendoredAssetsVersionTest extends TestCase
 {
     /**
-     * @var array<string, array{lib: string, version: string|null, min_safe: string|null, sha256: string, pattern: string|null}>
+     * @var array<string, array{lib: string, version: string|null, min_safe: string|null, sha256: string, pattern: string|null, const_pattern?: string|null}>
      */
     private const MANIFEST = [
         'public/js/chart/highcharts.js' => [
@@ -84,16 +89,38 @@ final class VendoredAssetsVersionTest extends TestCase
             'sha256' => '57913da90e25749b6ccea33d269171a356bc5f85b7da8b7f92ba5e5ad2f33224',
             'pattern' => null,
         ],
+        // #2051 — vendored verbatim from amnuts/opcache-gui tag 3.6.1 so the sha256 is
+        // the upstream artifact hash. `resources/views/op` is excluded from Pint
+        // (pint.json) to keep the bytes identical; 3.6.0 was below min_safe (the 3.6.1
+        // release fixed a file-traversal issue in resetCache()).
+        'resources/views/op/index.php' => [
+            'lib' => 'opcache-gui',
+            'version' => '3.6.1',
+            'min_safe' => '3.6.1',
+            'sha256' => '00e1104778913c7cf449ad1beae51c5c94998f31d84e20cae4b6a76f16e39a0b',
+            'pattern' => '/@version (\d+\.\d+\.\d+)/',
+            'const_pattern' => "/public const VERSION = '(\d+\.\d+\.\d+)'/",
+        ],
     ];
 
+    /**
+     * Directories whose files are all vendored and must be in the manifest.
+     *
+     * @var array<int, string>
+     */
+    private const VENDOR_ROOTS = ['public/js', 'resources/views/op'];
+
+    /** The root that `asset('js/…')` load sites resolve against. */
     private const VENDOR_ROOT = 'public/js';
 
     public function test_every_vendored_file_has_a_manifest_entry(): void
     {
         $onDisk = [];
 
-        foreach (File::allFiles(base_path(self::VENDOR_ROOT)) as $file) {
-            $onDisk[] = str_replace('\\', '/', $this->relativePath($file->getPathname()));
+        foreach (self::VENDOR_ROOTS as $root) {
+            foreach (File::allFiles(base_path($root)) as $file) {
+                $onDisk[] = str_replace('\\', '/', $this->relativePath($file->getPathname()));
+            }
         }
 
         sort($onDisk);
@@ -129,26 +156,38 @@ final class VendoredAssetsVersionTest extends TestCase
                 $problems[] = "{$path} → sha256 {$hash} ≠ پین {$entry['sha256']}";
             }
 
-            if ($entry['pattern'] === null) {
+            if ($entry['pattern'] === null && ($entry['const_pattern'] ?? null) === null) {
                 continue;
             }
 
             $code = File::get($absolute);
 
-            if (preg_match($entry['pattern'], $code, $matches) !== 1) {
-                $problems[] = "{$path} → هدر نسخه با الگوی {$entry['pattern']} خوانده نشد";
+            $patterns = [];
 
-                continue;
+            if ($entry['pattern'] !== null) {
+                $patterns[] = $entry['pattern'];
             }
 
-            $found = $matches[1];
-
-            if ($found !== $entry['version']) {
-                $problems[] = "{$path} → نسخهٔ هدر {$found} ≠ پین {$entry['version']}";
+            if (($entry['const_pattern'] ?? null) !== null) {
+                $patterns[] = $entry['const_pattern'];
             }
 
-            if ($entry['min_safe'] !== null && version_compare($found, $entry['min_safe'], '<')) {
-                $problems[] = "{$path} → نسخهٔ {$found} زیر کف امن {$entry['min_safe']} است";
+            foreach ($patterns as $pattern) {
+                if (preg_match($pattern, $code, $matches) !== 1) {
+                    $problems[] = "{$path} → نسخه با الگوی {$pattern} خوانده نشد";
+
+                    continue;
+                }
+
+                $found = $matches[1];
+
+                if ($found !== $entry['version']) {
+                    $problems[] = "{$path} → نسخهٔ {$found} ≠ پین {$entry['version']}";
+                }
+
+                if ($entry['min_safe'] !== null && version_compare($found, $entry['min_safe'], '<')) {
+                    $problems[] = "{$path} → نسخهٔ {$found} زیر کف امن {$entry['min_safe']} است";
+                }
             }
         }
 
