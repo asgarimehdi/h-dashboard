@@ -123,6 +123,7 @@ nonce: `'unsafe-inline'` is gone from `script-src`/`style-src`; `'unsafe-eval'` 
 ### Web download throttling (issue #1712)
 
 - Web downloads (`/hardware/export`, `/units/export`, `/kargozini/persons/export`, `/tools/backup/full|table/{table}`) — `throttle:web-downloads`, 10/min per user (#1712). One shared budget across all five; keyed by user id (IP for a user-less request).
+- **Signed GET downloads (#2076):** the three export routes also carry `signed:relative`; their pages mint a fresh link with `App\Support\SignedDownload::url()` (relative, 60-minute TTL). Unsigned, tampered or expired links are rejected (403) after the auth/role gates. The two backup downloads reuse the same helper in #2049. Throttle-before-signature is accepted: an unsigned request still spends the caller's own 10/min budget (never another user's).
 
 ### CORS Hardening
 

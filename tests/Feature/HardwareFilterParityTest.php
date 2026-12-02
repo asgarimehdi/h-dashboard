@@ -15,6 +15,7 @@ use Livewire\Livewire;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
+use Tests\Support\Concerns\InteractsWithSignedDownloads;
 use Tests\Support\Concerns\InteractsWithTestSetup;
 use Tests\TestCase;
 
@@ -36,6 +37,7 @@ use Tests\TestCase;
  */
 class HardwareFilterParityTest extends TestCase
 {
+    use InteractsWithSignedDownloads;
     use InteractsWithTestSetup;
     use RefreshDatabase;
 
@@ -192,7 +194,7 @@ class HardwareFilterParityTest extends TestCase
      */
     private function exportPcNames(array $filters): array
     {
-        $response = $this->get(route('hardware.export', array_merge(['columns' => 'n_code,pc_name'], $filters)));
+        $response = $this->get($this->signedDownloadUrl('hardware.export', array_merge(['columns' => 'n_code,pc_name'], $filters)));
         $response->assertOk()->assertDownload();
 
         $path = $response->baseResponse->getFile()->getPathname();
