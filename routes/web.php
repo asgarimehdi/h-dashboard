@@ -7,6 +7,7 @@ use App\Http\Controllers\BackupController;
 use App\Http\Controllers\CspReportController;
 use App\Http\Controllers\TicketAttachmentController;
 use App\Services\ActivityLogService;
+use Composer\InstalledVersions;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Session;
@@ -194,14 +195,21 @@ Route::middleware('auth')->group(function () {
 
         if (app()->isLocal()) {
             Route::middleware('role_or_permission:op-cache')->group(function () {
-                // Serve OPcache GUI from non-public resources/views/op/index.php
+                // Serve the OPcache GUI from the Composer package (#2077), not a
+                // vendored copy under resources/. `require_once` is required: the
+                // package defines the global `Service` class, so a second include
+                // in one process would fatal on a class redeclaration.
                 Route::get('/op', function () {
-                    $path = resource_path('views/op/index.php');
-                    if (! is_file($path)) {
+                    $packagePath = InstalledVersions::isInstalled('amnuts/opcache-gui')
+                        ? InstalledVersions::getInstallPath('amnuts/opcache-gui')
+                        : null;
+                    $path = $packagePath === null ? null : $packagePath.'/index.php';
+
+                    if ($path === null || ! is_file($path)) {
                         abort(404, 'OPcache GUI not found.');
                     }
 
-                    include $path;
+                    require_once $path;
                 })->name('op');
             });
         }

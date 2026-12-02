@@ -78,12 +78,12 @@ final class NoExternalRuntimeAssetsTest extends TestCase
      */
     private const ALLOWLIST = [
         [
-            'path' => 'resources/views/op/index.php',
+            'path' => 'vendor/amnuts/opcache-gui/index.php',
             'group' => 'html-attr-load',
             'host' => 'cdnjs.cloudflare.com',
             'expected' => 3,
             'kind' => 'local-only-route',
-            'reason' => '/op فقط با app()->isLocal() ثبت می‌شود (routes/web.php:204)؛ بارگذاری واقعی است و ایشوی جداست.',
+            'reason' => 'پکیج Composer «amnuts/opcache-gui» (#2077) در :536-538 سه اسکریپت CDN دارد؛ /op فقط با app()->isLocal() ثبت می‌شود و بارگذاری واقعی است — ایشوی جداست.',
         ],
         [
             'path' => 'resources/views/components/layouts/app.blade.php',

@@ -56,13 +56,6 @@ class PageScriptSplittingTest extends TestCase
     private const FULL_CALENDAR = 'js/other/full-calendar.min.js';
 
     /**
-     * Views we do not own: the OPcache GUI is vendored verbatim and pulls
-     * react/axios from cdnjs on its own route (`routes/web.php`). It is not
-     * part of the app's own script budget — see #1183.
-     */
-    private const THIRD_PARTY_VIEWS = ['views/op/index.php'];
-
-    /**
      * The table-driven tests walk pages from several permission groups, so the
      * actor needs all of them: maps (`map`), reports (`manage_personnel`),
      * tickets, the calendar, the activity log and the unit detail map.
@@ -357,10 +350,6 @@ class PageScriptSplittingTest extends TestCase
         $offenders = [];
 
         foreach (File::allFiles(resource_path('views')) as $file) {
-            if (in_array($this->relativePath($file->getPathname()), self::THIRD_PARTY_VIEWS, true)) {
-                continue;
-            }
-
             foreach ($this->externalScriptSources($file->getContents()) as $source) {
                 $offenders[] = $this->relativePath($file->getPathname()).' -> '.$source;
             }
