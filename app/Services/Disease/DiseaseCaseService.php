@@ -31,7 +31,7 @@ final class DiseaseCaseService
     public function create(array $data, int $recorderUnitId, array $accessibleUnitIds): DiseaseCase
     {
         $subjectUnitId = $this->accessibleSubjectUnit($data['subject_unit_id'] ?? null, $accessibleUnitIds);
-        $patientId = $this->existingPatientId($data['patient_id'] ?? null);
+        $patientId = $this->existingPatientId($data['patient_id'] ?? null, $accessibleUnitIds);
         $disease = $this->activeDisease($data['disease_id'] ?? null);
 
         $diagnosedAt = $this->dateValue($data['diagnosed_at'] ?? null, 'diagnosed_at', true);
@@ -88,7 +88,7 @@ final class DiseaseCaseService
         $case = DiseaseCase::visibleTo($accessibleUnitIds)->findOrFail($caseId);
 
         $subjectUnitId = $this->accessibleSubjectUnit($data['subject_unit_id'] ?? null, $accessibleUnitIds);
-        $patientId = $this->existingPatientId($data['patient_id'] ?? null);
+        $patientId = $this->existingPatientId($data['patient_id'] ?? null, $accessibleUnitIds);
 
         $newDiseaseId = $this->submittedDiseaseId($data, $case);
         $diseaseIsChanging = $newDiseaseId !== (int) $case->disease_id;
@@ -157,11 +157,19 @@ final class DiseaseCaseService
         return $subjectUnitId;
     }
 
-    private function existingPatientId(mixed $patientId): int
+    /**
+     * ADR 0003 / B1: the patient must be in the registry scope (visible case,
+     * or no case yet). A patient whose cases are all outside the actor's
+     * units is rejected exactly like a missing one — no existence oracle, and
+     * no promotion of a patient into a unit that cannot see them.
+     *
+     * @param  array<int>  $accessibleUnitIds
+     */
+    private function existingPatientId(mixed $patientId, array $accessibleUnitIds): int
     {
         $id = is_numeric($patientId) ? (int) $patientId : 0;
 
-        if ($id === 0 || ! Patient::query()->whereKey($id)->exists()) {
+        if ($id === 0 || ! Patient::registryVisibleTo($accessibleUnitIds)->whereKey($id)->exists()) {
             throw ValidationException::withMessages([
                 'patient_id' => 'بیمار انتخاب‌شده یافت نشد.',
             ]);

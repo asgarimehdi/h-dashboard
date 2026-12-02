@@ -22,6 +22,7 @@ use Illuminate\Support\Carbon;
  * @property-read Collection<int, DiseaseCase> $diseaseCases
  *
  * @method static Builder<static> visibleTo(array<int> $accessibleUnitIds)
+ * @method static Builder<static> registryVisibleTo(array<int> $accessibleUnitIds)
  */
 class Patient extends Model
 {
@@ -64,10 +65,10 @@ class Patient extends Model
     }
 
     /**
-     * Patients reachable through a visible case.
-     *
-     * Direct patient access is gated by permission (spec §4.1); this predicate
-     * only applies when a patient is read through the case path.
+     * Patients reachable through a visible case — the strict, case-derived
+     * predicate (#1919). Registry reads use `registryVisibleTo()` instead;
+     * this one stays the reference predicate for the case path and tests
+     * (ADR 0003).
      *
      * @param  Builder<Patient>  $query
      * @param  array<int>  $accessibleUnitIds
@@ -77,6 +78,34 @@ class Patient extends Model
     {
         return $query->whereHas('diseaseCases', function (Builder $q) use ($accessibleUnitIds): void {
             DiseaseCase::applyVisibility($q, $accessibleUnitIds);
+        });
+    }
+
+    /**
+     * Patients attributable to the actor's units, plus patients not yet
+     * attributable to any unit (no case). An empty scope is fail-closed.
+     *
+     * ADR 0003: a patient with cases is visible only through a visible case;
+     * a caseless patient has no unit to restrict, so it stays readable and
+     * the first case can be attached. The explicit `[]` guard is required:
+     * `applyVisibility([])` alone is `0 = 1`, but the `whereDoesntHave`
+     * branch would reopen the result to every caseless patient.
+     *
+     * @param  Builder<Patient>  $query
+     * @param  array<int>  $accessibleUnitIds
+     * @return Builder<Patient>
+     */
+    public function scopeRegistryVisibleTo(Builder $query, array $accessibleUnitIds): Builder
+    {
+        if ($accessibleUnitIds === []) {
+            return $query->whereRaw('1 = 0');
+        }
+
+        return $query->where(function (Builder $q) use ($accessibleUnitIds): void {
+            $q->whereDoesntHave('diseaseCases')
+                ->orWhereHas('diseaseCases', function (Builder $c) use ($accessibleUnitIds): void {
+                    DiseaseCase::applyVisibility($c, $accessibleUnitIds);
+                });
         });
     }
 }

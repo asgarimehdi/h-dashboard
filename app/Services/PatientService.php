@@ -17,9 +17,9 @@ use Morilog\Jalali\Jalalian;
  * The patient registry's only write path (#1243) — shared with the case form's
  * inline-create (#1244).
  *
- * Deliberately scope-free: direct patient access is permission-gated (spec
- * §4.1) and the `patients` table has no unit column. The unit predicate belongs
- * to cases only (`Patient::visibleTo()` is the case-derived read path).
+ * Writes are scope-free (the `patients` table has no unit column); registry
+ * reads go through `Patient::registryVisibleTo()` — see ADR 0003. The strict
+ * case-derived predicate remains `Patient::visibleTo()`.
  *
  * The national code is canonicalized here and nowhere else: Persian/Arabic
  * digits become Latin and the value keeps its leading zeros (the column is
@@ -138,6 +138,26 @@ final class PatientService
         }
 
         return Patient::query()->where('kod_melli', $code)->first();
+    }
+
+    /**
+     * Exact national-code lookup restricted to the registry scope (ADR 0003).
+     * An out-of-scope patient is indistinguishable from a missing one, so
+     * callers fall back to the PII-free duplicate message.
+     *
+     * @param  array<int>  $accessibleUnitIds
+     */
+    public function findByKodMelliVisibleTo(string $raw, array $accessibleUnitIds): ?Patient
+    {
+        $patient = $this->findByKodMelli($raw);
+
+        if ($patient === null) {
+            return null;
+        }
+
+        return Patient::registryVisibleTo($accessibleUnitIds)->whereKey($patient->id)->exists()
+            ? $patient
+            : null;
     }
 
     /**
