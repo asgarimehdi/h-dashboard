@@ -12,6 +12,11 @@ import { registerSignalGauge, registerTrafficChart, setupZabbixPoller } from './
 import { registerMapDashboard } from './map-dashboard';
 import { setupMapLayers } from './map-layers';
 import { registerAuthBanner } from './api-fetch';
+import { setupScopeGuard } from './scope-guard';
+
+// #2074: register the cache/scope guard immediately — it only attaches
+// listeners and reads the meta tag lazily, so it does not need the DOM.
+setupScopeGuard();
 
 // The Leaflet lifecycle store (issue #028) is registered on `alpine:init`, not
 // at module evaluation time: window.Alpine does not exist yet when this module

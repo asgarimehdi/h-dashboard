@@ -6,7 +6,9 @@ use App\Http\Controllers\Api\UnitsExportController;
 use App\Http\Controllers\BackupController;
 use App\Http\Controllers\CspReportController;
 use App\Http\Controllers\TicketAttachmentController;
+use App\Models\User;
 use App\Services\ActivityLogService;
+use App\Support\ScopeFingerprint;
 use Composer\InstalledVersions;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Route;
@@ -37,6 +39,21 @@ Route::middleware(['auth', 'unit_context', 'role_or_permission:manage_hardware']
     Route::livewire('/maintenance', 'maintenance.index')->name('maintenance.index');
 });
 
+// #2074 — the client guard's "is my rendered page still in scope?" probe.
+// Deliberately NOT behind `auth`: an expired session must answer a JSON 401
+// (the guard reloads into the login page) instead of a 302 whose followed
+// HTML would make the guard silently give up. Authenticated requests still
+// get the web group's `private, no-store, max-age=0`.
+Route::get('/scope/fingerprint', function () {
+    $user = request()->user();
+
+    if (! $user instanceof User) {
+        return response()->json(['message' => 'Unauthenticated.'], 401);
+    }
+
+    return response()->json(['scope' => ScopeFingerprint::for($user)]);
+})->middleware('throttle:60,1')->name('scope.fingerprint');
+
 // Volt::route('/login', 'auth.login')->name('login');
 // Route::livewire('/register', 'auth.register')->name('register');
 // Define the logout
@@ -53,7 +70,12 @@ Route::post('/logout', function () {
     request()->session()->invalidate();
     request()->session()->regenerateToken();
 
-    return redirect('/');
+    // #2074: drop the browser's HTTP cache on the way out. This does NOT
+    // touch Livewire's in-memory `wire:navigate` snapshots — the client
+    // guard in resources/js/scope-guard.js owns those.
+    return redirect('/')->withHeaders([
+        'Clear-Site-Data' => '"cache"',
+    ]);
 })->name('logout');
 
 // Protected routes here
