@@ -68,10 +68,10 @@ class PersonUserFromDeviceSeeder extends Seeder
                     'password' => $password,
                 ]);
 
-                $user->units()->attach($unitId, [
-                    'role' => 'staff',
-                    'is_primary' => true,
-                ]);
+                // #2052: never write `is_primary => true` directly — the single
+                // sanctioned writer takes the per-user lock and preserves the
+                // one-primary invariant if this runs on a non-empty database.
+                $user->setPrimaryUnit($unitId);
 
                 $role = $roles[$record['role']] ?? null;
                 if ($role) {

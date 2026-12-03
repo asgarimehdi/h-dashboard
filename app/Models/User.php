@@ -10,6 +10,7 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 use Illuminate\Support\Facades\DB;
@@ -130,24 +131,61 @@ class User extends Authenticatable
      * at most one primary row per user, so the old primary MUST be cleared
      * before the new one is set. The existing pivot `role` is preserved and
      * a missing pivot row is attached as `staff`.
+     *
+     * #2052: the read-then-write is serialized per user, so two concurrent
+     * switches (two admins, an import sync, a transfer) cannot both read the
+     * same old primary and have the loser's set hit the unique index.
      */
     public function setPrimaryUnit(Unit|int $unit): void
     {
         $unitId = $unit instanceof Unit ? (int) $unit->getKey() : $unit;
 
-        DB::transaction(function () use ($unitId): void {
-            $current = $this->units()->wherePivot('is_primary', true)->pluck('units.id')->all();
+        // The bounded retry is a backstop for a writer that does not take the
+        // lock and for a concurrent attach of the same brand-new pivot row.
+        for ($attempt = 1; ; $attempt++) {
+            try {
+                DB::transaction(function () use ($unitId): void {
+                    // The users-row lock serializes every writer for this user,
+                    // including the first switch on a user with no pivot rows.
+                    DB::table('users')
+                        ->where('id', $this->getKey())
+                        ->lockForUpdate()
+                        ->value('id');
 
-            if ($current !== []) {
-                $this->units()->updateExistingPivot($current, ['is_primary' => false]);
+                    // Deliberately predicate-free: under READ COMMITTED a
+                    // `where is_primary = true` re-evaluates against the row
+                    // the competing transaction committed and can lock nothing,
+                    // which would leave the race intact. Lock in id order.
+                    DB::table('user_units')
+                        ->where('user_id', $this->getKey())
+                        ->orderBy('id')
+                        ->lockForUpdate()
+                        ->pluck('id');
+
+                    $current = $this->units()->wherePivot('is_primary', true)->pluck('units.id')->all();
+
+                    if ($current !== []) {
+                        $this->units()->updateExistingPivot($current, ['is_primary' => false]);
+                    }
+
+                    if (! $this->units()->where('units.id', $unitId)->exists()) {
+                        $this->units()->attach($unitId, ['role' => 'staff', 'is_primary' => false]);
+                    }
+
+                    $this->units()->updateExistingPivot($unitId, ['is_primary' => true]);
+                });
+
+                return;
+            } catch (UniqueConstraintViolationException $e) {
+                // Laravel's `DB::transaction($cb, $attempts)` does not retry a
+                // unique violation (it only retries deadlock/lock-timeout), so
+                // the second attempt is explicit. A nested transaction rolls
+                // back to its savepoint, leaving an outer caller usable.
+                if ($attempt >= 2) {
+                    throw $e;
+                }
             }
-
-            if (! $this->units()->where('units.id', $unitId)->exists()) {
-                $this->units()->attach($unitId, ['role' => 'staff', 'is_primary' => false]);
-            }
-
-            $this->units()->updateExistingPivot($unitId, ['is_primary' => true]);
-        });
+        }
     }
 
     protected $hidden = ['password',
