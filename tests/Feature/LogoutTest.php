@@ -41,6 +41,21 @@ class LogoutTest extends TestCase
         $this->assertGuest();
     }
 
+    /**
+     * #2074: dropping the browser's HTTP cache is part of the logout contract.
+     * It deliberately does NOT clear Livewire's in-memory `wire:navigate`
+     * snapshots — resources/js/scope-guard.js owns those.
+     */
+    public function test_logout_clears_the_browser_cache(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit();
+
+        $response = $this->actingAs($user)->post('/logout');
+
+        $response->assertRedirect('/');
+        $response->assertHeader('Clear-Site-Data', '"cache"');
+    }
+
     public function test_logout_creates_activity_log(): void
     {
         ['user' => $user] = $this->createUserWithUnit();

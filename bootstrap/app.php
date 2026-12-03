@@ -1,9 +1,11 @@
 <?php
 
+use App\Http\Middleware\NoStoreAuthenticatedResponses;
 use App\Http\Middleware\RequestId;
 use App\Http\Middleware\SecurityHeaders;
 use App\Http\Middleware\ValidateUnitContext;
 use App\Jobs\SyncZabbixJob;
+use App\Support\CacheHeaders;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Foundation\Application;
@@ -121,6 +123,11 @@ return Application::configure(basePath: dirname(__DIR__))
             AuthenticateSession::class,
             SecurityHeaders::class,
             RequestId::class,
+            // #2074: authenticated web responses may carry PII in their HTML,
+            // so they must never be stored by the browser or a proxy. The
+            // exception path repeats this for authenticated requests — see
+            // `$exceptions->respond()` below.
+            NoStoreAuthenticatedResponses::class,
         ]);
 
         // Issue #1068: the api stack is a separate group, so it needs its own
@@ -180,6 +187,15 @@ return Application::configure(basePath: dirname(__DIR__))
         $exceptions->respond(function (Response $response, Throwable $e, Request $request) {
             if ($request->is('api/*')) {
                 return $response; // #1567: the api group deliberately has none
+            }
+
+            // #2074: a rendered early response (403/404/419/429/500) bypasses
+            // the web group's NoStoreAuthenticatedResponses, so re-apply the
+            // same directive for an authenticated caller. Guests keep the
+            // framework default; an AuthenticateSession invalidation has
+            // already cleared the guard and is therefore a guest response.
+            if ($request->user() !== null) {
+                CacheHeaders::applyNoStore($response);
             }
 
             return SecurityHeaders::apply($response, SecurityHeaders::freshNonce());

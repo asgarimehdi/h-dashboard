@@ -5,6 +5,9 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover">
     <meta name="csrf-token" content="{{ csrf_token() }}">
+    {{-- #2074: the client guard compares this with /scope/fingerprint before
+         trusting a bfcache / Livewire snapshot restore. --}}
+    <meta name="scope-fingerprint" content="{{ \App\Support\ScopeFingerprint::for(auth()->user()) }}">
     <link rel="icon" type="image/svg+xml" href="{{ asset('favicon.svg') }}">
     <title>{{ isset($title) ? $title.' - '.config('app.name') : config('app.name') }}</title>
 

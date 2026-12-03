@@ -87,6 +87,7 @@ therefore a property of that group and of the middleware's position in it — fi
 | What the client requested | Layer | Headers present |
 |---|---|---|
 | A web response that enters the group — `GET /login` 200, and controller errors such as `abort(404)` or a thrown 500 (rendered inside the pipeline, so the rendered response unwinds back out through the middleware) | app — `SecurityHeaders` | **all six**: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, `Content-Security-Policy` (enforcing) or `Content-Security-Policy-Report-Only` (default), `Reporting-Endpoints: csp-endpoint="/csp-report"`, `Strict-Transport-Security: max-age=31536000; includeSubDomains` |
+| An **authenticated** `web` response — page HTML, `/livewire/{hash}/update` JSON, exports, attachment downloads, `/scope/fingerprint` | app — `NoStoreAuthenticatedResponses` (appended to `web` after `SecurityHeaders`); `$exceptions->respond()` repeats it for an authenticated early 403/404/419/429/500 (#2074) | all six **plus** `Cache-Control: private, no-store, max-age=0` (`App\Support\CacheHeaders::NO_STORE`, `set()` not `append()`). Guest non-Livewire responses keep Symfony's `no-cache, private`; Livewire component pages already carry Livewire's own `no-cache, must-revalidate, no-store, max-age=0, private` from `SupportDisablingBackButtonCache`. `/api/*` is #2046's surface and is not touched here |
 | A response rendered **before** `SecurityHeaders` runs — the auth `302 → /login`, an `AuthenticateSession` invalidation, a CSRF `419`, a `429`, a router-level `404`/`405`, and a `500` raised in an earlier pipe or during bootstrap | app — `SecurityHeaders` never ran, so `$exceptions->respond()` in `bootstrap/app.php` applies the same six headers with a **fresh** nonce (#2006) | **all six**. The nonce matches no tag: Laravel's default error page inlines two `<style>` blocks without one, so under `CSP_ENFORCING=true` the error page renders unstyled (report-only, the default, is unaffected) |
 | `GET /up` 200 | outside the `web` group **and** outside the exception path | **none of the six** |
 | `/api/*` | app — `api` group, where `SecurityHeaders` is **not** registered | `X-Request-Id` only (#1068). Deliberate exception: `GET /api/tickets/{ticket}/attachments/{attachment}` sets `Cache-Control: private, no-store, max-age=0`, `X-Content-Type-Options: nosniff` and `X-Frame-Options: DENY` itself (`TicketAttachmentController::DOWNLOAD_HEADERS`) — the inline jpg/jpeg/png/pdf attachment is the only browser-rendered document on the API, so XFO is the one header that does real work there |
@@ -98,6 +99,23 @@ nonce: `'unsafe-inline'` is gone from `script-src`/`style-src`; `'unsafe-eval'` 
 `style-src-attr 'unsafe-inline'` (phase 2 PR 1, #1352, after the `style=` migration) are gone;
 `connect-src` carries the OSRM/Nominatim origins from `config/map.php`; the mode switches via
 `config('csp.enforcing')` / `CSP_ENFORCING` (#1281, phase 1).
+
+#### Web cache control (#2074)
+
+The header above closes the on-disk / shared-proxy copy only. Chrome's bfcache restores a
+`no-store` document from memory (it evicts on a cookie change, and revoking a unit does not change
+one), and Livewire v4 keeps up to ten `wire:navigate` DOM snapshots in JS. `layouts/app.blade.php`
+therefore embeds `<meta name="scope-fingerprint">`, and `resources/js/scope-guard.js` probes
+`GET /scope/fingerprint` on `pageshow` (`persisted`) and `popstate` / the following
+`livewire:navigated`; a differing fingerprint or a JSON `401` reloads the page. The fingerprint is
+`ScopeFingerprint::for($user)` — a hash of the user id, the session unit and the
+`unit_hierarchy` cache version, which every `AccessService::clearCache()` / `clearAllCaches()`
+bumps on a user-unit sync or unit-tree edit. `POST /logout` also sends
+`Clear-Site-Data: "cache"`; that drops HTTP caches but **not** Livewire's in-memory snapshots,
+which is why the guard exists. Note that Livewire's own `SupportDisablingBackButtonCache`
+middleware already stamps `no-store` on a rendered component page — this app middleware is what
+covers the non-Livewire web responses (exports, file downloads, plain routes) and the exception
+path.
 
 > **Do not add `X-XSS-Protection`** — replaced by CSP. The old header is removed.
 
