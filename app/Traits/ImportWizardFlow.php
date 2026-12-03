@@ -696,7 +696,9 @@ trait ImportWizardFlow
      */
     private function rowCarriesActionKey(array $row): bool
     {
-        return isset($row['id']) || isset($row['pc_name']) || isset($row['n_code']);
+        // #2055: units identify by `full_path` (names are not unique), so a
+        // units row is actionable exactly when the importer emitted a path.
+        return isset($row['id']) || isset($row['pc_name']) || isset($row['n_code']) || isset($row['full_path']);
     }
 
     /**

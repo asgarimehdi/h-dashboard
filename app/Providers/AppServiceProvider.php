@@ -23,6 +23,7 @@ use App\Services\CacheInvalidationServiceInterface;
 use App\Services\Zabbix\ServiceZabbixClient;
 use App\Services\Zabbix\ZabbixClient;
 use App\Services\ZabbixService;
+use App\Support\UnitsImportPrivilege;
 use App\Support\VendorRouteGuard;
 use App\View\Components\AccessibleMenuItem;
 use App\View\Components\CspChoicesOffline;
@@ -35,6 +36,7 @@ use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Routing\Router;
 use Illuminate\Support\Facades\Blade;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
@@ -69,6 +71,19 @@ class AppServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        // #2055: the units import is a whole-tree write, not a scoped edit.
+        // One ability stands in for the owner decision "ministry/admin, not
+        // `organization` alone"; the route (`can:import-units`), the wizard
+        // component and the queued job all ask this same Gate, so the check
+        // cannot drift between them. It is a Gate, not a Spatie permission:
+        // a permission missing from a deployment's DB answers `false` and
+        // would silently lock every non-admin out (see UnitsImportPrivilege).
+        Gate::define('import-units', function (?User $user): bool {
+            return $user !== null
+                && $user->getAllPermissions()->contains('name', 'organization')
+                && UnitsImportPrivilege::allows($user);
+        });
+
         // #1729: Livewire funnels every server-side action (import previews,
         // global search, GIS, bulk ticket/hardware actions) through one update
         // endpoint. Its default route carries only the `web` group, so a single

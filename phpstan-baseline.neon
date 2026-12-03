@@ -2989,6 +2989,66 @@ parameters:
 			path: resources/views/livewire/units/chart.blade.php
 
 		-
+			message: '#^Method Livewire\\Component@anonymous/resources/views/livewire/units/import\-units/import\-units\.blade\.php\:10\:\:previewPage\(\) should return Illuminate\\Pagination\\LengthAwarePaginator\<int, array\<string, mixed\>\> but returns Illuminate\\Pagination\\LengthAwarePaginator\<int, non\-empty\-array\<string, mixed\>\>\.$#'
+			identifier: return.type
+			count: 1
+			path: resources/views/livewire/units/import-units/import-units.blade.php
+
+		-
+			message: '#^Method Livewire\\Component@anonymous/resources/views/livewire/units/import\-units/import\-units\.blade\.php\:10\:\:updatedCompareKey\(\) has parameter \$value with no type specified\.$#'
+			identifier: missingType.parameter
+			count: 1
+			path: resources/views/livewire/units/import-units/import-units.blade.php
+
+		-
+			message: '#^Property Livewire\\Component@anonymous/resources/views/livewire/units/import\-units/import\-units\.blade\.php\:10\:\:\$compareKey has no type specified\.$#'
+			identifier: missingType.property
+			count: 1
+			path: resources/views/livewire/units/import-units/import-units.blade.php
+
+		-
+			message: '#^Property Livewire\\Component@anonymous/resources/views/livewire/units/import\-units/import\-units\.blade\.php\:10\:\:\$file has no type specified\.$#'
+			identifier: missingType.property
+			count: 1
+			path: resources/views/livewire/units/import-units/import-units.blade.php
+
+		-
+			message: '#^Property Livewire\\Component@anonymous/resources/views/livewire/units/import\-units/import\-units\.blade\.php\:10\:\:\$importConfirmed has no type specified\.$#'
+			identifier: missingType.property
+			count: 1
+			path: resources/views/livewire/units/import-units/import-units.blade.php
+
+		-
+			message: '#^Property Livewire\\Component@anonymous/resources/views/livewire/units/import\-units/import\-units\.blade\.php\:10\:\:\$importResults has no type specified\.$#'
+			identifier: missingType.property
+			count: 1
+			path: resources/views/livewire/units/import-units/import-units.blade.php
+
+		-
+			message: '#^Property Livewire\\Component@anonymous/resources/views/livewire/units/import\-units/import\-units\.blade\.php\:10\:\:\$messages has no type specified\.$#'
+			identifier: missingType.property
+			count: 1
+			path: resources/views/livewire/units/import-units/import-units.blade.php
+
+		-
+			message: '#^Property Livewire\\Component@anonymous/resources/views/livewire/units/import\-units/import\-units\.blade\.php\:10\:\:\$rules has no type specified\.$#'
+			identifier: missingType.property
+			count: 1
+			path: resources/views/livewire/units/import-units/import-units.blade.php
+
+		-
+			message: '#^Property Livewire\\Component@anonymous/resources/views/livewire/units/import\-units/import\-units\.blade\.php\:10\:\:\$selectedAction has no type specified\.$#'
+			identifier: missingType.property
+			count: 1
+			path: resources/views/livewire/units/import-units/import-units.blade.php
+
+		-
+			message: '#^Property Livewire\\Component@anonymous/resources/views/livewire/units/import\-units/import\-units\.blade\.php\:10\:\:\$showPreview has no type specified\.$#'
+			identifier: missingType.property
+			count: 1
+			path: resources/views/livewire/units/import-units/import-units.blade.php
+
+		-
 			message: '#^Method Livewire\\Component@anonymous/resources/views/livewire/units/index\.blade\.php\:18\:\:determineRegionId\(\) has no return type specified\.$#'
 			identifier: missingType.return
 			count: 1
