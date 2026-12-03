@@ -65,6 +65,14 @@ class UnitsImport extends AbstractImportPipeline implements ToCollection, WithCu
 {
     use PersianNormalizer;
 
+    /**
+     * Queued creates, extended with the tree coordinates the parent-id
+     * reservation needs before the bulk insert.
+     *
+     * @var list<array{data: array<string, mixed>, row: int, path: string, parent_path: string|null, depth: int}>
+     */
+    protected array $pendingCreates = [];
+
     /** Columns the importer actually writes (id/timestamps excluded). */
     private const WRITE_FIELDS = [
         'name',

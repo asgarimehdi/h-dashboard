@@ -5,6 +5,7 @@ namespace Tests\Support\Concerns;
 use App\Support\Backup\TableRegistry;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\URL;
 use Illuminate\Support\Str;
 use RuntimeException;
 use ZipArchive;
@@ -23,6 +24,27 @@ trait InteractsWithBackupFiles
      * Root of this test's private storage path, when one is in use.
      */
     protected ?string $isolatedStorageRoot = null;
+
+    /**
+     * A signed URL for one of the two backup download routes (issue #2049).
+     *
+     * Mirrors what the page mints — a relative signature with a 60-minute
+     * expiry (`signed:relative` on the route, `absolute: false` here) — but is
+     * built independently of `App\Support\SignedDownload`, so a regression in
+     * the production helper cannot make these route tests pass.
+     *
+     * @param  array<string, string>  $parameters
+     * @param  int  $expiresInMinutes  negative for an already-expired link
+     */
+    protected function signedBackupUrl(string $route, array $parameters = [], int $expiresInMinutes = 60): string
+    {
+        return URL::temporarySignedRoute(
+            $route,
+            now()->addMinutes($expiresInMinutes),
+            $parameters,
+            absolute: false,
+        );
+    }
 
     /**
      * Point `storage_path()` at a directory only this test can see.

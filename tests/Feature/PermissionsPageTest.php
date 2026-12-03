@@ -6,6 +6,7 @@ use App\Models\User;
 use Database\Seeders\PermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Session;
 use Livewire\Livewire;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
@@ -38,6 +39,10 @@ beforeEach(function () {
         'password' => Hash::make('password'),
     ]);
     $this->user->units()->attach($this->unit->id, ['role' => 'staff', 'is_primary' => true]);
+
+    // #2047/#2075: these tests target permission behaviour, not the step-up
+    // gate; the #2075 block below clears this when it exercises the gate.
+    $this->confirmedPasswordSession();
 });
 
 test('guest is redirected from permissions page', function () {
@@ -172,4 +177,120 @@ test('#1921: no one can delete or rename the manage_roles gate', function () {
         ->assertForbidden();
 
     $this->assertDatabaseHas('permissions', ['id' => $gate->id, 'name' => 'manage_roles']);
+});
+
+/*
+ * ---------------------------------------------------------------------------
+ * Issue #2075 — step-up authentication on permission CRUD (owner decision #3)
+ * ---------------------------------------------------------------------------
+ * `createPermission` is always gated; `updatePermission` only when the NAME
+ * changes (the access identity), never for a label-only edit. Deleting a
+ * permission stays ungated (owner decision #4 — it takes privilege away).
+ */
+test('#2075: createPermission asks for the password before writing when the session is not confirmed', function () {
+    Session::forget('auth.password_confirmed_at');
+
+    ['user' => $admin] = $this->createUserWithUnit(['manage_roles'], 'admin');
+
+    Livewire::actingAs($admin)->test('permissions/index')
+        ->set('name', 'gated-permission')
+        ->set('label', 'دسترسی گیت شده')
+        ->call('createPermission')
+        ->assertSet('showPasswordConfirmModal', true);
+
+    $this->assertDatabaseMissing('permissions', ['name' => 'gated-permission']);
+});
+
+test('#2075: confirming through the modal writes the permission', function () {
+    Session::forget('auth.password_confirmed_at');
+
+    ['user' => $admin] = $this->createUserWithUnit(['manage_roles'], 'admin');
+
+    $component = Livewire::actingAs($admin)->test('permissions/index')
+        ->set('name', 'confirmed-permission')
+        ->set('label', 'دسترسی تایید شده')
+        ->call('createPermission')
+        ->assertSet('showPasswordConfirmModal', true);
+
+    $this->assertDatabaseMissing('permissions', ['name' => 'confirmed-permission']);
+
+    $component
+        ->set('confirmPassword', 'password')
+        ->call('confirmPermissionSave')
+        ->assertHasNoErrors()
+        ->assertSet('showPasswordConfirmModal', false);
+
+    $this->assertDatabaseHas('permissions', ['name' => 'confirmed-permission']);
+    expect(session('auth.password_confirmed_at'))->not->toBeNull();
+});
+
+test('#2075: a permission rename is blocked without confirmation and applied with it', function () {
+    Session::forget('auth.password_confirmed_at');
+
+    ['user' => $admin] = $this->createUserWithUnit(['manage_roles'], 'admin');
+    $calendar = Permission::findByName('calendar');
+
+    Livewire::actingAs($admin)->test('permissions/index')
+        ->call('editPermission', $calendar->id)
+        ->set('name', 'calendarrenamed')
+        ->call('updatePermission')
+        ->assertSet('showPasswordConfirmModal', true);
+
+    $this->assertDatabaseHas('permissions', ['id' => $calendar->id, 'name' => 'calendar']);
+
+    Livewire::actingAs($admin)->test('permissions/index')
+        ->call('editPermission', $calendar->id)
+        ->set('name', 'calendarrenamed')
+        ->set('confirmPassword', 'password')
+        ->call('updatePermission')
+        ->assertHasNoErrors();
+
+    $this->assertDatabaseHas('permissions', ['id' => $calendar->id, 'name' => 'calendarrenamed']);
+});
+
+test('#2075: a label-only permission edit is not gated', function () {
+    Session::forget('auth.password_confirmed_at');
+
+    ['user' => $admin] = $this->createUserWithUnit(['manage_roles'], 'admin');
+    $calendar = Permission::findByName('calendar');
+
+    Livewire::actingAs($admin)->test('permissions/index')
+        ->call('editPermission', $calendar->id)
+        ->set('label', 'برچسب تازه')
+        ->call('updatePermission')
+        ->assertHasNoErrors()
+        ->assertSet('showPasswordConfirmModal', false);
+
+    expect($calendar->fresh()->label)->toBe('برچسب تازه');
+    expect($calendar->fresh()->name)->toBe('calendar');
+});
+
+test('#2075: deleting a permission is not gated', function () {
+    Session::forget('auth.password_confirmed_at');
+
+    ['user' => $admin] = $this->createUserWithUnit(['manage_roles'], 'admin');
+    $unused = Permission::create(['name' => 'ungated_delete', 'label' => 'حذف بدون گیت']);
+
+    Livewire::actingAs($admin)->test('permissions/index')
+        ->call('delete', $unused->id)
+        ->assertSet('showPasswordConfirmModal', false);
+
+    $this->assertDatabaseMissing('permissions', ['id' => $unused->id]);
+});
+
+test('#2075: a confirmation older than password_timeout prompts again', function () {
+    Session::put(
+        'auth.password_confirmed_at',
+        time() - (int) config('auth.password_timeout', 10800) - 60
+    );
+
+    ['user' => $admin] = $this->createUserWithUnit(['manage_roles'], 'admin');
+
+    Livewire::actingAs($admin)->test('permissions/index')
+        ->set('name', 'stale-permission')
+        ->set('label', 'دسترسی کهنه')
+        ->call('createPermission')
+        ->assertSet('showPasswordConfirmModal', true);
+
+    $this->assertDatabaseMissing('permissions', ['name' => 'stale-permission']);
 });

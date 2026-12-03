@@ -257,10 +257,24 @@ Route::middleware('auth')->group(function () {
 //
 // دانلود یک GET ساده است: Livewire نمی‌تواند فایل برگرداند، پس دکمه‌ها
 // `<a href>` هستند (نه `wire:click`) و پاسخ یک `BinaryFileResponse` است.
+//
+// #2049 — a bare GET is a CSRF-free trigger: any page an admin's browser
+// visits can navigate to it and start a full dump. Both routes therefore also
+// require a signed URL, minted by the backup page on every render with the
+// shared `App\Support\SignedDownload::url()` helper (relative, so a host/proxy
+// mismatch cannot 403 a legitimate admin, #855). The signature
+// expires after 60 minutes. `signed:relative` is the FIRST layer; `role:admin`,
+// `assertAdmin()` and `throttle:web-downloads` all stay.
+//
+// Known, accepted trade-off (owner decision): `throttle` runs before `signed`
+// (Kernel middleware priority), so an unsigned request still spends the
+// caller's own 10/min budget — a light self-DoS, never another user's.
 Route::middleware(['auth', 'role:admin', 'throttle:web-downloads'])->group(function () {
     Route::get('/tools/backup/full', [BackupController::class, 'full'])
+        ->middleware('signed:relative')
         ->name('backup.full');
     Route::get('/tools/backup/table/{table}', [BackupController::class, 'table'])
+        ->middleware('signed:relative')
         ->name('backup.table');
 });
 

@@ -11,6 +11,8 @@ use Spatie\Permission\Models\Permission;
 return new class extends Component
 {
     use ClampsPageSize;
+    // #2075: the shared step-up gate from #2047 (never a second mechanism).
+    use \App\Traits\ConfirmsPassword;
     use PersianNormalizer;
     use Toast;
     use WithPagination;
@@ -116,6 +118,19 @@ return new class extends Component
             ],
         ]);
 
+        // #2075: minting a permission name is a positive delta (a name a gate
+        // may later match), so it is always gated — after validation, before
+        // the row is written.
+        if (! $this->passwordConfirmedRecently()) {
+            if ($this->confirmPassword === '') {
+                $this->openPasswordConfirmation();
+
+                return;
+            }
+
+            $this->verifyPasswordConfirmation();
+        }
+
         Permission::create(['name' => $this->name, 'label' => $this->label]);
 
         $this->success("$this->label ایجاد شد ", 'با موفقیت', position: 'toast-bottom');
@@ -169,6 +184,19 @@ return new class extends Component
         // Issue #1823: a NAME change rewrites the holders' derived token
         // abilities; a label-only edit must not log anyone out.
         $nameChanged = $this->name !== $permission->name;
+
+        // #2075 (owner decision #3): only a rename that changes the access
+        // identity is gated. A label-only edit has no access effect.
+        if ($nameChanged && ! $this->passwordConfirmedRecently()) {
+            if ($this->confirmPassword === '') {
+                $this->openPasswordConfirmation();
+
+                return;
+            }
+
+            $this->verifyPasswordConfirmation();
+        }
+
         $holderIds = $nameChanged ? $this->permissionHolderIds($permission) : [];
 
         try {
@@ -183,6 +211,20 @@ return new class extends Component
         } catch (\Exception $e) {
             $this->error('خطا در ویرایش', position: 'toast-bottom');
         }
+    }
+
+    /**
+     * #2075: the confirmation modal re-runs the save path it interrupted.
+     */
+    public function confirmPermissionSave(): void
+    {
+        if ($this->editingId !== null) {
+            $this->updatePermission();
+
+            return;
+        }
+
+        $this->createPermission();
     }
 
     /**
@@ -329,5 +371,29 @@ return new class extends Component
                 <x-button label="بستن" icon="o-x-mark" wire:click="clear" class="btn-default pl-6" spinner/>
             </div>
         </x-form>
+    </x-modal>
+
+    {{-- #2075: creating or renaming a permission changes the access identity,
+         so it requires the acting user's password again. The gate lives in
+         createPermission()/updatePermission(), not in this markup. --}}
+    <x-modal wire:model="showPasswordConfirmModal" title="تأیید رمز عبور" persistent separator>
+        <p class="text-sm opacity-70 mb-3">
+            این تغییر سطح دسترسی را تغییر می‌دهد. برای ادامه، رمز عبور حساب خود را دوباره وارد کنید.
+        </p>
+
+        <x-input
+            label="رمز عبور"
+            type="password"
+            wire:model="confirmPassword"
+            icon="o-key"
+            autocomplete="current-password"
+        />
+
+        @error('confirmPassword') <span class="text-error text-sm">{{ $message }}</span> @enderror
+
+        <x-slot:actions>
+            <x-button label="تأیید و ذخیره" icon="o-check" class="btn-primary" wire:click="confirmPermissionSave" spinner />
+            <x-button label="لغو" icon="o-x-mark" class="btn-ghost" wire:click="cancelPasswordConfirmation" />
+        </x-slot:actions>
     </x-modal>
 </div>
