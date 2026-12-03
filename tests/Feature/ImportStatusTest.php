@@ -87,4 +87,89 @@ class ImportStatusTest extends TestCase
         ImportStatus::release($userId, $token);
         $this->assertFalse(ImportStatus::claimHeldBy($userId, $token));
     }
+
+    /**
+     * #2078: a published result says the rows are committed. The browser
+     * needs that distinction for the post-commit warning path.
+     */
+    public function test_publish_marks_the_result_as_committed(): void
+    {
+        $userId = 4246;
+        $token = '4246-done';
+
+        ImportStatus::publish($userId, $token, [
+            'created' => 2,
+            'updated' => 1,
+            'skipped' => 3,
+            'errors' => [],
+        ]);
+
+        $result = ImportStatus::read($userId, $token);
+
+        $this->assertNotNull($result);
+        $this->assertSame('done', $result['state']);
+        $this->assertTrue($result['committed']);
+        $this->assertSame([], $result['warnings']);
+    }
+
+    /**
+     * #2078 (owner decision): `failed()` may run after the commit — a
+     * post-commit side effect, or a worker that died late. It must never
+     * rewrite the committed success the browser is already polling.
+     */
+    public function test_publish_failure_never_overwrites_a_committed_result(): void
+    {
+        $userId = 4247;
+        $token = '4247-done';
+
+        ImportStatus::publish($userId, $token, [
+            'created' => 4,
+            'updated' => 0,
+            'skipped' => 0,
+            'errors' => [],
+        ]);
+
+        ImportStatus::publishFailure($userId, $token, 'cleanup failed after commit');
+
+        $result = ImportStatus::read($userId, $token);
+
+        $this->assertNotNull($result);
+        $this->assertSame('done', $result['state']);
+        $this->assertTrue($result['committed']);
+        $this->assertSame(4, $result['created']);
+        $this->assertArrayNotHasKey('error', $result);
+    }
+
+    /**
+     * #2078: post-commit warnings are attached to the success, and can never
+     * turn a failed result into a success.
+     */
+    public function test_publish_warnings_only_attaches_to_a_committed_result(): void
+    {
+        $userId = 4248;
+        $doneToken = '4248-done';
+        $failedToken = '4248-failed';
+
+        ImportStatus::publish($userId, $doneToken, [
+            'created' => 1,
+            'updated' => 0,
+            'skipped' => 0,
+            'errors' => [],
+        ]);
+        ImportStatus::publishWarnings($userId, $doneToken, ['فایل موقت پاک نشد.']);
+        ImportStatus::publishWarnings($userId, $doneToken, ['قفل ایمپورت آزاد نشد.']);
+
+        $done = ImportStatus::read($userId, $doneToken);
+        $this->assertSame(
+            ['فایل موقت پاک نشد.', 'قفل ایمپورت آزاد نشد.'],
+            $done['warnings'] ?? null
+        );
+
+        ImportStatus::publishFailure($userId, $failedToken, 'boom');
+        ImportStatus::publishWarnings($userId, $failedToken, ['نباید اضافه شود.']);
+
+        $failed = ImportStatus::read($userId, $failedToken);
+        $this->assertSame('failed', $failed['state']);
+        $this->assertArrayNotHasKey('warnings', $failed);
+    }
 }

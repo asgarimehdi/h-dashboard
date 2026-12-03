@@ -464,6 +464,15 @@ trait ImportWizardFlow
             $this->importStats['errors'],
         ), 'موفقیت');
 
+        // #2078: the rows are committed, but a post-commit side effect may
+        // have failed. Keep the success and add the warning instead of
+        // pretending the whole import failed.
+        $warnings = $result['warnings'] ?? [];
+
+        if (is_array($warnings) && $warnings !== []) {
+            $this->warning(implode(' | ', $warnings), 'ایمپورت انجام شد، با هشدار');
+        }
+
         // #1194: per-row errors were surfaced nowhere — the browser only ever
         // saw the "in progress" toast. Show the first few of them.
         $errorMessages = $result['error_messages'] ?? [];

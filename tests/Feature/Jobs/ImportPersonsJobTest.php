@@ -11,6 +11,7 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
@@ -411,7 +412,8 @@ class ImportPersonsJobTest extends TestCase
 
         $result = ImportStatus::read($user->id, $token);
         $this->assertSame('failed', $result['state']);
-        $this->assertSame('boom', $result['error']);
+        $this->assertStringContainsString('boom', (string) $result['error']);
+        $this->assertStringContainsString('آپلود دوبارهٔ همین فایل امن است', (string) $result['error']);
         $this->assertTrue(ImportStatus::claim($user->id, 'next-token'));
     }
 
@@ -445,6 +447,131 @@ class ImportPersonsJobTest extends TestCase
             Person::query()->whereIn('n_code', ['9000000120', '9000000121'])->count()
         );
         Storage::disk('local')->assertMissing('imports/mixed-persons.csv');
+    }
+
+    /**
+     * #2078: once `Excel::import()` returns the rows are committed. A failure
+     * in a post-commit side effect (here, deleting the stored sheet) must not
+     * turn the published result into a failure — the browser would say the
+     * import failed while the rows are already visible.
+     */
+    public function test_a_post_commit_cleanup_failure_keeps_the_committed_success(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['manage_personnel']);
+
+        $token = 'post-commit-cleanup';
+        $this->assertTrue(ImportStatus::claim($user->id, $token));
+
+        Storage::disk('local')->put(
+            'imports/post-commit-cleanup.csv',
+            $this->personsCsv('9000000140', $unit->id)
+        );
+
+        $this->failStoredSheetDeletion();
+
+        Log::spy();
+
+        (new ImportPersonsJob(
+            path: 'imports/post-commit-cleanup.csv',
+            compareKey: 'n_code',
+            selectedActions: ['row_2' => 'create'],
+            accessibleUnitIds: [$unit->id],
+            userId: $user->id,
+            statusToken: $token,
+        ))->handle();
+
+        $this->assertDatabaseHas('persons', ['n_code' => '9000000140', 'u_id' => $unit->id]);
+
+        $result = ImportStatus::read($user->id, $token);
+        $this->assertNotNull($result);
+        $this->assertSame('done', $result['state']);
+        $this->assertTrue($result['committed']);
+        $this->assertSame(1, $result['created']);
+        $this->assertNotEmpty($result['warnings'] ?? []);
+        $this->assertTrue(ImportStatus::claim($user->id, 'next-token'));
+
+        Log::shouldHaveReceived('warning')
+            ->once()
+            ->withArgs(fn (string $message, array $context) => str_contains($message, 'post-commit sheet cleanup failed'));
+    }
+
+    /**
+     * #2078: the Person counterpart of the hardware atomicity guard. The whole
+     * sheet is one transaction (`excel.transactions.handler = db`), so a
+     * failure in `afterFlush()` (the primary-unit sync) must roll the person
+     * update back. The job then reports a non-committed failure with the
+     * re-upload hint from the owner decision.
+     */
+    public function test_person_import_rolls_back_the_sheet_when_the_primary_unit_sync_fails(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['manage_personnel']);
+
+        $target = Unit::factory()->create();
+        $user->units()->attach($target->id, ['role' => 'staff', 'is_primary' => false]);
+
+        $person = $user->person;
+        $originalName = $person->f_name;
+        $originalUnitId = (int) $person->u_id;
+
+        $token = 'primary-sync-failure';
+        $this->assertTrue(ImportStatus::claim($user->id, $token));
+
+        Storage::disk('local')->put(
+            'imports/primary-sync.csv',
+            "n_code\tf_name\tl_name\tt_id\te_id\ts_id\tr_id\tu_id\n"
+            ."{$user->n_code}\tنام جدید\t{$person->l_name}\t1\t1\t1\t1\t{$target->id}\n"
+        );
+
+        DB::connection()->beforeExecuting(function (string $query): void {
+            if (preg_match('/^update\s+"?user_units"?/i', $query)) {
+                throw new \RuntimeException('forced primary-unit sync failure');
+            }
+        });
+
+        $job = new ImportPersonsJob(
+            path: 'imports/primary-sync.csv',
+            compareKey: 'n_code',
+            selectedActions: ['row_2' => 'update'],
+            accessibleUnitIds: [$unit->id, $target->id],
+            userId: $user->id,
+            statusToken: $token,
+        );
+
+        $failure = null;
+
+        try {
+            $job->handle();
+        } catch (\Throwable $exception) {
+            $failure = $exception;
+        }
+
+        $this->assertNotNull($failure, 'the forced primary-unit failure must surface');
+        $job->failed($failure);
+
+        // The person update from the sheet was rolled back with the sheet.
+        $fresh = $person->fresh();
+        $this->assertSame($originalName, $fresh->f_name);
+        $this->assertSame($originalUnitId, (int) $fresh->u_id);
+
+        // The pivot was not switched either.
+        $this->assertSame(
+            $unit->id,
+            (int) DB::table('user_units')
+                ->where('user_id', $user->id)
+                ->where('is_primary', true)
+                ->value('unit_id')
+        );
+
+        // #1759: a failed run keeps the sheet for diagnosis.
+        Storage::disk('local')->assertExists('imports/primary-sync.csv');
+
+        $result = ImportStatus::read($user->id, $token);
+        $this->assertNotNull($result);
+        $this->assertSame('failed', $result['state']);
+        $this->assertFalse($result['committed']);
+        $this->assertStringContainsString('forced primary-unit sync failure', (string) $result['error']);
+        $this->assertStringContainsString('آپلود دوبارهٔ همین فایل امن است', (string) $result['error']);
+        $this->assertTrue(ImportStatus::claim($user->id, 'next-token'));
     }
 
     public function test_job_bumps_hr_cache_namespaces_exactly_once(): void

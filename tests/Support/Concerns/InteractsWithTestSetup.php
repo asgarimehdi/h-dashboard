@@ -11,9 +11,11 @@ use Database\Factories\EstekhdamFactory;
 use Database\Factories\RadifFactory;
 use Database\Factories\SematFactory;
 use Database\Factories\TahsilFactory;
+use Illuminate\Filesystem\FilesystemAdapter;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Session;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
 trait InteractsWithTestSetup
@@ -95,6 +97,28 @@ trait InteractsWithTestSetup
     protected function createHardware(array $data = []): Hardware
     {
         return Hardware::factory()->create($data);
+    }
+
+    /**
+     * #2078: make the local disk's `delete()` throw, so the post-commit
+     * cleanup path can be exercised without losing the stored sheet.
+     *
+     * `Storage::partialMock()` is not usable here: it builds a fresh Mockery
+     * mock without the manager's container, so even proxied `path()` calls
+     * fail. Wrapping the real driver in a throwing adapter keeps every other
+     * disk method intact.
+     */
+    protected function failStoredSheetDeletion(): void
+    {
+        $disk = Storage::disk('local');
+
+        Storage::set('local', new class($disk->getDriver(), $disk->getAdapter(), $disk->getConfig()) extends FilesystemAdapter
+        {
+            public function delete($paths)
+            {
+                throw new \RuntimeException('forced delete failure');
+            }
+        });
     }
 
     /**
