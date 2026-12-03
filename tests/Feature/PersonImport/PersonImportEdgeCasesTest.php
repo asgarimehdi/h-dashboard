@@ -875,4 +875,144 @@ class PersonImportEdgeCasesTest extends TestCase
 
         @unlink($file);
     }
+
+    /**
+     * #2024: `loadExistingRecords()` reads the n_code witnesses before the
+     * confirm pass; another writer can insert the same n_code in between.
+     * `ON CONFLICT (n_code) DO NOTHING` must skip only that row, keep the rest
+     * of the sheet, and report it per row instead of rolling the sheet back.
+     */
+    public function test_a_concurrent_n_code_insert_skips_only_the_conflicting_row(): void
+    {
+        $nCode = '8888888888';
+        $valid = '8888888889';
+
+        $import = new class($this->unit, $this->semat, $this->tahsil, $this->estekhdam, $this->radif, $nCode) extends PersonImport
+        {
+            public function __construct(
+                private Unit $unit,
+                private Semat $semat,
+                private Tahsil $tahsil,
+                private Estekhdam $estekhdam,
+                private Radif $radif,
+                private string $raceNCode,
+            ) {
+                parent::__construct();
+            }
+
+            protected function loadExistingRecords(array $dataByRow): void
+            {
+                parent::loadExistingRecords($dataByRow);
+
+                // The witness query has already run; this row is invisible to it.
+                Person::create([
+                    'n_code' => $this->raceNCode,
+                    'f_name' => 'Concurrent',
+                    'l_name' => 'Writer',
+                    't_id' => $this->tahsil->id,
+                    'e_id' => $this->estekhdam->id,
+                    's_id' => $this->semat->id,
+                    'r_id' => $this->radif->id,
+                    'u_id' => $this->unit->id,
+                ]);
+            }
+        };
+
+        $import->setAccessibleUnitIds([$this->unit->id]);
+        $import->setSelectedActions(['row_2' => 'create', 'row_3' => 'create']);
+
+        $file = $this->csv([
+            $this->personRow($nCode),
+            $this->personRow($valid, 'حسن', 'کریمی'),
+        ]);
+
+        Excel::import($import, $file);
+
+        $results = $import->getImportResults();
+
+        $this->assertSame(1, $results['created']);
+        $this->assertSame(1, $results['skipped']);
+        $this->assertCount(1, $results['errors']);
+        $this->assertSame(2, $results['errors'][0]['row']);
+        $this->assertSame(
+            "کد ملی {$nCode} هم‌زمان توسط کاربر دیگری ثبت شد؛ این ردیف ایجاد نشد.",
+            $results['errors'][0]['error'],
+        );
+
+        // The concurrent row is neither duplicated nor overwritten.
+        $this->assertSame(1, Person::where('n_code', $nCode)->count());
+        $this->assertSame('Concurrent', Person::where('n_code', $nCode)->value('f_name'));
+        $this->assertSame(1, Person::where('n_code', $valid)->count());
+
+        @unlink($file);
+    }
+
+    /**
+     * #2024 (P2=b): a conflicting n_code that now lives outside the operator's
+     * scope is reported as out-of-scope, not as a race. The branch is reached
+     * by calling `insertCreateChunk()` directly so the test does not depend on
+     * the preview rejection (#1828).
+     */
+    public function test_conflict_with_an_out_of_scope_person_is_reported_as_out_of_scope(): void
+    {
+        $foreignUnit = Unit::create(['name' => 'واحد خارج از دسترس']);
+        $nCode = '7777777777';
+
+        Person::create([
+            'n_code' => $nCode,
+            'f_name' => 'محرم',
+            'l_name' => 'خارجی',
+            't_id' => $this->tahsil->id,
+            'e_id' => $this->estekhdam->id,
+            's_id' => $this->semat->id,
+            'r_id' => $this->radif->id,
+            'u_id' => $foreignUnit->id,
+        ]);
+
+        $import = new class extends PersonImport
+        {
+            /**
+             * @param  list<array{data: array<string, mixed>, row: int}>  $chunk
+             */
+            public function runCreateChunk(array $chunk): void
+            {
+                $this->importResults['created'] = count($chunk);
+                $this->insertCreateChunk($chunk);
+            }
+        };
+
+        $import->setAccessibleUnitIds([$this->unit->id]);
+
+        $import->runCreateChunk([[
+            'data' => [
+                'n_code' => $nCode,
+                'f_name' => 'دستکاری',
+                'l_name' => 'شده',
+                't_id' => $this->tahsil->id,
+                'e_id' => $this->estekhdam->id,
+                's_id' => $this->semat->id,
+                'r_id' => $this->radif->id,
+                'u_id' => $this->unit->id,
+            ],
+            'row' => 2,
+        ]]);
+
+        $results = $import->getImportResults();
+
+        $this->assertSame(0, $results['created']);
+        $this->assertSame(1, $results['skipped']);
+        $this->assertCount(1, $results['errors']);
+        $this->assertSame(2, $results['errors'][0]['row']);
+        $this->assertSame(
+            "کد ملی {$nCode} در واحدی خارج از دسترس شما ثبت شده است؛ این ردیف ایجاد نشد.",
+            $results['errors'][0]['error'],
+        );
+
+        $this->assertDatabaseHas('persons', [
+            'n_code' => $nCode,
+            'f_name' => 'محرم',
+            'u_id' => $foreignUnit->id,
+        ]);
+        $this->assertDatabaseMissing('persons', ['f_name' => 'دستکاری']);
+    }
 }

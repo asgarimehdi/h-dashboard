@@ -50,7 +50,13 @@ abstract class AbstractImportPipeline
      */
     protected array $previewErrorMessages = [];
 
-    /** @var list<array<string, mixed>> */
+    /**
+     * Queued creates. `row` is the sheet row number, so a write that loses a
+     * race at flush time can be reported per row (#2024); Hardware also
+     * carries `changes` for its audit trail.
+     *
+     * @var list<array{data: array<string, mixed>, row: int, changes?: array<string, mixed>}>
+     */
     protected array $pendingCreates = [];
 
     /** @var list<array<string, mixed>> */
