@@ -1240,12 +1240,16 @@ class UnitsIndexLivewireTest extends TestCase
         $this->actingAs($user);
 
         // The factory unit carries no region/type, so determineUserLevel()
-        // leaves userUnitLevel null — the parent query narrows by nothing and
-        // every seeded type-4 unit becomes a dropdown row.
-        Unit::factory()->count(200)->create(['unit_type_id' => 4]);
+        // leaves userUnitLevel null — the parent query narrows by nothing.
+        // #2044: give every row the same searchable name so the capped picker
+        // really builds an option list (20 of the 200) while the modal is open;
+        // the snapshot must stay light either way.
+        Unit::factory()->count(200)->create(['unit_type_id' => 4, 'name' => 'والد شماره تست']);
 
         $component = Livewire::test('units.index')
+            ->call('openModalForCreate')
             ->set('unit_type_id', 5)
+            ->set('parentSearch', 'والد شماره')
             ->assertOk();
 
         $data = $component->snapshot['data'];
@@ -1281,8 +1285,12 @@ class UnitsIndexLivewireTest extends TestCase
         $allowedTwo = Unit::create(['name' => 'والد مجاز ب', 'unit_type_id' => 4]);
         $notAllowed = Unit::create(['name' => 'والد فرام مجاز', 'unit_type_id' => 3]);
 
+        // #2044: the picker only builds options with the modal open and a
+        // 2+ character term; both allowed rows share the searched word.
         $component = Livewire::test('units.index')
+            ->call('openModalForCreate')
             ->set('unit_type_id', 5)
+            ->set('parentSearch', 'والد')
             ->assertOk();
 
         // x-select renders one <option value="…"> per parent candidate. The
@@ -1484,7 +1492,10 @@ class UnitsIndexLivewireTest extends TestCase
         // Type 3 is not an allowed parent of type 5 — it must never leak in.
         Unit::factory()->create(['unit_type_id' => 3, 'name' => 'معاونت غیرمجاز']);
 
-        $component = Livewire::test('units.index')->set('unit_type_id', 5);
+        $component = Livewire::test('units.index')
+            ->call('openModalForCreate')
+            ->set('unit_type_id', 5)
+            ->set('parentSearch', 'شبکه');
 
         $this->assertSame(
             [[$networkOne->id, 'شبکه الف'], [$networkTwo->id, 'شبکه ب']],
@@ -1493,7 +1504,7 @@ class UnitsIndexLivewireTest extends TestCase
         );
 
         // Type 22 only allows type 22 (the seeded self-reference).
-        $component->set('unit_type_id', 22);
+        $component->set('unit_type_id', 22)->set('parentSearch', 'ستادی');
 
         $this->assertSame(
             [[$staffOne->id, 'ستادی الف'], [$staffTwo->id, 'ستادی ب']],
@@ -1512,7 +1523,9 @@ class UnitsIndexLivewireTest extends TestCase
 
         $fallback = Livewire::test('units.index')
             ->assertSet('userUnitLevel', 'ministry')
-            ->set('unit_type_id', 5);
+            ->call('openModalForCreate')
+            ->set('unit_type_id', 5)
+            ->set('parentSearch', 'وزارت');
 
         $this->assertSame(
             [[1, 'وزارت']],
@@ -1534,7 +1547,10 @@ class UnitsIndexLivewireTest extends TestCase
         $first = Unit::factory()->create(['unit_type_id' => 4, 'name' => 'شبکه رندر الف']);
         $second = Unit::factory()->create(['unit_type_id' => 4, 'name' => 'شبکه رندر ب']);
 
-        $component = Livewire::test('units.index')->set('unit_type_id', 5);
+        $component = Livewire::test('units.index')
+            ->call('openModalForCreate')
+            ->set('unit_type_id', 5)
+            ->set('parentSearch', 'شبکه');
 
         foreach ([$first, $second] as $parent) {
             $component->assertSeeHtml('value="'.$parent->id.'" >'.$parent->name.'</option>');
@@ -1547,6 +1563,210 @@ class UnitsIndexLivewireTest extends TestCase
             2 + 1,
             substr_count($select, '<option'),
             'one <option> per parent row, plus the placeholder'
+        );
+    }
+
+    // ==================== #2044: the parent picker is modal-gated, searched and capped ====================
+
+    /**
+     * #2044: the modal slot renders on every request, so before the gate the
+     * parent query ran on every list/search/pagination round-trip. With the
+     * modal closed it must not touch `units` at all — even if a stale type and
+     * search term are still in component state.
+     */
+    public function test_modal_closed_list_round_trip_runs_no_parent_query(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['organization']);
+        $this->actingAs($user);
+        Unit::factory()->create(['unit_type_id' => 4, 'name' => 'والد شماره یک']);
+
+        $component = Livewire::test('units.index')
+            ->set('unit_type_id', 5)
+            ->set('parentSearch', 'والد')
+            ->assertSet('modal', false);
+
+        $parentQueries = [];
+        DB::listen(function ($query) use (&$parentQueries): void {
+            // `name_folded` is the parent picker's search column; the list
+            // query searches plain `name`.
+            if (str_contains($query->sql, 'name_folded')) {
+                $parentQueries[] = $query->sql;
+            }
+        });
+
+        // A real list round-trip: a search keystroke, then pagination.
+        $component->set('search', 'بهداشت')->call('setPage', 2)->assertOk();
+
+        $this->assertSame([], $parentQueries, 'the parent picker must not query units while the modal is closed');
+    }
+
+    /**
+     * #2044: with the modal open the picker is still search-gated — no term
+     * (or a single character) means no query and no options.
+     */
+    public function test_parent_picker_offers_nothing_until_a_search_term_is_typed(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['organization']);
+        $this->actingAs($user);
+
+        $parent = Unit::factory()->create(['unit_type_id' => 4, 'name' => 'والد بدون جست‌وجو']);
+
+        $component = Livewire::test('units.index')
+            ->call('openModalForCreate')
+            ->set('unit_type_id', 5)
+            ->assertSet('parentSearch', '');
+
+        $this->assertCount(0, $component->instance()->parentUnits());
+        $component->assertDontSeeHtml('value="'.$parent->id.'" >'.$parent->name.'</option>');
+
+        $parentQueries = [];
+        DB::listen(function ($query) use (&$parentQueries): void {
+            if (str_contains($query->sql, 'name_folded')) {
+                $parentQueries[] = $query->sql;
+            }
+        });
+
+        // One character is below the gate; the re-render must not query.
+        $component->set('parentSearch', 'و')->assertOk();
+
+        $this->assertCount(0, $component->instance()->parentUnits());
+        $this->assertSame([], $parentQueries, 'a term below the gate must not run the parent query');
+    }
+
+    /**
+     * #2044: a 2+ character term returns at most `PARENT_SEARCH_LIMIT` (20)
+     * rows, and every one of them matches the term.
+     */
+    public function test_parent_picker_search_is_capped_at_twenty_rows(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['organization']);
+        $this->actingAs($user);
+
+        for ($i = 1; $i <= 25; $i++) {
+            Unit::factory()->create(['unit_type_id' => 4, 'name' => 'شبکه جست‌وجو '.$i]);
+        }
+        // Same allowed type, different name: it must not ride along.
+        Unit::factory()->create(['unit_type_id' => 4, 'name' => 'شبکه دیگر']);
+
+        $component = Livewire::test('units.index')
+            ->call('openModalForCreate')
+            ->set('unit_type_id', 5)
+            ->set('parentSearch', 'جست‌وجو');
+
+        $options = $component->instance()->parentUnits();
+
+        $this->assertCount(20, $options, 'the picker must never ship more than 20 rows');
+
+        foreach ($options as $option) {
+            $this->assertStringContainsString('جست‌وجو', $option->name, 'every offered row must match the term');
+        }
+    }
+
+    /**
+     * #2044: the cap and the search must not widen the caller's scope. A
+     * county-level caller only sees parent candidates in their own county.
+     */
+    public function test_parent_picker_search_respects_county_scope(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['organization']);
+        $unit->update(['region_id' => 2]); // region 2 is a county
+        $this->actingAs($user);
+
+        $inScope = Unit::factory()->create(['unit_type_id' => 4, 'name' => 'شبکه محدوده', 'region_id' => 2]);
+        $outOfScope = Unit::factory()->create(['unit_type_id' => 4, 'name' => 'شبکه محدوده دیگر', 'region_id' => 3]);
+
+        $component = Livewire::test('units.index')
+            ->assertSet('userUnitLevel', 'county')
+            ->call('openModalForCreate')
+            ->set('unit_type_id', 5)
+            ->set('parentSearch', 'شبکه محدوده');
+
+        $ids = $component->instance()->parentUnits()->pluck('id')->all();
+
+        $this->assertContains($inScope->id, $ids);
+        $this->assertNotContains($outOfScope->id, $ids, 'a county caller must not see another county\'s units');
+    }
+
+    /**
+     * #2044: province-level scope keeps the province itself plus its counties,
+     * and excludes every other province's units.
+     */
+    public function test_parent_picker_search_respects_province_scope(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['organization']);
+        $unit->update(['region_id' => 1]); // region 1 is a province
+        $this->actingAs($user);
+
+        DB::table('regions')->insert([
+            ['id' => 4, 'name' => 'استان دیگر', 'type' => 'province', 'parent_id' => null, 'created_at' => now(), 'updated_at' => now()],
+        ]);
+        $this->resetSequence('regions', 'id');
+
+        $sameProvince = Unit::factory()->create(['unit_type_id' => 4, 'name' => 'شبکه استان', 'region_id' => 1]);
+        $childCounty = Unit::factory()->create(['unit_type_id' => 4, 'name' => 'شبکه استان شهرستان', 'region_id' => 2]);
+        $otherProvince = Unit::factory()->create(['unit_type_id' => 4, 'name' => 'شبکه استان دیگر', 'region_id' => 4]);
+
+        $component = Livewire::test('units.index')
+            ->assertSet('userUnitLevel', 'province')
+            ->call('openModalForCreate')
+            ->set('unit_type_id', 5)
+            ->set('parentSearch', 'شبکه استان');
+
+        $ids = $component->instance()->parentUnits()->pluck('id')->all();
+
+        $this->assertContains($sameProvince->id, $ids);
+        $this->assertContains($childCounty->id, $ids, 'counties of the caller\'s province are in scope');
+        $this->assertNotContains($otherProvince->id, $ids, 'another province\'s units are out of scope');
+    }
+
+    /**
+     * #2044 owner decision: the parent is pre-filled into a REQUIRED select in
+     * edit mode, so the stored parent must stay selectable before any search
+     * term is typed — and must not be evicted once one is.
+     */
+    public function test_edit_modal_keeps_the_prefilled_parent_selectable(): void
+    {
+        ['user' => $user, 'unit' => $userUnit] = $this->createUserWithUnit(['organization']);
+        $this->actingAs($user);
+
+        $parent = Unit::create([
+            'name' => 'والد ذخیره‌شده', 'unit_type_id' => 2, 'parent_id' => $userUnit->id,
+        ]);
+        $target = Unit::create([
+            'name' => 'فرزند ویرایش', 'unit_type_id' => 3, 'parent_id' => $parent->id,
+        ]);
+
+        $component = Livewire::test('units.index')->call('editUnit', $target->id);
+
+        // No term yet: the stored parent is the only option, so the required
+        // select is not blank.
+        $this->assertSame(
+            [[$parent->id, 'والد ذخیره‌شده']],
+            $this->idNamePairs($component->instance()->parentUnits()),
+            'the pre-filled parent must be offered before any search'
+        );
+        $component->assertSeeHtml('value="'.$parent->id.'" >'.$parent->name.'</option>');
+
+        // A term that matches ANOTHER unit but not the stored parent must keep
+        // the stored parent in the list — the term cannot evict it.
+        $other = Unit::create([
+            'name' => 'گزینه جست‌وجو', 'unit_type_id' => 2, 'parent_id' => $userUnit->id,
+        ]);
+        $component->set('parentSearch', 'گزینه');
+
+        $ids = $component->instance()->parentUnits()->pluck('id')->all();
+
+        $this->assertContains($other->id, $ids, 'the matching unit must still be offered');
+        $this->assertContains($parent->id, $ids, 'a non-matching term must not evict the stored parent');
+        $component->assertSeeHtml('value="'.$parent->id.'" >'.$parent->name.'</option>');
+
+        // A term that matches nothing must not leave the required select blank.
+        $component->set('parentSearch', 'ناموجود');
+
+        $this->assertSame(
+            [[$parent->id, 'والد ذخیره‌شده']],
+            $this->idNamePairs($component->instance()->parentUnits()),
+            'the stored parent must survive a search miss'
         );
     }
 
