@@ -240,6 +240,111 @@ class GisApiTest extends TestCase
         $this->assertEquals('desktop', $response->json('features.0.properties.type'));
     }
 
+    // === Issue #2080: shutdown/mark are validated and filtered ===
+
+    /**
+     * Four rows covering every shutdown/mark combination.
+     *
+     * @return array<string, array{string, string, list<string>}>
+     */
+    public static function booleanFilterCases(): array
+    {
+        return [
+            'shutdown "1"' => ['shutdown', '1', ['PC-OFF', 'PC-OFF-MARK']],
+            'shutdown "0"' => ['shutdown', '0', ['PC-ON', 'PC-MARK']],
+            'shutdown "true" (hardware parity)' => ['shutdown', 'true', ['PC-OFF', 'PC-OFF-MARK']],
+            'shutdown "false" (hardware parity)' => ['shutdown', 'false', ['PC-ON', 'PC-MARK']],
+            'mark "1"' => ['mark', '1', ['PC-MARK', 'PC-OFF-MARK']],
+            'mark "0"' => ['mark', '0', ['PC-ON', 'PC-OFF']],
+            'mark "true" (hardware parity)' => ['mark', 'true', ['PC-MARK', 'PC-OFF-MARK']],
+            'mark "false" (hardware parity)' => ['mark', 'false', ['PC-ON', 'PC-OFF']],
+        ];
+    }
+
+    #[DataProvider('booleanFilterCases')]
+    public function test_gis_hardware_filters_by_shutdown_and_mark(string $param, string $value, array $expected): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createBBoxUserWith(['map', 'manage_hardware']);
+        $person = Person::where('u_id', $unit->id)->first();
+
+        foreach ([
+            'PC-ON' => [false, false],
+            'PC-OFF' => [true, false],
+            'PC-MARK' => [false, true],
+            'PC-OFF-MARK' => [true, true],
+        ] as $pcName => [$shutdown, $mark]) {
+            Hardware::create([
+                'n_code' => $person->n_code,
+                'pc_name' => $pcName,
+                'type' => 'laptop',
+                'shutdown' => $shutdown,
+                'mark' => $mark,
+            ]);
+        }
+
+        $token = $this->createApiToken($user, ['gis:read']);
+        $response = $this->apiGet("/api/gis/hardware?bbox=48,36,49,37&{$param}={$value}", $token);
+
+        $response->assertOk();
+        $names = array_column(array_column($response->json('features'), 'properties'), 'pc_name');
+        sort($expected);
+        sort($names);
+        $this->assertSame($expected, $names);
+    }
+
+    /**
+     * @return array<string, array{string, string}>
+     */
+    public static function invalidBooleanSamples(): array
+    {
+        return [
+            'shutdown maybe' => ['shutdown', 'maybe'],
+            'shutdown on' => ['shutdown', 'on'],
+            'mark maybe' => ['mark', 'maybe'],
+            'mark yes' => ['mark', 'yes'],
+        ];
+    }
+
+    #[DataProvider('invalidBooleanSamples')]
+    public function test_gis_hardware_rejects_invalid_booleans(string $param, string $value): void
+    {
+        ['user' => $user] = $this->createBBoxUserWith(['map', 'manage_hardware']);
+
+        $token = $this->createApiToken($user, ['gis:read']);
+        $this->apiGet("/api/gis/hardware?bbox=48,36,49,37&{$param}={$value}", $token)
+            ->assertStatus(422)
+            ->assertJsonValidationErrors($param);
+    }
+
+    /** @test */
+    public function test_gis_hardware_rejects_an_array_boolean(): void
+    {
+        ['user' => $user] = $this->createBBoxUserWith(['map', 'manage_hardware']);
+
+        $token = $this->createApiToken($user, ['gis:read']);
+        $this->apiGet('/api/gis/hardware?bbox=48,36,49,37&mark[]=1', $token)
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('mark');
+    }
+
+    /**
+     * A rejected boolean never reaches the cache — otherwise `shutdown=maybe`
+     * would write the wrong payload under the `shutdown=false` key (#2080).
+     *
+     * @test
+     */
+    public function test_invalid_boolean_never_touches_the_cache(): void
+    {
+        ['user' => $user] = $this->createBBoxUserWith(['map', 'manage_hardware']);
+        $token = $this->createApiToken($user, ['gis:read']);
+
+        Cache::spy();
+        Cache::shouldReceive('remember')->never();
+
+        $this->apiGet('/api/gis/hardware?bbox=48,36,49,37&shutdown=maybe', $token)
+            ->assertStatus(422);
+    }
+
     /** @test */
     public function test_gis_tickets_returns_geojson_feature_collection(): void
     {

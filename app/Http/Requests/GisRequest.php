@@ -15,6 +15,24 @@ use Closure;
 class GisRequest extends UnitScopedRequest
 {
     /**
+     * #2080: accept the same truthy spellings as `/api/hardware` — which the
+     * hardware filter surfaces pin (`"true"` included) — while still rejecting
+     * anything else. Laravel's raw `boolean` rule rejects the strings
+     * `"true"`/`"false"`, so normalise those to `"1"`/`"0"` before validating;
+     * the controller still calls `boolean()`, so the cache key is unchanged.
+     */
+    protected function prepareForValidation(): void
+    {
+        foreach (['shutdown', 'mark'] as $key) {
+            $value = $this->query($key);
+
+            if ($value === 'true' || $value === 'false') {
+                $this->merge([$key => $value === 'true' ? '1' : '0']);
+            }
+        }
+    }
+
+    /**
      * @return array<string, array<int, mixed>>
      */
     public function rules(): array
@@ -23,6 +41,10 @@ class GisRequest extends UnitScopedRequest
             // #1805 — same 0..22 contract as DiseaseMapRequest; out-of-range
             // must be a 422, not a 500 from pow()/raw SQL.
             'zoom' => ['nullable', 'integer', 'min:0', 'max:22'],
+            // #2080 — a bad value used to be a silent 200 with the wrong
+            // filter applied (filter_var maps anything unknown to false).
+            'shutdown' => ['sometimes', 'nullable', 'boolean'],
+            'mark' => ['sometimes', 'nullable', 'boolean'],
             // #1811: `type` (hardware) and `priority`/`status` (tickets) are
             // passed to a `string` normaliser or a typed `where()`. An array
             // value must be a 422 instead of a TypeError/coerced 200.
