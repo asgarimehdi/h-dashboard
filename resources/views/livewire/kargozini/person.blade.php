@@ -9,6 +9,7 @@ use App\Models\Unit;
 use App\Services\AccessService;
 use App\Services\PersonService;
 use App\Support\PersonRules;
+use App\Support\SignedDownload;
 use App\Traits\ClampsPageSize;
 use App\Traits\PersianNormalizer;
 use Illuminate\Pagination\LengthAwarePaginator;
@@ -462,7 +463,7 @@ return new class extends Component
             'units' => $units,
             'selectedUnitName' => $selectedUnitName,
             'filterUnitName' => $filterUnitName,
-            'exportUrl' => route('kargozini.persons.export', $this->exportQuery()),
+            'exportUrl' => SignedDownload::url('kargozini.persons.export', $this->exportQuery()),
         ];
     }
 };

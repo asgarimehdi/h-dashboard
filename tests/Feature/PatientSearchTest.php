@@ -8,11 +8,13 @@ use App\Models\DiseaseCase;
 use App\Models\DiseaseFieldDef;
 use App\Models\Patient;
 use App\Models\Unit;
+use App\Services\AccessService;
 use App\Services\PatientService;
 use Database\Seeders\PermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Session;
 use Illuminate\Support\Facades\Validator;
 use Livewire\Features\SupportTesting\Testable;
 use Livewire\Livewire;
@@ -389,6 +391,148 @@ class PatientSearchTest extends TestCase
             ->assertSee('0499370899');
 
         $this->assertSame(1, Patient::query()->count());
+    }
+
+    // ==================== registry scope (ADR 0003 / #1842) ====================
+
+    /** A patient whose only case sits outside the actor's unit. */
+    private function makeOutOfScopePatient(string $code, string $first, string $last): Patient
+    {
+        $patient = $this->makePatient([
+            'kod_melli' => $code,
+            'first_name' => $first,
+            'last_name' => $last,
+        ]);
+
+        $otherUnit = Unit::factory()->create();
+
+        $this->makeCase($patient, Disease::factory()->create(), [
+            'unit_id' => $otherUnit->id,
+            'subject_unit_id' => $otherUnit->id,
+        ]);
+
+        return $patient;
+    }
+
+    /** A patient with a case inside the actor's unit. */
+    private function makeInScopePatient(string $code, string $first, string $last): Patient
+    {
+        $patient = $this->makePatient([
+            'kod_melli' => $code,
+            'first_name' => $first,
+            'last_name' => $last,
+        ]);
+
+        $this->makeCase($patient, Disease::factory()->create());
+
+        return $patient;
+    }
+
+    public function test_a_patient_whose_only_case_is_outside_the_scope_is_hidden_from_name_and_code_search(): void
+    {
+        $hidden = $this->makeOutOfScopePatient('0013542419', 'پنهان', 'نهان‌کار');
+        $visible = $this->makeInScopePatient('0499370899', 'آشکار', 'هویداکار');
+
+        Livewire::test('disease.patients')
+            ->set('searchName', 'نهان')
+            ->assertDontSee($hidden->fullName())
+            ->assertSee('بیماری با این مشخصات یافت نشد');
+
+        Livewire::test('disease.patients')
+            ->set('searchCode', '0013542419')
+            ->assertDontSee($hidden->fullName())
+            ->assertSee('بیماری با این مشخصات یافت نشد');
+
+        Livewire::test('disease.patients')
+            ->set('searchCode', '0499370899')
+            ->assertSee($visible->fullName());
+    }
+
+    public function test_a_caseless_patient_is_still_searchable_and_openable(): void
+    {
+        $patient = $this->makePatient([
+            'kod_melli' => '0499370899',
+            'first_name' => 'بی‌کیس',
+            'last_name' => 'تازه‌کار',
+        ]);
+
+        $component = Livewire::test('disease.patients')
+            ->set('searchCode', '0499370899')
+            ->assertSee($patient->fullName());
+
+        Livewire::test('disease.patients')
+            ->set('searchName', 'تازه‌کار')
+            ->assertSee($patient->fullName());
+
+        $component->call('selectPatient', $patient->id)
+            ->assertSet('selectedPatientId', $patient->id)
+            ->assertSee($patient->fullName());
+    }
+
+    public function test_selecting_an_out_of_scope_patient_is_not_found_and_never_leaks_existence(): void
+    {
+        $hidden = $this->makeOutOfScopePatient('0013542419', 'پنهان', 'نهان‌کار');
+
+        // Livewire turns the ModelNotFoundException into the same 404 an
+        // unknown id produces — no existence oracle.
+        Livewire::test('disease.patients')
+            ->call('selectPatient', $hidden->id)
+            ->assertNotFound();
+    }
+
+    public function test_the_selected_patient_reader_returns_null_for_an_out_of_scope_id(): void
+    {
+        $hidden = $this->makeOutOfScopePatient('0013542419', 'پنهان', 'نهان‌کار');
+
+        $component = Livewire::test('disease.patients')
+            ->set('selectedPatientId', $hidden->id);
+
+        $this->assertNull($component->instance()->selectedPatient());
+        $component->assertDontSee($hidden->fullName());
+    }
+
+    public function test_an_empty_scope_hides_even_caseless_patients(): void
+    {
+        $caseless = $this->makePatient([
+            'kod_melli' => '0499370899',
+            'first_name' => 'بی‌کیس',
+            'last_name' => 'تازه‌کار',
+        ]);
+
+        auth()->user()->units()->detach();
+        Session::forget('current_unit_id');
+        app(AccessService::class)->clearCache(auth()->user());
+
+        $this->assertSame([], app(AccessService::class)->accessibleUnitIds());
+
+        Livewire::test('disease.patients')
+            ->set('searchCode', '0499370899')
+            ->assertDontSee($caseless->fullName())
+            ->assertSee('بیماری با این مشخصات یافت نشد');
+
+        Livewire::test('disease.patients')
+            ->set('searchName', 'تازه‌کار')
+            ->assertDontSee($caseless->fullName());
+    }
+
+    public function test_the_duplicate_message_for_an_out_of_scope_patient_is_pii_free(): void
+    {
+        $hidden = $this->makeOutOfScopePatient('0499370899', 'پنهان', 'نهان‌کار');
+
+        Livewire::test('disease.patients')
+            ->call('openCreateForm')
+            ->set('kod_melli', '0499370899')
+            ->set('first_name', 'سعید')
+            ->set('last_name', 'اکبری')
+            ->set('gender', 'male')
+            ->call('savePatient')
+            ->assertHasErrors('kod_melli')
+            ->assertSee('این کد ملی قبلاً ثبت شده است.')
+            ->assertDontSee($hidden->fullName())
+            ->assertDontSee('مشاهدهٔ پرونده')
+            ->assertSet('duplicatePatientId', null);
+
+        $this->assertDatabaseCount('patients', 1);
     }
 
     public function test_an_invalid_checksum_is_rejected_without_creating_a_row(): void

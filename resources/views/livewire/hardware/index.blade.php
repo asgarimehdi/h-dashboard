@@ -9,6 +9,7 @@ use App\Services\CacheInvalidationServiceInterface;
 use App\Services\HardwareBulkAuditWriter;
 use App\Support\HardwareAuditChange;
 use App\Support\HardwareRules;
+use App\Support\SignedDownload;
 use App\Traits\ClampsPageSize;
 use App\Traits\HardwareIndexHelpers;
 use App\Traits\PersianNormalizer;
@@ -632,7 +633,7 @@ return new class extends Component
         // Remove empty values
         $params = array_filter($params, fn ($v) => $v !== null && $v !== '');
 
-        $this->dispatch('download-export', route('hardware.export', $params));
+        $this->dispatch('download-export', SignedDownload::url('hardware.export', $params));
     }
 
     public function bulkDelete(): void

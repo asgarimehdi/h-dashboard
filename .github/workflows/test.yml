@@ -323,6 +323,13 @@ jobs:
     # The hard gate stays exactly where it is until a real total exists;
     # changing min= is out of scope for #865 (locked decision).
     continue-on-error: true
+    # Issue #2048 owner decision #6: the report also lands as a JSON artifact
+    # and a sticky PR comment. `pull-requests: write` is job-scoped so no
+    # other job gains it; on a fork PR GitHub downgrades the token to read,
+    # and the comment step is `continue-on-error`, so the report never gates.
+    permissions:
+      contents: read
+      pull-requests: write
 
     steps:
       # Checkout is REQUIRED (issue #1011 expert correction #1): the script
@@ -355,10 +362,75 @@ jobs:
         # file the `test` job produced and prints covered/valid statement
         # counts — a run with no coverage data says so explicitly instead of
         # going green silently (the #865 trap).
-        # It also prints the per-component table for resources/views/livewire
-        # (#1045): public methods + test references per Blade file, worst
-        # first — still informational, still never gates.
-        run: bash scripts/coverage-report.sh --clover=coverage.xml
+        # It also prints the per-component behavioural table for
+        # resources/views/livewire (#2048, replacing #1045's reference count):
+        # component classes vs partial views, public methods, attributed test
+        # blocks, and how many assert a real outcome — still informational,
+        # still never gates. `--json`/`--markdown` are the machine-readable
+        # artifact and the sticky PR comment body.
+        run: bash scripts/coverage-report.sh --clover=coverage.xml --json=livewire-coverage.json --markdown=livewire-coverage.md
+
+      - name: Upload the machine-readable Livewire report
+        # Issue #2048 owner decision #6: the JSON is the artifact a future
+        # ratchet (or a human) reads without scraping the job log.
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: livewire-coverage
+          path: livewire-coverage.json
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: Comment the report on the pull request
+        # Sticky, not a new comment per push: PATCH the existing marker
+        # comment when there is one. The whole step is non-blocking — a fork
+        # PR has a read-only token and must still get a green report.
+        if: github.event_name == 'pull_request' && hashFiles('livewire-coverage.md') != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          MARKER='<!-- livewire-coverage-report -->'
+          EXISTING=$(gh api "repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments" \
+            --paginate \
+            --jq ".[] | select(.body | startswith(\"$MARKER\")) | .id" | head -1)
+          if [ -n "$EXISTING" ]; then
+            gh api -X PATCH "repos/${{ github.repository }}/issues/comments/$EXISTING" -f body="$(cat livewire-coverage.md)"
+          else
+            gh api -X POST "repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments" -f body="$(cat livewire-coverage.md)"
+          fi
+
+  livewire-test-guard:
+    name: Livewire Behavioural Coverage (changed components)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Issue #2048 owner decision #2: informational for the whole tree,
+    # BLOCKING only for a component this PR adds or changes. That needs a
+    # base ref, so it runs on pull requests only (not workflow_dispatch).
+    if: github.event_name == 'pull_request'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          # The guard diffs the merge base, which a depth-1 clone cannot see.
+          fetch-depth: 0
+
+      # The guard is pure PHP over the working tree: no composer install, no
+      # database, no frontend build.
+      - name: Setup PHP
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.5'
+          coverage: none
+
+      - name: Fetch the base branch
+        run: git fetch --no-tags origin "+refs/heads/${{ github.base_ref }}:refs/remotes/origin/${{ github.base_ref }}"
+
+      - name: Require a behavioural test for every changed component
+        # A behavioural test names the component and asserts a database row,
+        # an event, or an error — the same definition as the report. See
+        # docs/agents/livewire-testing.md.
+        run: php scripts/livewire-test-guard.php --base="origin/${{ github.base_ref }}"
 
   typecheck:
     name: Typecheck (Playwright specs, informational)

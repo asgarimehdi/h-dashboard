@@ -27,7 +27,7 @@ use Tests\TestCase;
  *
  * The import path is deliberately NOT wrapped here: `config/excel.php` sets
  * `transactions.handler = 'db'` and maatwebsite/excel wraps the whole sheet in
- * one DB transaction, so it is already atomic. The last test pins that
+ * one DB transaction, so it is already atomic. The import tests pin that
  * behaviour as a regression guard.
  */
 covers(Hardware::class);
@@ -222,6 +222,86 @@ class HardwareBulkAuditAtomicityTest extends TestCase
             0,
             HardwareAudit::where('action', 'created')->where('source', 'import')->count(),
             'the import must not leave a created audit row behind'
+        );
+
+        @unlink($file);
+    }
+
+    /**
+     * Whole-sheet assertion, not a single-row one: the Excel package's
+     * transaction covers the sheet, so a failure while applying a later row
+     * must also remove the rows an earlier chunk already wrote.
+     *
+     * This is the #2045 scenario: three sheet rows — two creates (first chunk)
+     * and one update (second chunk). The update chunk's audit insert is forced
+     * to fail after its upsert ran. If the import were chunk-atomic instead of
+     * sheet-atomic, the two creates would remain; the sheet transaction must
+     * leave none of them, and must leave the updated device untouched.
+     */
+    public function test_whole_sheet_rolls_back_when_a_later_row_fails(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['manage_hardware']);
+
+        $existing = Hardware::create([
+            'n_code' => $user->n_code,
+            'pc_name' => 'PC-ATOMIC-SHEET-EXISTING',
+            'type' => 'pc',
+            'cpu' => 'Intel i5',
+        ]);
+
+        $file = tempnam(sys_get_temp_dir(), 'import_').'.csv';
+        file_put_contents(
+            $file,
+            "n_code\tpc_name\ttype\tcpu\n"
+            ."{$user->n_code}\tPC-ATOMIC-SHEET-NEW-A\tpc\tIntel i7\n"
+            ."{$user->n_code}\tPC-ATOMIC-SHEET-NEW-B\tpc\tIntel i7\n"
+            ."{$user->n_code}\tPC-ATOMIC-SHEET-EXISTING\tpc\tIntel i9"
+        );
+
+        $import = new HardwareImport;
+        $import->setCompareKey('pc_name');
+        $import->setAccessibleUnitIds([$unit->id]);
+        $import->setSelectedActions([
+            'row_2' => 'create',
+            'row_3' => 'create',
+            'row_4' => 'update',
+        ]);
+
+        // The create chunk's audit insert (call 1) succeeds; the update chunk's
+        // audit insert (call 2) fails after its upsert has already run.
+        $auditInserts = 0;
+        DB::connection()->beforeExecuting(function (string $query) use (&$auditInserts): void {
+            if (preg_match('/^insert\s+into\s+"?hardware_audits"?/i', $query)) {
+                $auditInserts++;
+
+                if ($auditInserts === 2) {
+                    throw new RuntimeException('forced audit failure on the update chunk');
+                }
+            }
+        });
+
+        try {
+            Excel::import($import, $file);
+        } catch (\Throwable $e) {
+            // expected — the forced audit failure must surface, not be swallowed
+        }
+
+        $this->assertSame(2, $auditInserts, 'the fault must fire on the update chunk');
+
+        $this->assertSame(
+            0,
+            Hardware::whereIn('pc_name', ['PC-ATOMIC-SHEET-NEW-A', 'PC-ATOMIC-SHEET-NEW-B'])->count(),
+            'rows written by the earlier create chunk must be rolled back with the sheet'
+        );
+        $this->assertSame(
+            'Intel i5',
+            $existing->fresh()->cpu,
+            'the update chunk must be rolled back too'
+        );
+        $this->assertSame(
+            0,
+            HardwareAudit::where('source', 'import')->count(),
+            'no audit row from any chunk may survive a failed sheet'
         );
 
         @unlink($file);

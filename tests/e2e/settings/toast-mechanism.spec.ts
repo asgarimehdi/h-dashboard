@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import type { Locator, Page } from '@playwright/test';
-import { test, expect, login, waitForLivewire, waitForToast, ROLE_ACCOUNTS } from '../shared/fixtures';
+import { test, expect, login, waitForLivewire, waitForToast, ROLE_ACCOUNTS, TEST_USER } from '../shared/fixtures';
 
 /**
  * Plan 013b — Global toast mechanism verification (Part 1 of #1377)
@@ -181,6 +181,21 @@ test.describe('toast mechanism — settings save', () => {
   });
 });
 
+/**
+ * #2047: the restore button opens a step-up password modal. Fill the acting
+ * admin's password and submit it to actually run the restore.
+ */
+async function confirmRestorePassword(page: Page) {
+  const modal = page.locator('dialog.modal', { hasText: 'تأیید رمز عبور' });
+  await expect(modal).toBeVisible();
+
+  await modal.locator('input[wire\\:model="confirmPassword"]').fill(TEST_USER.password);
+
+  const update = livewireUpdate(page);
+  await modal.getByRole('button', { name: 'تأیید و بازگردانی' }).click();
+  await update;
+}
+
 test.describe('toast mechanism — restore success (admin)', () => {
   test.beforeEach(async ({ page }) => {
     await login(page, ROLE_ACCOUNTS.admin);
@@ -192,8 +207,12 @@ test.describe('toast mechanism — restore success (admin)', () => {
     await uploadFile(page, zipPath);
 
     const update = livewireUpdate(page);
-    await page.locator('button[wire\\:click="restoreBackup"]').click();
+    // The step-up modal's confirm button carries the same wire:click, so target
+    // the page-level trigger by its exact label, not by the action attribute.
+    await page.getByRole('button', { name: 'بازگردانی', exact: true }).click();
     await update;
+
+    await confirmRestorePassword(page);
   }
 
   test('fresh load → restore success shows success toast', async ({ page }) => {
@@ -245,8 +264,14 @@ test.describe('toast mechanism — error toast (admin)', () => {
     await uploadFile(page, zipPath);
 
     const update = livewireUpdate(page);
-    await page.locator('button[wire\\:click="restoreBackup"]').click();
+    // Same reason as restoreDownloadedTable(): the modal's confirm button also
+    // carries wire:click="restoreBackup".
+    await page.getByRole('button', { name: 'بازگردانی', exact: true }).click();
     await update;
+
+    // The step-up gate runs before the users warning, so confirm the password
+    // first and let the warning check reject the restore.
+    await confirmRestorePassword(page);
   }
 
   const WARNING = 'برای بازگردانی جدول کاربران باید هشدار را تأیید کنید';

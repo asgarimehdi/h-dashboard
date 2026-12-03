@@ -1,23 +1,21 @@
 # Health Dashboard (داشبورد سلامت) — Agent Rules
 
 > **How this file works:** one fact lives in exactly one file. This file keeps what *every*
-> session needs — the project, the vocabulary, the **hard rules** (one line each, linked to their
-> detail), the commands, and the map below. Everything else lives in `references/` and
-> `docs/agents/`; add links, never copies. Split from a 96 KB all-in-one file on 2026-10-16 —
-> keep this file under **200 lines / 18 KB**.
+> session needs — the project, vocabulary, **hard rules** (one line each, linked to detail),
+> commands, and the map below. Everything else lives in `references/` and `docs/agents/`; add
+> links, never copies. Split from a 96 KB file (2026-10-16) — keep under **200 lines / 18 KB**.
 >
-> **Canonical repo: https://github.com/asgarimehdi/h-dashboard** (base branch `beta`).
-> Every other copy is a fork — never hardcode a fork URL or branch name; read
-> `git remote -v` / `git branch --show-current` first.
+> **Canonical repo: https://github.com/asgarimehdi/h-dashboard** (`beta`). Every other copy is
+> a fork — never hardcode a fork URL or branch; read `git remote -v` / `git branch --show-current`.
 
 ## Project Overview
 
-Health Dashboard is a Laravel 13.x application for managing hospital/healthcare center hardware inventory, organizational units, tickets, and todos. Built with Livewire 4, MaryUI (DaisyUI), and Alpine.js. Fully RTL and Persian-language. Served to both a web UI and a Flutter mobile app (via Sanctum API tokens).
+Health Dashboard is a Laravel 13.x app for hospital/healthcare hardware inventory, organizational units, tickets, and todos. Built with Livewire 4, MaryUI (DaisyUI), and Alpine.js. Fully RTL and Persian-language. Served to web and a Flutter app (Sanctum API tokens).
 
 ### Tech Stack
 
 - **Framework:** Laravel 13.x on PHP ^8.4 (CI runs 8.5; Symfony 8.1 requires ≥8.4)
-- **PHP 8.6 preview:** only `brianium/paratest` v7.20.0 (dev) still caps `require.php` below 8.6, so `test-php86` installs with `--ignore-platform-req=php`; `nette/schema` v1.4.0 + `nette/utils` v4.1.6 already allow 8.6 (`^1.2`/`^4.0`) (#1506). Long pole: `brianium/paratest` ≥7.25.0 needs `phpunit ^13` (pest 5).
+- **PHP 8.6 preview:** only `brianium/paratest` v7.20.0 (dev) still caps `require.php` below 8.6, so `test-php86` uses `--ignore-platform-req=php`; `nette/schema` + `nette/utils` already allow 8.6 (#1506). Long pole: paratest ≥7.25.0 needs `phpunit ^13` (pest 5).
 - **Frontend:** Livewire 4 — **single-file (anonymous-class) components**: the PHP class lives inline at the top of its Blade view under `resources/views/livewire/<feature>/<name>.blade.php`. Alpine.js, MaryUI (DaisyUI), Tailwind CSS 4
 - **Database:** PostgreSQL 16 (Docker, `postgis/postgis:16-3.4`) with PostGIS for spatial/GIS data
 - **Cache/Session/Queue:** Redis (Docker, image pinned in `docker-compose-pgsql-.yml`, password-protected via `REDIS_PASSWORD`)
@@ -37,7 +35,7 @@ Health Dashboard is a Laravel 13.x application for managing hospital/healthcare 
 - **Region** — hierarchical geographic division (province or county).
 - **Boundary** — GIS polygon (MULTIPOLYGON, SRID 4326) representing a geographic area.
 
-**Key facts:** the `persons` PK is `id` (bigint) — `n_code` is only a *unique* `string(10)` and is **not** a safe key to carry across a JS boundary. `s_id` (not `semat_id`) is the FK column on `persons` for job title. `user_units` is the many-to-many user↔unit pivot (role enum `responsible`/`staff`, `is_primary` flag).
+**Key facts:** the `persons` PK is `id` (bigint) — `n_code` is only a *unique* `string(10)` and is **not** safe to pass to JS. `s_id` (not `semat_id`) is the FK column on `persons` for job title. `user_units` is the user↔unit pivot (`responsible`/`staff`, `is_primary`).
 
 **Abbreviations:** `n_code` national code (person unique ID); `u_id` unit FK on persons; `CTE` common table expression; `GIS` geographic information system; `SRID` spatial reference id (4326 = WGS84).
 
@@ -133,7 +131,7 @@ codegraph status .
 
 ### CI/CD
 
-`.github/workflows/test.yml` runs on PRs with **sixteen** jobs — thirteen blocking (`lint`, `js-lint`, `test`, `js-typecheck`, `e2e-1`, `e2e-2`, `e2e-3`, `csp-enforcing`, `smoke`, `mutation-http`, `mutation-domain`, `mutation-support`, `phpstan`) and three `continue-on-error` (`coverage-report`, `typecheck`, `test-php86`). Job table + yq derivations: [testing](docs/agents/testing.md). Coverage is CI-only.
+`.github/workflows/test.yml` runs on PRs with **seventeen** jobs — fourteen blocking (`lint`, `js-lint`, `test`, `js-typecheck`, `e2e-1`, `e2e-2`, `e2e-3`, `csp-enforcing`, `smoke`, `mutation-http`, `mutation-domain`, `mutation-support`, `livewire-test-guard`, `phpstan`) and three `continue-on-error` (`coverage-report`, `typecheck`, `test-php86`). Job table + yq derivations: [testing](docs/agents/testing.md). Coverage is CI-only.
 
 ---
 
@@ -158,6 +156,7 @@ When code fails or tests break, follow this order:
 | Leaflet maps & GIS (map-store lifecycle, boundaries, draw toolbar) | `docs/agents/maps.md` |
 | Feature contracts (exports, queued jobs, scheduler, unit tree, daily windows, settings) | `docs/agents/features.md` |
 | Testing & verification detail (Pest counts, PHPStan baseline, git hooks, CI job table) | `docs/agents/testing.md` |
+| Livewire behavioural coverage (definition, report/JSON, per-PR guard, baseline) | `docs/agents/livewire-testing.md` |
 | E2E (Playwright setup, `.env.e2e`, helpers, failure table) | `docs/agents/e2e.md` |
 | Persian search & normalization (folding, ZWNJ, `LIKE`) | `docs/agents/search.md` |
 | Offline / external runtime dependencies (audit, tile host) | `docs/agents/offline.md` |

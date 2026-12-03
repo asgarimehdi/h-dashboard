@@ -17,10 +17,10 @@
 - **Browser runtime:** the only real internet dependency is the **map basemap tile**,
   served by OpenStreetMap through `TILE_URL_TEMPLATE`. Leaflet, draw, routing-machine,
   jalalidatepicker, FullCalendar, Highcharts, the Vazirmatn font, the Vite bundle and
-  Livewire are all served by this application. One hidden exception: `/op`
-  (`resources/views/op/index.php`) pulls React, ReactDOM and axios from cdnjs — and that
-  route exists **only** when `APP_ENV=local` (`routes/web.php:197` guard, route at
-  `:200`).
+  Livewire are all served by this application. One hidden exception: `/op` (served from
+  the Composer package `amnuts/opcache-gui`, `vendor/amnuts/opcache-gui/index.php`) pulls
+  React, ReactDOM and axios from cdnjs — and that route exists **only** when
+  `APP_ENV=local` (`routes/web.php:195` guard, route at `:201`).
 - **Server egress:** nothing reaches the public internet by default. Zabbix
   (`ZABBIX_URL`), OSRM (`ROUTING_SERVER_*`) and Nominatim (`GEOCODING_SERVER_*`) are
   expected to be internal (`127.0.0.1`); Sentry and mail only egress when configured.
@@ -56,7 +56,7 @@ row carries `file:line` and local/external, never a general description.
 | 14 | `resources/js/zabbix-gauges.js:291` (traffic), `:415` (multi-latest) | fetch | `/api/zabbix/*` (same origin) | local | — |
 | 15 | `resources/views/livewire/todo/todo.blade.php:758` | JS | `js/other/full-calendar.min.js` | local | — |
 | 16 | `resources/views/livewire/dashboard.blade.php:655-656`, `reports/advanced.blade.php:672-673`, `reports/{persons,units,todos}.blade.php`, `hr/dashboard.blade.php:172`, `it/network-traffic-chart.blade.php:55` | JS | `js/chart/highcharts.js` (+ `accessibility.js` only on dashboard/advanced) | local | — |
-| 17 | `resources/views/op/index.php:525-527` | CDN scripts | `cdnjs.cloudflare.com` → React 18 / ReactDOM 18 / axios | **external — `/op`, local-only** | — (needs a code change; separate issue) |
+| 17 | `vendor/amnuts/opcache-gui/index.php:536-538` | CDN scripts | `cdnjs.cloudflare.com` → React 18 / ReactDOM 18 / axios | **external — `/op`, local-only** | — (needs a code change; separate issue) |
 | 18 | `public/js/leaflet/leaflet-routing-machine.min.js` | library default | `router.project-osrm.org`, `api.mapbox.com` | external defaults, overridden on both pages via `serviceUrl` | `ROUTING_SERVER_*` |
 
 Verified absences (re-run the greps below): no `<iframe>`, `<object>`, `<embed>`,
@@ -141,10 +141,10 @@ grep -rhoE "https?://[a-zA-Z0-9._-]+" public/build/assets | sort -u
 grep -nE "addEventListener|caches|fetch" public/sw.js
 ```
 
-Expected: (1) exactly four lines — one commented CDN line plus three `op/index.php`
-scripts; (2) a longer list, but every hit is a comment, an XML namespace, a
-documentation/attribution link (not a resource load) or a config default; (4) empty with
-`\b`; (5) two lines; (7) zero `fetch`/`caches`.
+Expected: (1) exactly four lines — one commented CDN line plus three
+`vendor/amnuts/opcache-gui/index.php` scripts; (2) a longer list, but every hit is a
+comment, an XML namespace, a documentation/attribution link (not a resource load) or a
+config default; (4) empty with `\b`; (5) two lines; (7) zero `fetch`/`caches`.
 
 ### Manual offline review (performed 2026-10-28)
 

@@ -57,8 +57,8 @@ beforeEach(function () {
     $this->seed(PermissionSeeder::class);
     $this->seedLookupTables();
 
-    // `units.index` mounts through `determineUserLevel()` and
-    // `loadDropdowns()`, which both read these tables. Without them the
+    // `units.index` mounts through `determineUserLevel()` and its
+    // `parentUnits`/dropdown computeds read these tables. Without them the
     // component cannot mount at all and every units test below would fail for
     // a reason that has nothing to do with authorization. Mirrors
     // `UnitsIndexLivewireTest::setUp()`.
