@@ -33,8 +33,9 @@ class ImportPersonsJob implements ShouldQueue
     public int $timeout = 600;
 
     /**
-     * One attempt, for the same reason as ImportHardwareJob: a partially
-     * applied import must not be replayed.
+     * One attempt, for the same reason as ImportHardwareJob: the whole sheet
+     * is one transaction (`config/excel.php`), so a failed run rolls back
+     * entirely. There is still no resume contract.
      */
     public int $tries = 1;
 

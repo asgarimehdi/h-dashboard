@@ -22,6 +22,7 @@ return [
         'persons-import',
         'personnel',
         'units',
+        'units-import',
         'tickets',
         'todos',
         'reports',

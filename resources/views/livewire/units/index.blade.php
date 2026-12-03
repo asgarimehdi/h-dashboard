@@ -63,12 +63,6 @@ return new class extends Component
     // The `*_name` entries are the `withAggregate` aliases loaded in units().
     private const SORTABLE_COLUMNS = ['id', 'name', 'description', 'unit_type_name', 'region_name', 'parent_name', 'can_receive_tickets', 'is_active'];
 
-    public $unitTypes;
-
-    public $provinces;
-
-    public $counties;
-
     public $userUnitLevel;
 
     public $userRegionId;
@@ -83,12 +77,12 @@ return new class extends Component
     {
         // Issue #975: deliberately NOT gated (the plan marks it optional). The
         // route gate already covers the initial page load, and everything
-        // reachable from here without a write — `units()`, `loadDropdowns()`,
-        // the `parentUnits` computed below — is filtered through
-        // `accessibleUnitIds()`. What this component must never do is WRITE
-        // without `organization`, and all four mutators now check it themselves.
+        // reachable from here without a write — `units()`, the modal-gated
+        // dropdown computeds, the `parentUnits` computed below — is filtered
+        // through `accessibleUnitIds()`. What this component must never do is
+        // WRITE without `organization`, and all four mutators now check it
+        // themselves.
         $this->determineUserLevel();
-        $this->loadDropdowns();
     }
 
     public function determineUserLevel(): void
@@ -170,22 +164,68 @@ return new class extends Component
         return true;
     }
 
-    public function loadDropdowns(): void
+    /**
+     * #2073: the unit-type dropdown is a render-time option list, not
+     * component state. As a public property it was dehydrated to model keys
+     * and lazily restored on every round-trip; as an ungated computed the
+     * non-ministry BFS walk would run on every render instead. The modal gate
+     * keeps both costs off the table/round-trip path.
+     *
+     * @return \Illuminate\Support\Collection<int, \App\Models\UnitType>
+     */
+    #[\Livewire\Attributes\Computed]
+    public function unitTypes(): \Illuminate\Support\Collection
     {
-        $this->unitTypes = $this->getAllowedUnitTypes();
+        if (! $this->modal) {
+            return collect();
+        }
+
+        return $this->getAllowedUnitTypes();
+    }
+
+    /**
+     * #2073: ministry-level province dropdown, modal-gated for the same reason.
+     *
+     * @return \Illuminate\Support\Collection<int, \App\Models\Region>
+     */
+    #[\Livewire\Attributes\Computed]
+    public function provinces(): \Illuminate\Support\Collection
+    {
+        if (! $this->modal) {
+            return collect();
+        }
 
         if ($this->userUnitLevel === 'ministry') {
-            $this->provinces = Region::where('type', 'province')->get(['id', 'name']);
-            $this->counties = $this->province_id
+            return Region::where('type', 'province')->get(['id', 'name']);
+        }
+
+        return collect();
+    }
+
+    /**
+     * #2073: county dropdown, narrowed to the picked province (ministry) or
+     * the caller's province (province level), modal-gated.
+     *
+     * @return \Illuminate\Support\Collection<int, \App\Models\Region>
+     */
+    #[\Livewire\Attributes\Computed]
+    public function counties(): \Illuminate\Support\Collection
+    {
+        if (! $this->modal) {
+            return collect();
+        }
+
+        if ($this->userUnitLevel === 'ministry') {
+            return $this->province_id
                 ? Region::where('type', 'county')->where('parent_id', $this->province_id)->get(['id', 'name'])
                 : collect();
-        } elseif ($this->userUnitLevel === 'province') {
-            $this->provinces = collect();
-            $this->counties = Region::where('type', 'county')->where('parent_id', $this->userRegionId)->get(['id', 'name']);
-        } else {
-            $this->provinces = collect();
-            $this->counties = collect();
         }
+
+        if ($this->userUnitLevel === 'province') {
+            return Region::where('type', 'county')->where('parent_id', $this->userRegionId)->get(['id', 'name']);
+        }
+
+        return collect();
     }
 
     /**
@@ -276,20 +316,17 @@ return new class extends Component
     public function updatedUnitTypeId($value): void
     {
         $this->reset(['province_id', 'region_id', 'parent_id']);
-        $this->loadDropdowns();
     }
 
     public function updatedProvinceId($value): void
     {
         $this->region_id = null;
         $this->parent_id = null;
-        $this->loadDropdowns();
     }
 
     public function updatedRegionId($value): void
     {
         $this->parent_id = null;
-        $this->loadDropdowns();
     }
 
     /**
@@ -602,7 +639,6 @@ return new class extends Component
             }
         }
 
-        $this->loadDropdowns();
         $this->modal = true;
     }
 
@@ -766,7 +802,6 @@ return new class extends Component
     public function resetForm(): void
     {
         $this->reset(['name', 'description', 'unit_type_id', 'region_id', 'province_id', 'parent_id', 'editingId', 'can_receive_tickets', 'population']);
-        $this->loadDropdowns();
     }
 
     public function openModalForCreate(): void
@@ -849,9 +884,6 @@ return new class extends Component
         return [
             'units' => $this->units(),
             'headers' => $this->headers(),
-            'unitTypes' => $this->unitTypes,
-            'provinces' => $this->provinces,
-            'counties' => $this->counties,
             'userUnitLevel' => $this->userUnitLevel,
         ];
     }
@@ -874,12 +906,20 @@ return new class extends Component
     <x-card shadow>
         <div class="breadcrumbs flex gap-2 items-center">
             <x-ui.icon-button name="واحد جدید" label="واحد جدید" class="btn-success" wire:click="openModalForCreate" responsive icon="o-plus"/>
-            <a href="{{ route('units.export') }}"
+            <a href="{{ \App\Support\SignedDownload::url('units.export') }}"
                class="btn btn-outline btn-sm"
                title="خروجی اکسل واحدهای در دسترس">
                 <x-icon name="o-arrow-down-tray" class="w-5 h-5"/>
                 <span class="hidden 2xl:inline">خروجی اکسل</span>
             </a>
+            @can('import-units')
+                <a href="{{ route('units.import') }}"
+                   class="btn btn-outline btn-sm"
+                   title="ورود واحدها از فایل اکسل">
+                    <x-icon name="o-arrow-up-tray" class="w-5 h-5"/>
+                    <span class="hidden 2xl:inline">ورود از اکسل</span>
+                </a>
+            @endcan
             <div class="flex-1">
                 <x-input
                     placeholder="جستجو..."
@@ -952,16 +992,16 @@ return new class extends Component
             <x-input wire:model="name" label="نام واحد" placeholder="نام واحد" required/>
             <x-input wire:model="description" label="توضیحات" placeholder="توضیحات" maxlength="20000"/>
             
-            <x-select wire:model.live="unit_type_id" label="نوع واحد" :options="$unitTypes" option-value="id"
+            <x-select wire:model.live="unit_type_id" label="نوع واحد" :options="$this->unitTypes" option-value="id"
                       option-label="name" required placeholder="انتخاب کنید"/>
 
             @if($userUnitLevel === 'ministry')
-                <x-select wire:model.live="province_id" label="استان" :options="$provinces" option-value="id"
+                <x-select wire:model.live="province_id" label="استان" :options="$this->provinces" option-value="id"
                           option-label="name" placeholder="انتخاب کنید" required/>
             @endif
 
             @if($userUnitLevel === 'ministry' || $userUnitLevel === 'province')
-                <x-select wire:model.live="region_id" label="شهرستان" :options="$counties" option-value="id"
+                <x-select wire:model.live="region_id" label="شهرستان" :options="$this->counties" option-value="id"
                           option-label="name" placeholder="انتخاب کنید"/>
             @endif
 

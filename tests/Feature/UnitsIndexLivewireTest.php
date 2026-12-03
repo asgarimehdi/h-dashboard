@@ -266,7 +266,9 @@ class UnitsIndexLivewireTest extends TestCase
     {
         $this->userInSelfReferencingUnit(22);
 
-        $unitTypes = Livewire::test('units.index')->instance()->unitTypes;
+        $unitTypes = Livewire::test('units.index')
+            ->call('openModalForCreate')
+            ->instance()->unitTypes;
 
         // The [22,22] row encodes real intent, so a ستادی manager must still
         // be offered ستادی — the cycle is deduped, not cut away. Asserting the
@@ -284,7 +286,9 @@ class UnitsIndexLivewireTest extends TestCase
         $unit->update(['unit_type_id' => 2, 'region_id' => 1]);
         $this->actingAs($user);
 
-        $ids = Livewire::test('units.index')->instance()->unitTypes->pluck('id')->all();
+        $ids = Livewire::test('units.index')
+            ->call('openModalForCreate')
+            ->instance()->unitTypes->pluck('id')->all();
 
         $this->assertSame([3, 4, 5], $ids);
         $this->assertSame($ids, array_values(array_unique($ids)), 'the dropdown must not repeat a type');
@@ -315,7 +319,9 @@ class UnitsIndexLivewireTest extends TestCase
         $unit->update(['unit_type_id' => 300, 'region_id' => 1]);
         $this->actingAs($user);
 
-        $ids = Livewire::test('units.index')->instance()->unitTypes->pluck('id')->all();
+        $ids = Livewire::test('units.index')
+            ->call('openModalForCreate')
+            ->instance()->unitTypes->pluck('id')->all();
 
         $this->assertSame([301, 302, 303], $ids);
     }
@@ -324,9 +330,10 @@ class UnitsIndexLivewireTest extends TestCase
     {
         $this->userInSelfReferencingUnit(22);
 
-        // updatedUnitTypeId() re-runs loadDropdowns(), so the same walk runs
-        // again on every cascading change of the form.
+        // The unitTypes computed re-runs the same walk on every cascading
+        // change of the form while the modal is open.
         Livewire::test('units.index')
+            ->call('openModalForCreate')
             ->set('unit_type_id', 22)
             ->assertStatus(200);
     }
@@ -362,7 +369,9 @@ class UnitsIndexLivewireTest extends TestCase
         $unit->update(['unit_type_id' => $base, 'region_id' => 1]);
         $this->actingAs($user);
 
-        $ids = Livewire::test('units.index')->instance()->unitTypes->pluck('id')->all();
+        $ids = Livewire::test('units.index')
+            ->call('openModalForCreate')
+            ->instance()->unitTypes->pluck('id')->all();
 
         // All 39 descendants are reachable, but the guard must truncate the
         // walk rather than return them: a future data error degrades into a
@@ -1291,6 +1300,73 @@ class UnitsIndexLivewireTest extends TestCase
             ->assertDontSeeHtml('value="'.$allowedTwo->id.'" >'.$allowedTwo->name.'</option>');
     }
 
+    // ==================== #2073: dropdown lists are computed and modal-gated ====================
+
+    /**
+     * #2073: `$unitTypes`, `$provinces` and `$counties` were public properties,
+     * so every round-trip carried their model keys in the snapshot and lazily
+     * restored them with one query per list. Computed properties are never
+     * serialized, so the snapshot must not carry a key for any of the three.
+     */
+    public function test_snapshot_does_not_carry_the_unit_dropdown_lists(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['organization']);
+        $unit->update(['unit_type_id' => 2, 'region_id' => 1]);
+        $this->actingAs($user);
+
+        $component = Livewire::test('units.index');
+        $data = $component->snapshot['data'];
+        $snapshotJson = (string) json_encode($component->snapshot);
+
+        $this->assertArrayNotHasKey('unitTypes', $data);
+        $this->assertArrayNotHasKey('provinces', $data);
+        $this->assertArrayNotHasKey('counties', $data);
+        $this->assertStringNotContainsString('"unitTypes"', $snapshotJson);
+        $this->assertStringNotContainsString('"provinces"', $snapshotJson);
+        $this->assertStringNotContainsString('"counties"', $snapshotJson);
+
+        $this->assertLessThan(1500, strlen($snapshotJson), 'the snapshot payload grew — a dropdown list slipped back into public state');
+    }
+
+    /**
+     * #2073: the lists are built only while the modal is open. With the modal
+     * closed, a normal round-trip (search) must not run the unit_types/regions
+     * dropdown queries; opening the modal must load them again.
+     */
+    public function test_dropdown_lists_are_only_queried_while_the_modal_is_open(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['organization']);
+        $unit->update(['unit_type_id' => 2, 'region_id' => 1]);
+        $this->actingAs($user);
+
+        $component = Livewire::test('units.index');
+
+        $dropdownQueries = [];
+        DB::listen(function ($query) use (&$dropdownQueries) {
+            $sql = $query->sql;
+
+            // The units() query embeds a `regions` aggregate subquery; a
+            // standalone `regions`/`unit_types` query is a dropdown one.
+            if (str_contains($sql, 'from "unit_types"')
+                || (str_contains($sql, 'from "regions"') && ! str_contains($sql, 'from "units"'))) {
+                $dropdownQueries[] = $sql;
+            }
+        });
+
+        $component->set('search', 'no-such-unit');
+
+        $this->assertSame([], $dropdownQueries, 'a closed modal must not query the dropdown lists');
+        $this->assertCount(0, $component->instance()->unitTypes);
+        $this->assertCount(0, $component->instance()->provinces);
+        $this->assertCount(0, $component->instance()->counties);
+
+        $dropdownQueries = [];
+        $component->call('openModalForCreate');
+
+        $this->assertNotEmpty($dropdownQueries, 'opening the modal must query the dropdown lists');
+        $this->assertNotEmpty($component->instance()->unitTypes, 'opening the modal must load the unit types');
+    }
+
     // ==================== #1291: selector queries carry only id/name ====================
 
     /**
@@ -1349,7 +1425,8 @@ class UnitsIndexLivewireTest extends TestCase
         $this->actingAs($provinceUser);
 
         $provinceComponent = Livewire::test('units.index')
-            ->assertSet('userUnitLevel', 'province');
+            ->assertSet('userUnitLevel', 'province')
+            ->call('openModalForCreate');
 
         $this->assertSame([], $this->idNamePairs($provinceComponent->instance()->provinces));
         $this->assertSame(
@@ -1371,7 +1448,8 @@ class UnitsIndexLivewireTest extends TestCase
 
         // Gate #1291 item 4: assert the fixture really reached ministry level.
         $ministryComponent = Livewire::test('units.index')
-            ->assertSet('userUnitLevel', 'ministry');
+            ->assertSet('userUnitLevel', 'ministry')
+            ->call('openModalForCreate');
 
         $this->assertSame(
             [[1, 'استان تست']],

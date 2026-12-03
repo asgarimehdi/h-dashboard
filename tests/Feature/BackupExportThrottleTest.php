@@ -8,6 +8,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Routing\Middleware\ThrottleRequests;
 use PHPUnit\Framework\Attributes\CoversNothing;
 use Tests\Support\Concerns\InteractsWithBackupFiles;
+use Tests\Support\Concerns\InteractsWithSignedDownloads;
 use Tests\Support\Concerns\InteractsWithTestSetup;
 use Tests\TestCase;
 
@@ -20,6 +21,7 @@ use Tests\TestCase;
 class BackupExportThrottleTest extends TestCase
 {
     use InteractsWithBackupFiles;
+    use InteractsWithSignedDownloads;
     use InteractsWithTestSetup;
     use RefreshDatabase;
 
@@ -71,12 +73,44 @@ class BackupExportThrottleTest extends TestCase
         }
     }
 
+    public function test_every_export_route_carries_a_relative_signature(): void
+    {
+        // #2076: the three export GET routes are signed relative.
+        foreach (['hardware.export', 'units.export', 'kargozini.persons.export'] as $name) {
+            $route = app('router')->getRoutes()->getByName($name);
+
+            $this->assertNotNull($route, "Route [{$name}] is not registered.");
+            $this->assertContains(
+                'signed:relative',
+                $route->gatherMiddleware(),
+                "Route [{$name}] must carry signed:relative."
+            );
+        }
+    }
+
+    public function test_backup_download_routes_require_a_relative_signature(): void
+    {
+        // #2049 — a plain GET is a CSRF-free trigger, so both downloads also
+        // carry the signature middleware. `relative` keeps a host/proxy
+        // mismatch from 403ing a legitimate admin (#855).
+        foreach (['backup.full', 'backup.table'] as $name) {
+            $route = app('router')->getRoutes()->getByName($name);
+
+            $this->assertNotNull($route, "Route [{$name}] is not registered.");
+            $this->assertContains(
+                'signed:relative',
+                $route->gatherMiddleware(),
+                "Route [{$name}] must carry signed:relative."
+            );
+        }
+    }
+
     public function test_hardware_export_allows_ten_hits_then_429s(): void
     {
         ['user' => $user] = $this->createUserWithUnit(['manage_hardware']);
         $this->actingAs($user);
 
-        $url = route('hardware.export', ['columns' => 'n_code,pc_name']);
+        $url = $this->signedDownloadUrl('hardware.export', ['columns' => 'n_code,pc_name']);
 
         for ($i = 1; $i <= self::LIMIT; $i++) {
             $this->get($url)->assertOk()->assertDownload();
@@ -95,11 +129,11 @@ class BackupExportThrottleTest extends TestCase
 
         // The cheaper table download spends the same group budget.
         for ($i = 1; $i <= self::LIMIT; $i++) {
-            $this->get(route('backup.table', 'hardwares'))->assertOk()->assertDownload();
+            $this->get($this->signedBackupUrl('backup.table', ['table' => 'hardwares']))->assertOk()->assertDownload();
         }
 
         // `full` was never called, but the group budget is already spent.
-        $this->get(route('backup.full'))->assertStatus(429);
+        $this->get($this->signedBackupUrl('backup.full'))->assertStatus(429);
     }
 
     public function test_budget_returns_after_the_decay_minute(): void
@@ -107,7 +141,7 @@ class BackupExportThrottleTest extends TestCase
         ['user' => $user] = $this->createUserWithUnit(['manage_hardware']);
         $this->actingAs($user);
 
-        $url = route('hardware.export', ['columns' => 'n_code,pc_name']);
+        $url = $this->signedDownloadUrl('hardware.export', ['columns' => 'n_code,pc_name']);
 
         for ($i = 1; $i <= self::LIMIT; $i++) {
             $this->get($url)->assertOk();
@@ -133,14 +167,16 @@ class BackupExportThrottleTest extends TestCase
         $this->actingAs($user);
 
         for ($i = 1; $i <= self::LIMIT; $i++) {
-            $this->get(route('backup.full'))->assertForbidden();
+            $this->get($this->signedBackupUrl('backup.full'))->assertForbidden();
         }
 
-        $this->get(route('backup.full'))->assertStatus(429);
+        $this->get($this->signedBackupUrl('backup.full'))->assertStatus(429);
     }
 
     public function test_guest_is_redirected_to_login_not_throttled(): void
     {
+        // Intentionally unsigned: `auth` runs before `signed`, so a guest is
+        // sent to the login page rather than 403'd by the signature check.
         $url = route('hardware.export', ['columns' => 'n_code,pc_name']);
 
         for ($i = 1; $i <= self::LIMIT + 1; $i++) {

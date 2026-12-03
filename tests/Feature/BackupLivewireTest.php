@@ -56,24 +56,24 @@ test('the backup section lists every registered table for an admin', function ()
 
 test('a non admin is refused the table download', function () {
     $this->actingAs($this->user)
-        ->get(route('backup.table', 'users'))
+        ->get($this->signedBackupUrl('backup.table', ['table' => 'users']))
         ->assertForbidden();
 });
 
 test('a non admin is refused the full download', function () {
     $this->actingAs($this->user)
-        ->get(route('backup.full'))
+        ->get($this->signedBackupUrl('backup.full'))
         ->assertForbidden();
 });
 
 test('a guest is refused the table download', function () {
-    $this->get(route('backup.table', 'users'))
+    $this->get($this->signedBackupUrl('backup.table', ['table' => 'users']))
         ->assertRedirect('/login');
 });
 
 test('an admin downloads the table backup as a zip', function () {
     $response = $this->actingAs($this->admin)
-        ->get(route('backup.table', 'users'));
+        ->get($this->signedBackupUrl('backup.table', ['table' => 'users']));
 
     $response->assertOk();
     expect($response->headers->get('content-disposition'))->toContain('backup-users-');
@@ -81,7 +81,7 @@ test('an admin downloads the table backup as a zip', function () {
 
 test('an admin downloads the full backup as a zip', function () {
     $response = $this->actingAs($this->admin)
-        ->get(route('backup.full'));
+        ->get($this->signedBackupUrl('backup.full'));
 
     $response->assertOk();
     expect($response->headers->get('content-disposition'))->toContain('backup-full-');
@@ -89,17 +89,25 @@ test('an admin downloads the full backup as a zip', function () {
 
 test('an unknown table is not downloadable', function () {
     $this->actingAs($this->admin)
-        ->get(route('backup.table', 'cache'))
+        ->get($this->signedBackupUrl('backup.table', ['table' => 'cache']))
         ->assertNotFound();
 });
 
-test('the download button is a plain link and not a livewire action', function () {
+test('the download button is a signed plain link and not a livewire action', function () {
     $this->actingAs($this->admin);
 
     $html = Livewire::test('backup.index')->html();
 
-    expect($html)->toContain(route('backup.table', 'users'));
-    expect($html)->not->toContain('wire:click="backupTable');
+    // #2049 — every link to the two download routes is signed (relative, with
+    // an `expires` stamp), never a bare `route('backup…')` URL.
+    expect($html)->toContain('/tools/backup/table/users?expires=')
+        ->and($html)->toContain('/tools/backup/full?expires=')
+        ->and($html)->not->toContain('wire:click="backupTable');
+
+    preg_match('~href="(/tools/backup/table/users\?[^"]+)"~', $html, $matches);
+
+    expect($matches)->not->toBeEmpty();
+    expect(html_entity_decode($matches[1], ENT_QUOTES))->toContain('signature=');
 });
 
 test('a non admin cannot run the restore action', function () {
@@ -131,6 +139,7 @@ test('an admin restores a table from an uploaded zip', function () {
         ->test('backup.index')
         ->set('backupFile', $file)
         ->set('restoreTarget', 'users')
+        ->set('confirmPassword', 'password')
         ->call('restoreBackup')
         ->assertHasNoErrors();
 
@@ -155,6 +164,7 @@ test('an admin restores a 600-row table from an uploaded zip', function () {
         ->test('backup.index')
         ->set('backupFile', $file)
         ->set('restoreTarget', 'hardwares')
+        ->set('confirmPassword', 'password')
         ->call('restoreBackup')
         ->assertHasNoErrors();
 
@@ -170,6 +180,7 @@ test('a broken zip fails with a persian error and changes nothing', function () 
         ->test('backup.index')
         ->set('backupFile', $file)
         ->set('restoreTarget', 'users')
+        ->set('confirmPassword', 'password')
         ->call('restoreBackup')
         ->assertHasNoErrors();
 
@@ -198,6 +209,7 @@ test('an archive with a null id is refused with a persian error and changes noth
         ->set('backupFile', $file)
         ->set('restoreTarget', 'users')
         ->set('restoreConfirmed', true)
+        ->set('confirmPassword', 'password')
         ->call('restoreBackup')
         ->assertHasNoErrors();
 
@@ -228,6 +240,7 @@ test('the users restore only runs after the warning was confirmed', function () 
         ->test('backup.index')
         ->set('backupFile', $file)
         ->set('restoreTarget', 'users')
+        ->set('confirmPassword', 'password')
         ->call('restoreBackup')
         ->assertSet('restoreConfirmed', false);
 
@@ -236,6 +249,7 @@ test('the users restore only runs after the warning was confirmed', function () 
         ->set('backupFile', $file)
         ->set('restoreTarget', 'users')
         ->set('restoreConfirmed', true)
+        ->set('confirmPassword', 'password')
         ->call('restoreBackup')
         ->assertHasNoErrors();
 });
@@ -278,12 +292,94 @@ test('non-admin gets 403 on /tools/backup', function () {
 
 test('non-admin gets 403 on backup.table route', function () {
     $this->actingAs($this->user)
-        ->get(route('backup.table', 'users'))
+        ->get($this->signedBackupUrl('backup.table', ['table' => 'users']))
         ->assertForbidden();
 });
 
 test('non-admin gets 403 on backup.full route', function () {
     $this->actingAs($this->user)
-        ->get(route('backup.full'))
+        ->get($this->signedBackupUrl('backup.full'))
         ->assertForbidden();
+});
+
+// --- #2047: a restore needs a fresh password confirmation every time ---
+
+test('#2047: restore without a password confirmation replaces nothing and opens the prompt', function () {
+    Hardware::factory()->create(['pc_name' => 'archived-row']);
+
+    $archive = app(BackupService::class)->exportTable('hardwares');
+    $rows = $this->backupZipJson($archive->path, 'hardwares.json');
+
+    // Created AFTER the archive, so a blocked restore leaves one extra row.
+    Hardware::factory()->create(['pc_name' => 'extra-row']);
+    $before = DB::table('hardwares')->count();
+    expect($before)->toBe(count($rows) + 1);
+
+    $file = UploadedFile::fake()->createWithContent(
+        'backup-hardwares.zip',
+        (string) file_get_contents($archive->path)
+    );
+
+    Livewire::actingAs($this->admin)
+        ->test('backup.index')
+        ->set('backupFile', $file)
+        ->set('restoreTarget', 'hardwares')
+        ->call('restoreBackup')
+        ->assertSet('showPasswordConfirmModal', true);
+
+    expect(DB::table('hardwares')->count())->toBe($before);
+});
+
+test('#2047: restore with a wrong password is rejected and replaces nothing', function () {
+    Hardware::factory()->create(['pc_name' => 'archived-row']);
+
+    $archive = app(BackupService::class)->exportTable('hardwares');
+    Hardware::factory()->create(['pc_name' => 'extra-row']);
+    $before = DB::table('hardwares')->count();
+
+    $file = UploadedFile::fake()->createWithContent(
+        'backup-hardwares.zip',
+        (string) file_get_contents($archive->path)
+    );
+
+    Livewire::actingAs($this->admin)
+        ->test('backup.index')
+        ->set('backupFile', $file)
+        ->set('restoreTarget', 'hardwares')
+        ->set('confirmPassword', 'wrong-password')
+        ->call('restoreBackup')
+        ->assertHasErrors(['confirmPassword']);
+
+    expect(DB::table('hardwares')->count())->toBe($before);
+});
+
+test('#2047: restore with the correct password proceeds and a later restore prompts again', function () {
+    Hardware::factory()->create(['pc_name' => 'archived-row']);
+
+    $archive = app(BackupService::class)->exportTable('hardwares');
+    $rows = $this->backupZipJson($archive->path, 'hardwares.json');
+
+    $file = UploadedFile::fake()->createWithContent(
+        'backup-hardwares.zip',
+        (string) file_get_contents($archive->path)
+    );
+
+    Livewire::actingAs($this->admin)
+        ->test('backup.index')
+        ->set('backupFile', $file)
+        ->set('restoreTarget', 'hardwares')
+        ->set('confirmPassword', 'password')
+        ->call('restoreBackup')
+        ->assertHasNoErrors();
+
+    expect(DB::table('hardwares')->count())->toBe(count($rows));
+
+    // Owner decision #1: restore is confirmed fresh each time, not once per
+    // session timeout.
+    Livewire::actingAs($this->admin)
+        ->test('backup.index')
+        ->set('backupFile', $file)
+        ->set('restoreTarget', 'hardwares')
+        ->call('restoreBackup')
+        ->assertSet('showPasswordConfirmModal', true);
 });

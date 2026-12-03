@@ -123,6 +123,27 @@ test('update disease', function () {
     $this->assertDatabaseCount('diseases', 1);
 });
 
+test('cancel disease edit discards the unsaved form and leaves the row untouched', function () {
+    ['user' => $user] = $this->createUserWithUnit(['manage_diseases']);
+    $this->actingAs($user);
+
+    $disease = Disease::factory()->create(['name_fa' => 'آنفلوانزا', 'slug' => 'influenza']);
+
+    Livewire::test('disease.manage')
+        ->call('editDisease', $disease->id)
+        ->set('nameFa', 'نام ذخیره‌نشده')
+        ->call('cancelDiseaseEdit')
+        ->assertSet('editingDiseaseId', null)
+        ->assertSet('showDiseaseForm', false);
+
+    // The effect: cancelling never reached the row.
+    $this->assertDatabaseHas('diseases', [
+        'id' => $disease->id,
+        'name_fa' => 'آنفلوانزا',
+        'slug' => 'influenza',
+    ]);
+});
+
 test('delete disease without cases', function () {
     ['user' => $user] = $this->createUserWithUnit(['manage_diseases']);
     $this->actingAs($user);

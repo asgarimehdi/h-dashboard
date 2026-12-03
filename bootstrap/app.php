@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Middleware\NoStoreApiResponses;
 use App\Http\Middleware\NoStoreAuthenticatedResponses;
 use App\Http\Middleware\RequestId;
 use App\Http\Middleware\SecurityHeaders;
@@ -136,6 +137,9 @@ return Application::configure(basePath: dirname(__DIR__))
         // belongs here as well.
         $middleware->api(append: [
             RequestId::class,
+            // #2046: every API payload is PII-bearing, so no client or shared
+            // workstation may keep a copy past the scope that allowed it.
+            NoStoreApiResponses::class,
         ]);
 
         // Trust proxies for HTTPS detection behind Cloudflare/load balancer.
@@ -186,7 +190,12 @@ return Application::configure(basePath: dirname(__DIR__))
         // error page its styling — report-only, the default, is unaffected).
         $exceptions->respond(function (Response $response, Throwable $e, Request $request) {
             if ($request->is('api/*')) {
-                return $response; // #1567: the api group deliberately has none
+                // #1567: the api group deliberately has none of the six
+                // security headers. #2046: it must still never be cached —
+                // this response was rendered outside the api middleware
+                // pipeline (an `auth:sanctum` 401 or an `Authorize` 403), so
+                // the group's NoStoreApiResponses never saw it.
+                return CacheHeaders::applyNoStore($response);
             }
 
             // #2074: a rendered early response (403/404/419/429/500) bypasses

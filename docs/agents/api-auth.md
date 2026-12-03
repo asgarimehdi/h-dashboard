@@ -76,7 +76,7 @@ Sanctum middleware semantics: **`ability:a,b` = ANY one of them**, **`abilities:
 
 ### Patient registry write path (#1300)
 
-`App\Services\PatientService` is the patient registry's **only write path** — web/Livewire only; **no API route or token ability is added for patients (ADR 0002: no patient write API)**. Input is Jalali (`birth_date_jalali`); `create()` normalizes (digits + trim) *then* re-applies its `validationRules()` on the normalized copy, inserts only the five validated keys, and wraps insert + `ActivityLogService::created` audit in one transaction — a failed audit rolls the patient back. No unit scope (`patients` has no unit column). A PostgreSQL `23505` becomes a `ValidationException` under the `duplicate` key with a PII-free message; callers keep the friendly path (`duplicateMessage` + `duplicatePatientId` via lookup) in `disease/patients` and map errors onto `newPatient.<key>` in the case form.
+`App\Services\PatientService` is the patient registry's **only write path** — web/Livewire only; **no API route or token ability is added for patients (ADR 0002: no patient write API)**. Input is Jalali (`birth_date_jalali`); `create()` normalizes (digits + trim) *then* re-applies its `validationRules()` on the normalized copy, inserts only the five validated keys, and wraps insert + `ActivityLogService::created` audit in one transaction — a failed audit rolls the patient back. Writes are scope-free (`patients` has no unit column); registry reads are unit-scoped via `Patient::registryVisibleTo()` (ADR 0003), and an out-of-scope national code gets the generic PII-free duplicate message with no open button. A PostgreSQL `23505` becomes a `ValidationException` under the `duplicate` key with a PII-free message; callers keep the friendly path (`duplicateMessage` + `duplicatePatientId` via the scoped lookup) in `disease/patients` and map errors onto `newPatient.<key>` in the case form.
 
 ### Security Headers
 
@@ -141,6 +141,7 @@ path.
 ### Web download throttling (issue #1712)
 
 - Web downloads (`/hardware/export`, `/units/export`, `/kargozini/persons/export`, `/tools/backup/full|table/{table}`) — `throttle:web-downloads`, 10/min per user (#1712). One shared budget across all five; keyed by user id (IP for a user-less request).
+- **Signed GET downloads (#2076, #2049):** the three export routes and both backup downloads carry `signed:relative`; their pages mint a fresh link with `App\Support\SignedDownload::url()` (relative, 60-minute TTL). Unsigned, tampered or expired links are rejected (403) after the auth/role gates. The throttle runs *before* the signature, so an unsigned request still spends the caller's own budget — accepted, never another user's (#855 keeps the relative form so a host/proxy mismatch cannot 403 a legitimate admin).
 
 ### CORS Hardening
 

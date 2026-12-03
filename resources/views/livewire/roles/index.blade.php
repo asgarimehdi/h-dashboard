@@ -14,6 +14,8 @@ use Spatie\Permission\Models\Role;
 return new class extends Component
 {
     use ClampsPageSize;
+    // #2075: the shared step-up gate from #2047 (never a second mechanism).
+    use \App\Traits\ConfirmsPassword;
     use PersianNormalizer;
     use Toast;
     use WithPagination;
@@ -140,6 +142,20 @@ return new class extends Component
             'permissions.*' => 'string|exists:permissions,name',
         ]);
 
+        // #2075 (owner decision #3): a new role's current set is ∅, so every
+        // permission it carries is a positive delta — creating a role is
+        // always gated. After authorization/validation so a 403 or a typo is
+        // never masked by the password prompt; before the transaction.
+        if (! $this->passwordConfirmedRecently()) {
+            if ($this->confirmPassword === '') {
+                $this->openPasswordConfirmation();
+
+                return;
+            }
+
+            $this->verifyPasswordConfirmation();
+        }
+
         // Issue #1860: create + sync are one unit, exactly like updateRole().
         \Illuminate\Support\Facades\DB::transaction(function (): void {
             $newRole = Role::create(['name' => $this->name, 'label' => $this->label]);
@@ -186,6 +202,19 @@ return new class extends Component
         // locks everyone out exactly like deleting it.
         RoleGuard::assertAdminRoleKeepsItsName($role, $this->name);
 
+        // #2075 (owner decision #3): only a POSITIVE delta is gated — adding a
+        // permission to the role. A rename, a label change, or a removal takes
+        // nothing new, so it stays ungated.
+        if ($this->roleUpdateAddsPermission($role) && ! $this->passwordConfirmedRecently()) {
+            if ($this->confirmPassword === '') {
+                $this->openPasswordConfirmation();
+
+                return;
+            }
+
+            $this->verifyPasswordConfirmation();
+        }
+
         // Issue #1823: a role's permission set is the source of its holders'
         // token abilities. Capture it before the rewrite, plus the holder ids
         // — the fan-out must stay scoped to THIS role, never org-wide.
@@ -207,6 +236,42 @@ return new class extends Component
 
         $this->success("$this->name بروزرسانی شد ", 'با موفقیت', position: 'toast-bottom');
         $this->clear();
+    }
+
+    /**
+     * #2075: the confirmation modal re-runs the save path it interrupted.
+     */
+    public function confirmRoleSave(): void
+    {
+        if ($this->editingId !== null) {
+            $this->updateRole();
+
+            return;
+        }
+
+        $this->createRole();
+    }
+
+    /**
+     * #2075 (owner decision #3): does this edit ADD a permission to the role?
+     *
+     * Removals, renames and label-only edits are ungated — they take nothing
+     * new. `$this->permissions` is the submitted name list; the role's current
+     * set is already eager-loaded by updateRole().
+     */
+    private function roleUpdateAddsPermission(Role $role): bool
+    {
+        $current = $role->permissions->pluck('name')
+            ->map(fn ($name): string => (string) $name)
+            ->all();
+
+        foreach ($this->permissions as $permission) {
+            if (! in_array((string) $permission, $current, true)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -331,5 +396,29 @@ return new class extends Component
                 <x-button label="بستن" icon="o-x-mark" wire:click="clear" class="btn-default pl-6" spinner/>
             </div>
         </x-form>
+    </x-modal>
+
+    {{-- #2075: granting permissions to a role requires the acting user's
+         password again. The gate lives in createRole()/updateRole(), so a
+         direct Livewire call cannot skip it. --}}
+    <x-modal wire:model="showPasswordConfirmModal" title="تأیید رمز عبور" persistent separator>
+        <p class="text-sm opacity-70 mb-3">
+            این تغییر سطح دسترسی را افزایش می‌دهد. برای ادامه، رمز عبور حساب خود را دوباره وارد کنید.
+        </p>
+
+        <x-input
+            label="رمز عبور"
+            type="password"
+            wire:model="confirmPassword"
+            icon="o-key"
+            autocomplete="current-password"
+        />
+
+        @error('confirmPassword') <span class="text-error text-sm">{{ $message }}</span> @enderror
+
+        <x-slot:actions>
+            <x-button label="تأیید و ذخیره" icon="o-check" class="btn-primary" wire:click="confirmRoleSave" spinner />
+            <x-button label="لغو" icon="o-x-mark" class="btn-ghost" wire:click="cancelPasswordConfirmation" />
+        </x-slot:actions>
     </x-modal>
 </div>

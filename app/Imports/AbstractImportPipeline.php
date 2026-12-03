@@ -22,8 +22,15 @@ abstract class AbstractImportPipeline
 {
     /**
      * Writes are grouped per chunk. 500 keeps each statement well inside
-     * PostgreSQL's 65535 bind-parameter ceiling while collapsing a 5,000-row
-     * sheet from 5,000 commits to 10 (#1167).
+     * PostgreSQL's 65535 bind-parameter ceiling.
+     *
+     * The chunks are NOT independent commits. maatwebsite/excel wraps the
+     * entire sheet in one DB transaction (`config/excel.php`
+     * `transactions.handler = 'db'`), so a failure in any chunk rolls back
+     * every chunk written before it. Do not add a `DB::transaction` per chunk:
+     * inside that outer transaction it would only create a nested savepoint
+     * and could never make the import more atomic. Pinned by
+     * `HardwareBulkAuditAtomicityTest::test_whole_sheet_rolls_back_when_a_later_row_fails`.
      */
     protected const CHUNK_SIZE = 500;
 
@@ -43,7 +50,14 @@ abstract class AbstractImportPipeline
      */
     protected array $previewErrorMessages = [];
 
-    /** @var list<array<string, mixed>> */
+    /**
+     * Queued creates. `row` is the sheet row number, so a write that loses a
+     * race at flush time can be reported per row (#2024); Hardware also
+     * carries `changes` for its audit trail. Units resolves parents by path,
+     * so its entries additionally carry `path`, `parent_path` and `depth`.
+     *
+     * @var list<array{data: array<string, mixed>, row: int, changes?: array<string, mixed>, path?: string, parent_path?: string|null, depth?: int}>
+     */
     protected array $pendingCreates = [];
 
     /** @var list<array<string, mixed>> */
@@ -265,6 +279,12 @@ abstract class AbstractImportPipeline
     /**
      * Dedupe the queued creates, write both queues in chunks, then let the
      * entity bump its cache namespaces.
+     *
+     * Runs inside the sheet-wide transaction opened by maatwebsite/excel
+     * (`config/excel.php` → `transactions.handler = 'db'`): a failure in any
+     * chunk, or in {@see afterFlush()}, rolls back the whole sheet — including
+     * the chunks already written. There is deliberately no per-chunk commit
+     * boundary and therefore no "partial import" state to report.
      *
      * The `$hadQueued` / `$hasAfterDedupe` pair exists because the two
      * importers deliberately disagree: Person bumps when anything was queued

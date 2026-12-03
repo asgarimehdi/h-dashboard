@@ -83,6 +83,15 @@ trait InteractsWithTestSetup
         return ['user' => $user, 'unit' => $unit];
     }
 
+    /**
+     * Mark the current session as password-confirmed, so tests that are not
+     * exercising the step-up gate (#2047) keep reaching the action they target.
+     */
+    protected function confirmedPasswordSession(): void
+    {
+        Session::put('auth.password_confirmed_at', time());
+    }
+
     protected function createHardware(array $data = []): Hardware
     {
         return Hardware::factory()->create($data);

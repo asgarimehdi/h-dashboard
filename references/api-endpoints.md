@@ -42,7 +42,7 @@ Other commands: `NormalizePersianText` (one-off Persian normalization), plus the
 
 All `/api/*` routes require `auth:sanctum` (Bearer token) **and a token ability** (issue #690) and filter by the user's organizational scope — **except three intentional exemptions**: `POST /api/login` is public (it mints the token; no `auth:sanctum`, no ability), and `GET /api/user` plus `POST /api/logout` require `auth:sanctum` but **no ability** because they are self-scoped (logout by #1071, following the pre-existing `/api/user` precedent). Token route: `POST /api/login` (`n_code` + `password`, throttled). Session route: `POST /api/logout` returns `204`, requires `auth:sanctum` but **no ability** (like `/api/user` — a self-scoped action, #1071), and revokes **only the caller's current token** — other devices stay signed in, and reusing the revoked token is `401`.
 
-**Abilities:** read groups use `ability:*` (Sanctum: ANY of the listed abilities), write groups use `abilities:*` (ALL) — `units:read|write`, `traffic:read`, `hardware:read|write`, `tickets:read|write`, `reports:read`, `persons:read|write`, `todos:read|todos:write`, `hr:read`, `notifications:read`, `gis:read`. Several write groups *also* require a Spatie `role_or_permission` (`organization`, `manage_hardware`, `manage_personnel`, `calendar`, `view_hr_dashboard`, `map`) — both must pass. The full per-route table lives in **AGENTS.md → "API Token Abilities"**; tokens are scoped and revoked on password change (#678), and API tests mint real Bearer tokens (`tests/Feature/ApiAbilityTest.php`).
+**Abilities:** read groups use `ability:*` (Sanctum: ANY of the listed abilities), write groups use `abilities:*` (ALL) — `units:read|write`, `traffic:read`, `hardware:read|write`, `tickets:read|write`, `reports:read`, `persons:read|write`, `todos:read|todos:write`, `hr:read`, `notifications:read`, `notifications:write`, `gis:read`. Several write groups *also* require a Spatie `role_or_permission` (`organization`, `manage_hardware`, `manage_personnel`, `calendar`, `view_hr_dashboard`, `map`) — both must pass. The full per-route table lives in **`docs/agents/api-auth.md` → "API Token Abilities"**; tokens are scoped and revoked on password change (#678), and API tests mint real Bearer tokens (`tests/Feature/ApiAbilityTest.php`).
 
 ### Hardware CRUD (`/api/hardware`)
 
@@ -339,7 +339,100 @@ serving them. **Known limit:** a bulk `DB::table()` update/delete fires no model
 bump the namespace until the TTL expires. `cache:prune-stale` only audits versions — it deletes
 nothing.
 
-> The rest of `/api/gis/*` is not documented here (older drift, outside #1245's scope).
+### Notifications (`/api/notifications`, issue #690, read/write split #1002)
+
+Four self-scoped endpoints: every query is filtered by the token holder's `user_id`, so another
+user's notification id is a **404**, never a 403. The auth contract (Sanctum + token abilities) is
+in `docs/agents/api-auth.md` → "API Token Abilities": reads ride `ability:notifications:read`, the
+two mutations ride their own `abilities:notifications:write` group.
+
+| Method | URL | Description |
+|---|---|---|
+| GET | `/api/notifications` | The caller's notifications, newest first (`created_at DESC`), **fixed `paginate(20)`** — there is no `per_page`; `?page=N` is the only paging parameter. Laravel resource collection: `data[]` + `links` + `meta` (nothing calls `JsonResource::withoutWrapping()`). |
+| GET | `/api/notifications/unread-count` | `{"count": n}` — the caller's `is_read = false` rows, no envelope. |
+| POST | `/api/notifications/{id}/read` | Marks one row read and stamps `read_at` → `{"success": true}`. Idempotent. An unknown id **or another user's id** → **404** (`where('user_id', …)->firstOrFail()`, not a 403). |
+| POST | `/api/notifications/read-all` | Marks every unread row of the caller read (`Notification::markAllAsRead()`, itself bound to `Auth::user()`) → `{"success": true}`. |
+
+List item shape (`NotificationResource`, 11 keys — `id` is a UUID string, `body`/`icon`/`color`/`url`/`data`/`read_at` are nullable):
+
+```json
+{
+  "data": [
+    {
+      "id": "9b2f0c1e-6a4d-4c3f-9d1a-0e7b5c2f8a11",
+      "type": "ticket_created",
+      "title": "…",
+      "body": "…",
+      "icon": "o-bell",
+      "color": "text-info",
+      "url": "/tickets/inbox",
+      "data": {"ticket_id": 42},
+      "is_read": false,
+      "read_at": null,
+      "created_at": "2026-12-02T08:00:00.000000Z"
+    }
+  ],
+  "links": {"first": "…?page=1", "last": "…?page=3", "prev": null, "next": "…?page=2"},
+  "meta": {"current_page": 1, "from": 1, "last_page": 3, "per_page": 20, "to": 20, "total": 47}
+}
+```
+
+Errors: **401** without a token; **403** without the ability — including a **pre-split token**,
+which holds only `notifications:read` and gets 403 on both POST routes until it re-logs-in /
+re-mints (no migration code, by design); **404** from `{id}/read` for an unknown or foreign id.
+No request body or query parameter is validated on any of the four.
+
+### GIS Map Layers (`/api/gis/*`, issues #690, #895, #1743)
+
+Five read-only GeoJSON/aggregate endpoints. All ride the `gis` group — `auth:sanctum` +
+`ability:gis:read` + `role_or_permission:map|bw` — and `/hardware` and `/tickets` add one data
+permission each (nested = **AND**, #1743): `role_or_permission:manage_hardware` and
+`role_or_permission:view_assigned_tickets|view_all_tickets`, the same permissions that guard the
+identical data on `/api/hardware` and `/api/tickets`. Per-route auth table:
+`docs/agents/api-auth.md` → "API Token Abilities". Results are cached 60 minutes in the `gis`
+namespace, keyed by scope hash + normalized `bbox` (4-decimal rounding) + endpoint + filters, and
+the namespace is bumped on hardware/person changes.
+
+| Method | URL | Description |
+|---|---|---|
+| GET | `/api/gis/units` | GeoJSON `FeatureCollection` (no `meta`), one `Point` per accessible unit that has `lat`/`lng`. Feature `id` = unit id; `properties`: `id`, `name`, `unit_type_id`, `parent_id`, `region_id`, `lat`, `lng`. Ordered by `id`, **silently `limit(1000)`** — the lowest ids are kept, with no flag in the payload. |
+| GET | `/api/gis/hardware` | `FeatureCollection` of hardware, placed at its person's unit coordinates (direct JOIN; no `content`-like payload). Feature `id` = hardware id; `properties`: `id`, `n_code`, `pc_name`, `type`, `os`, `cpu`, `ram`, `hdd`, `shutdown` (bool), `mark` (bool), `unit: {id, name}`, `person: {n_code, name}`. Ordered by `id`, **silently `limit(1000)`**. |
+| GET | `/api/gis/tickets` | `FeatureCollection` of tickets at their unit's coordinates. Feature `id` = ticket id; `properties`: `id`, `ticket_code`, `title` (the ticket's `subject`), `priority`, `status`, `unit: {id, name}`. `geometry` is `null` when the unit row is missing. The body column is never selected. Ordered by `id`, **silently `limit(1000)`**. |
+| GET | `/api/gis/stats` | Viewport counts with **no envelope**: `{"units": n, "hardware": n, "open_tickets": n}`. "Open" is `Ticket::open()` (created/forwarded/accepted, not archived) — `rejected` is closed (#1728). |
+| GET | `/api/gis/clusters` | `FeatureCollection` of grid-bucketed units for low zoom levels. Features have **no `id`** (unlike the other four) and `properties` contains only `count`; `geometry` is the bucket's average point. Grid size `max(0.005, 0.5 / 2^(zoom-2))`. Not limited. |
+
+Parameters (validated by `app/Http/Requests/GisRequest.php`; anything else is ignored):
+
+| Param | Applies to | Notes |
+|---|---|---|
+| `bbox` | all five | `minLon,minLat,maxLon,maxLat`; malformed → **422** (#1721). Absent or empty = no viewport filter. |
+| `type` | `hardware` | Hardware `type` substring match (`LIKE %…%`) after Persian normalization. Non-string → **422** (#1811). |
+| `shutdown` | `hardware` | **Not validated.** Read straight as `$request->boolean('shutdown')` for both the filter and the cache key: `1`/`true`/`on`/`yes` → `true`, anything else → `false`; a present-but-false value filters `shutdown = false`. Validation is tracked separately (out of this doc's scope). |
+| `mark` | `hardware` | **Not validated**, same boolean cast and cache-key treatment as `shutdown`. |
+| `priority` | `tickets` | Exact `priority` equality. Non-string → **422** (#1811); an unknown string simply returns an empty collection. |
+| `status` | `tickets` | Exact `status` equality, same 422/empty-collection behaviour as `priority`. |
+| `zoom` | `clusters` | `0..22`; out of range → **422** (#1805). Default `10` when absent; ignored by the other four. |
+
+Errors: **401** without a token; **403** for a missing ability, a missing `map|bw`, or a missing
+`manage_hardware` / `view_assigned_tickets|view_all_tickets` on the two data endpoints; **422**
+only for the validation failures above. There is no 404 — every endpoint answers with an empty
+`features` array / zero counts when the scope or viewport has no rows.
+
+Example (units):
+
+```json
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "id": 12,
+      "geometry": {"type": "Point", "coordinates": [48.51, 36.52]},
+      "properties": {"id": 12, "name": "…", "unit_type_id": 8, "parent_id": 3, "region_id": 5, "lat": 36.52, "lng": 48.51}
+    }
+  ]
+}
+```
 
 ---
 

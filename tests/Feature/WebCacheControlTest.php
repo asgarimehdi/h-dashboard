@@ -18,9 +18,10 @@ use Tests\TestCase;
  * must be forced to reload once the caller's scope changed.
  *
  * Owner decisions: the header covers authenticated requests only, the client
- * guard is in scope, logout also sends Clear-Site-Data: "cache", and #2046's
- * API work is out of scope. The fixture uses the shared
- * `CacheHeaders::NO_STORE` literal so a third spelling cannot appear.
+ * guard is in scope, and logout also sends Clear-Site-Data: "cache". #2046's
+ * API work landed on beta independently and shares the same
+ * `CacheHeaders::NO_STORE` literal, which this fixture pins so a third
+ * spelling cannot appear.
  */
 covers(NoStoreAuthenticatedResponses::class, CacheHeaders::class, ScopeFingerprint::class);
 
@@ -151,11 +152,17 @@ test('a livewire update JSON response is no-store for an authenticated user', fu
         ->toContain('private');
 });
 
-test('api responses are untouched by the web cache directive (#2046 owns them)', function () {
+test('api responses get the directive from the api stack, not the web middleware (#2046)', function () {
     $response = $this->getJson('/api/definitely-not-a-route-2074');
 
     $response->assertNotFound();
-    expect((string) $response->headers->get('Cache-Control'))->not->toContain('no-store');
+
+    // #2046 landed on beta before this branch merged: the api group (and the
+    // exception path for this router-level 404) stamps the same literal.
+    // #2074 must not be the source — the web middleware is not in the api
+    // pipeline, so the exact #2046 directive set is all we see here.
+    expect(webCacheControlDirectives($response))
+        ->toBe(['max-age=0', 'no-store', 'private']);
 });
 
 test('authenticated pages embed the scope fingerprint meta tag', function () {

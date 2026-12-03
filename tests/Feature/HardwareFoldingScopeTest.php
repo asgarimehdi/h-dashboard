@@ -11,6 +11,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Session;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use PHPUnit\Framework\Attributes\Test;
+use Tests\Support\Concerns\InteractsWithSignedDownloads;
 use Tests\Support\Concerns\InteractsWithTestSetup;
 use Tests\TestCase;
 
@@ -22,6 +23,7 @@ use Tests\TestCase;
  */
 class HardwareFoldingScopeTest extends TestCase
 {
+    use InteractsWithSignedDownloads;
     use InteractsWithTestSetup;
     use RefreshDatabase;
 
@@ -132,7 +134,7 @@ class HardwareFoldingScopeTest extends TestCase
         $this->actingAs($user);
         Session::put('current_unit_id', $unit->id);
 
-        $response = $this->get(route('kargozini.persons.export', ['search' => 'حسین آباد']));
+        $response = $this->get($this->signedDownloadUrl('kargozini.persons.export', ['search' => 'حسین آباد']));
         $response->assertOk()->assertDownload();
 
         $path = $response->baseResponse->getFile()->getPathname();
@@ -149,7 +151,7 @@ class HardwareFoldingScopeTest extends TestCase
      */
     protected function exportRows(array $query): array
     {
-        $response = $this->get(route('hardware.export', array_merge(['columns' => 'n_code,pc_name'], $query)));
+        $response = $this->get($this->signedDownloadUrl('hardware.export', array_merge(['columns' => 'n_code,pc_name'], $query)));
         $response->assertOk()->assertDownload();
 
         $path = $response->baseResponse->getFile()->getPathname();

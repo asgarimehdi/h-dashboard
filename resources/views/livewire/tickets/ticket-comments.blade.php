@@ -14,7 +14,40 @@ return new class extends Component
 {
     use WithPagination;
 
+    /**
+     * #2072: roots are paginated 20 per page (API parity,
+     * Api\TicketCommentController::index default per_page) and every reply
+     * level is capped at REPLY_CAP per parent. COMMENT_LIST_COLUMNS mirrors
+     * the API's list columns: `body_html` is deliberately absent (#1521/#1189)
+     * so the retired longText column is never hydrated by the modal.
+     */
+    private const ROOT_PAGE_SIZE = 20;
+
+    private const REPLY_CAP = 10;
+
+    private const COMMENT_LIST_COLUMNS = [
+        'id',
+        'ticket_id',
+        'parent_id',
+        'user_id',
+        'body',
+        'is_system',
+        'system_event',
+        'created_at',
+        'updated_at',
+    ];
+
+    private const REPLY_AUTHOR_COLUMNS = 'id,n_code';
+
+    private const REPLY_AUTHOR_PERSON_COLUMNS = 'id,n_code,f_name,l_name';
+
     public ?int $ticketId = null;
+
+    /**
+     * #2072: how many replies each parent currently exposes. Starts at
+     * REPLY_CAP and grows by that step on "نمایش پاسخ‌های بیشتر".
+     */
+    public int $replyLimit = self::REPLY_CAP;
 
     public string $body = '';
 
@@ -40,6 +73,8 @@ return new class extends Component
         $this->replyBody = '';
         $this->editing = false;
         $this->editCommentId = null;
+        $this->replyLimit = self::REPLY_CAP;
+        $this->resetPage('commentsPage');
         $this->loadTicket();
         $this->showModal = true;
     }
@@ -68,29 +103,86 @@ return new class extends Component
 
         $accessibleIds = app(AccessService::class)->accessibleUnitIds();
 
+        // #2072: this computed is now the ticket HEADER only. The thread used
+        // to be eager-loaded here with no pagination and no child cap, so
+        // opening the modal (and every write afterwards) loaded the whole
+        // thread. The roots live in the paginated `comments()` computed below.
+        return Ticket::query()
+            ->whereKey($this->ticketId)
+            ->where(fn ($q) => $q->whereIn('unit_id', $accessibleIds))
+            ->first();
+    }
+
+    /**
+     * #2072: the paginated root thread. Roots are newest-first at
+     * ROOT_PAGE_SIZE per page; every reply level is capped at `replyLimit`
+     * per parent. A plain `limit()` on an eager load is rewritten by Laravel
+     * into a window function (`ROW_NUMBER() OVER (PARTITION BY parent_id)`),
+     * so the cap really is per parent — one busy thread cannot starve another
+     * root (the failure mode of a global limit, #1687). `withCount('children')`
+     * lets the template tell a truncated level apart from a complete one.
+     *
+     * Only COMMENT_LIST_COLUMNS are selected at every depth, so `body_html`
+     * is never hydrated.
+     *
+     * @return \Illuminate\Pagination\LengthAwarePaginator<int, TicketComment>
+     */
+    #[\Livewire\Attributes\Computed]
+    public function comments(): \Illuminate\Pagination\LengthAwarePaginator
+    {
+        // Scoped current-state lookup: the same fail-closed query as the
+        // header computed, without touching the magic computed property
+        // (PHPStan cannot see #[Computed] members on an anonymous class).
+        $ticket = $this->accessibleThreadTicket();
+
+        if (! $ticket) {
+            return new \Illuminate\Pagination\LengthAwarePaginator([], 0, self::ROOT_PAGE_SIZE, 1, ['pageName' => 'commentsPage']);
+        }
+
         // #1705: the top-level loop renders ROOTS only (a reply used to render
         // twice — once as a top-level card and once under its parent). The
         // thread is capped at depth 3 by both writers, so three `children`
         // levels are eager-loaded and rendered recursively; roots newest-first,
         // children oldest-first (API parity).
-        return Ticket::query()
-            ->with(['comments' => fn ($q) => $q
-                ->whereNull('parent_id')
-                ->with([
-                    'user.person',
-                    'children' => fn ($c) => $c->orderBy('id')->with([
-                        'user.person',
-                        'children' => fn ($g) => $g->orderBy('id')->with([
-                            'user.person',
-                            'children' => fn ($gg) => $gg->orderBy('id')->with('user.person'),
-                        ]),
+        return TicketComment::query()
+            ->where('ticket_id', $ticket->id)
+            ->select(self::COMMENT_LIST_COLUMNS)
+            ->withCount('children')
+            ->whereNull('parent_id')
+            ->with([
+                'user:'.self::REPLY_AUTHOR_COLUMNS,
+                'user.person:'.self::REPLY_AUTHOR_PERSON_COLUMNS,
+                'children' => fn ($c) => $c
+                    ->select(self::COMMENT_LIST_COLUMNS)
+                    ->withCount('children')
+                    ->orderBy('id')
+                    ->limit($this->replyLimit)
+                    ->with([
+                        'user:'.self::REPLY_AUTHOR_COLUMNS,
+                        'user.person:'.self::REPLY_AUTHOR_PERSON_COLUMNS,
+                        'children' => fn ($g) => $g
+                            ->select(self::COMMENT_LIST_COLUMNS)
+                            ->withCount('children')
+                            ->orderBy('id')
+                            ->limit($this->replyLimit)
+                            ->with([
+                                'user:'.self::REPLY_AUTHOR_COLUMNS,
+                                'user.person:'.self::REPLY_AUTHOR_PERSON_COLUMNS,
+                                'children' => fn ($gg) => $gg
+                                    ->select(self::COMMENT_LIST_COLUMNS)
+                                    ->withCount('children')
+                                    ->orderBy('id')
+                                    ->limit($this->replyLimit)
+                                    ->with([
+                                        'user:'.self::REPLY_AUTHOR_COLUMNS,
+                                        'user.person:'.self::REPLY_AUTHOR_PERSON_COLUMNS,
+                                    ]),
+                            ]),
                     ]),
-                ])
-                ->orderByDesc('created_at')
-                ->orderByDesc('id')])
-            ->whereKey($this->ticketId)
-            ->where(fn ($q) => $q->whereIn('unit_id', $accessibleIds))
-            ->first();
+            ])
+            ->orderByDesc('created_at')
+            ->orderByDesc('id')
+            ->paginate(self::ROOT_PAGE_SIZE, ['*'], 'commentsPage');
     }
 
     /**
@@ -100,7 +192,7 @@ return new class extends Component
      */
     public function loadTicket(): void
     {
-        unset($this->ticket);
+        unset($this->ticket, $this->comments);
     }
 
     public function addComment(): void
@@ -128,17 +220,32 @@ return new class extends Component
         ]);
 
         $this->body = '';
-        $this->resetPage();
+        // #2072: the new root is the newest comment, so it lands on page 1 of
+        // the paginated `commentsPage` list.
+        $this->resetPage('commentsPage');
         $this->refreshComments();
     }
 
     public function refreshComments(): void
     {
-        // Reload the ticket so the comments list reflects the latest data
-        // immediately (no need to close & reopen the modal).
-        // #1176: binding constraint — this method must NOT be deleted; as a
-        // computed the reload IS the unset: the next read re-runs the query.
-        unset($this->ticket);
+        // Reload the ticket and its paginated thread so the comments list
+        // reflects the latest data immediately (no need to close & reopen the
+        // modal).
+        // #1176/#2072: binding constraint — this method must NOT be deleted;
+        // as computeds the reload IS the unset: the next read re-runs the query.
+        unset($this->ticket, $this->comments);
+    }
+
+    /**
+     * #2072: reveal the next REPLY_CAP replies per parent. The cap is a
+     * per-parent `limit()` (groupLimit), so raising it never uncaps the whole
+     * thread — it only lets truncated parents render more.
+     */
+    public function loadMoreReplies(): void
+    {
+        $this->replyLimit += self::REPLY_CAP;
+
+        unset($this->comments);
     }
 
     public function addReply(int $commentId): void
@@ -238,6 +345,15 @@ return new class extends Component
 
         $comment->deleteWithReplies();
         $this->refreshComments();
+
+        // #2072: deleting the last root on the open page must not leave the
+        // modal on an empty page. Clamp to the last page that still has rows
+        // (owner decision — clamp, not reset to page 1).
+        $lastPage = max(1, (int) ceil($this->rootCommentCount() / self::ROOT_PAGE_SIZE));
+        if ((int) $this->getPage('commentsPage') > $lastPage) {
+            $this->setPage($lastPage, 'commentsPage');
+            unset($this->comments);
+        }
     }
 
     /**
@@ -306,6 +422,21 @@ return new class extends Component
             ->where(fn ($q) => $q->whereIn('unit_id', app(AccessService::class)->accessibleUnitIds()))
             ->first();
     }
+
+    /**
+     * #2072: number of root comments currently in the thread — used only to
+     * clamp the page after a delete, not to render anything.
+     */
+    private function rootCommentCount(): int
+    {
+        $ticket = $this->accessibleThreadTicket();
+
+        if (! $ticket) {
+            return 0;
+        }
+
+        return $ticket->comments()->whereNull('parent_id')->count();
+    }
 };
 ?>
 
@@ -329,9 +460,9 @@ return new class extends Component
                 </div>
                 @error('body') <p class="text-error text-xs">{{ $message }}</p> @enderror
 
-                {{-- Comments list --}}
+                {{-- Comments list (roots paginated 20/page, #2072) --}}
                 <div class="space-y-3 max-h-96 overflow-y-auto pr-1">
-                    @forelse ($this->ticket->comments as $comment)
+                    @forelse ($this->comments as $comment)
                         @include('livewire.tickets._comment-node', [
                             'comment' => $comment,
                             'depth' => 0,
@@ -343,6 +474,22 @@ return new class extends Component
                         <p class="text-center text-sm text-base-content/50 py-8">هنوز کامنتی ثبت نشده است.</p>
                     @endforelse
                 </div>
+
+                {{-- #2072: roots are paginated; "show more" walks to the next
+                     (older) page instead of loading the whole thread. --}}
+                @if ($this->comments->hasPages())
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="text-xs text-base-content/60">{{ $this->comments->total() }} کامنت</span>
+                        <div class="flex gap-2">
+                            @if (! $this->comments->onFirstPage())
+                                <x-button label="کامنت‌های جدیدتر" wire:click="previousPage('commentsPage')" class="btn-ghost btn-xs" />
+                            @endif
+                            @if ($this->comments->hasMorePages())
+                                <x-button label="نمایش بیشتر" wire:click="nextPage('commentsPage')" class="btn-primary btn-xs" />
+                            @endif
+                        </div>
+                    </div>
+                @endif
             </div>
         @endif
 

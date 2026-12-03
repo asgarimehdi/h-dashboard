@@ -22,6 +22,7 @@ use Maatwebsite\Excel\Facades\Excel;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use PHPUnit\Framework\Attributes\Test;
 use ReflectionProperty;
+use Tests\Support\Concerns\InteractsWithSignedDownloads;
 use Tests\Support\Concerns\InteractsWithTestSetup;
 use Tests\TestCase;
 
@@ -29,7 +30,7 @@ covers(HardwareExportController::class);
 
 class HardwareExportTest extends TestCase
 {
-    use InteractsWithTestSetup;
+    use InteractsWithSignedDownloads;
     use InteractsWithTestSetup;
     use RefreshDatabase;
 
@@ -89,7 +90,7 @@ class HardwareExportTest extends TestCase
         $this->createHardware();
         $this->setExportState(['n_code', 'pc_name', 'type']);
 
-        $response = $this->get(route('hardware.export'));
+        $response = $this->get($this->signedDownloadUrl('hardware.export'));
 
         $response->assertStatus(200);
         $response->assertHeader(
@@ -102,7 +103,7 @@ class HardwareExportTest extends TestCase
     public function export_route_returns_valid_excel_without_params(): void
     {
         // Without query params, defaults to n_code + pc_name columns
-        $response = $this->get(route('hardware.export'));
+        $response = $this->get($this->signedDownloadUrl('hardware.export'));
 
         $response->assertStatus(200);
     }
@@ -113,6 +114,8 @@ class HardwareExportTest extends TestCase
         auth()->logout();
         $this->setExportState(['n_code', 'pc_name']);
 
+        // Unsigned on purpose: `auth` runs before `signed`, so a guest is
+        // redirected to login rather than 403'd by the signature check.
         $response = $this->get(route('hardware.export'));
 
         $response->assertRedirect();
@@ -125,6 +128,8 @@ class HardwareExportTest extends TestCase
         $this->actingAs($basicUser);
         $this->setExportState(['n_code', 'pc_name']);
 
+        // Unsigned on purpose: the role gate runs before `signed`, so a
+        // non-admin is forbidden rather than 403'd by the signature check.
         $response = $this->get(route('hardware.export'));
 
         $response->assertForbidden();
@@ -146,7 +151,7 @@ class HardwareExportTest extends TestCase
 
         $this->setExportState(['n_code', 'pc_name', 'type']);
 
-        $response = $this->get(route('hardware.export'));
+        $response = $this->get($this->signedDownloadUrl('hardware.export'));
         $response->assertStatus(200);
 
         // Use Maatwebsite's download assertion to verify content
@@ -160,7 +165,7 @@ class HardwareExportTest extends TestCase
         // Only request columns that don't include n_code/pc_name
         $this->setExportState(['type', 'os', 'cpu']);
 
-        $response = $this->get(route('hardware.export'));
+        $response = $this->get($this->signedDownloadUrl('hardware.export'));
         $response->assertStatus(200);
     }
 
@@ -179,7 +184,7 @@ class HardwareExportTest extends TestCase
             ['filterType' => 'laptop']
         );
 
-        $response = $this->get(route('hardware.export'));
+        $response = $this->get($this->signedDownloadUrl('hardware.export'));
         $response->assertStatus(200);
         $response->assertDownload();
     }
@@ -195,7 +200,7 @@ class HardwareExportTest extends TestCase
             ['filterOs' => 'Windows']
         );
 
-        $response = $this->get(route('hardware.export'));
+        $response = $this->get($this->signedDownloadUrl('hardware.export'));
         $response->assertStatus(200);
     }
 
@@ -210,7 +215,7 @@ class HardwareExportTest extends TestCase
             ['filterCpu' => 'Intel']
         );
 
-        $response = $this->get(route('hardware.export'));
+        $response = $this->get($this->signedDownloadUrl('hardware.export'));
         $response->assertStatus(200);
     }
 
@@ -225,7 +230,7 @@ class HardwareExportTest extends TestCase
             ['filterRam' => '16384']
         );
 
-        $response = $this->get(route('hardware.export'));
+        $response = $this->get($this->signedDownloadUrl('hardware.export'));
         $response->assertStatus(200);
     }
 
@@ -240,7 +245,7 @@ class HardwareExportTest extends TestCase
             ['filterHdd' => 'SSD']
         );
 
-        $response = $this->get(route('hardware.export'));
+        $response = $this->get($this->signedDownloadUrl('hardware.export'));
         $response->assertStatus(200);
     }
 
@@ -255,7 +260,7 @@ class HardwareExportTest extends TestCase
             ['filterShutdown' => '1']
         );
 
-        $response = $this->get(route('hardware.export'));
+        $response = $this->get($this->signedDownloadUrl('hardware.export'));
         $response->assertStatus(200);
     }
 
@@ -270,7 +275,7 @@ class HardwareExportTest extends TestCase
             ['filterMark' => '1']
         );
 
-        $response = $this->get(route('hardware.export'));
+        $response = $this->get($this->signedDownloadUrl('hardware.export'));
         $response->assertStatus(200);
     }
 
@@ -285,7 +290,7 @@ class HardwareExportTest extends TestCase
             ['filterNetType' => 'wired']
         );
 
-        $response = $this->get(route('hardware.export'));
+        $response = $this->get($this->signedDownloadUrl('hardware.export'));
         $response->assertStatus(200);
     }
 
@@ -299,7 +304,7 @@ class HardwareExportTest extends TestCase
             ['filterPerson' => 'تست']
         );
 
-        $response = $this->get(route('hardware.export'));
+        $response = $this->get($this->signedDownloadUrl('hardware.export'));
         $response->assertStatus(200);
     }
 
@@ -313,7 +318,7 @@ class HardwareExportTest extends TestCase
             ['filterUnit' => 'واحد تست']
         );
 
-        $response = $this->get(route('hardware.export'));
+        $response = $this->get($this->signedDownloadUrl('hardware.export'));
         $response->assertStatus(200);
     }
 
@@ -328,7 +333,7 @@ class HardwareExportTest extends TestCase
             ['filterType' => 'laptop', 'filterRam' => '16384']
         );
 
-        $response = $this->get(route('hardware.export'));
+        $response = $this->get($this->signedDownloadUrl('hardware.export'));
         $response->assertStatus(200);
     }
 
@@ -350,7 +355,7 @@ class HardwareExportTest extends TestCase
         $this->createHardware(['pc_name' => 'PC-OWN']);
         $this->setExportState(['n_code', 'pc_name', 'type']);
 
-        $response = $this->get(route('hardware.export'));
+        $response = $this->get($this->signedDownloadUrl('hardware.export'));
         $response->assertStatus(200);
         // The export should only contain user's hardware, not the other unit's
     }
@@ -370,7 +375,7 @@ class HardwareExportTest extends TestCase
             ['search' => 'SEARCHABLE']
         );
 
-        $response = $this->get(route('hardware.export'));
+        $response = $this->get($this->signedDownloadUrl('hardware.export'));
         $response->assertStatus(200);
     }
 
@@ -386,7 +391,7 @@ class HardwareExportTest extends TestCase
             ['filterType' => 'nonexistent-type']
         );
 
-        $response = $this->get(route('hardware.export'));
+        $response = $this->get($this->signedDownloadUrl('hardware.export'));
         $response->assertStatus(200);
         // Should still return a valid (empty) Excel file
     }

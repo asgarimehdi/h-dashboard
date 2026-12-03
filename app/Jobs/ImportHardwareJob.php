@@ -47,9 +47,12 @@ class ImportHardwareJob implements ShouldQueue
     public int $timeout = 600;
 
     /**
-     * Exactly one attempt. A failed run may have written an earlier chunk;
-     * replaying it would duplicate the rows that had no pre-existing match
-     * (and `hardwares` has no unique constraint on the compare key).
+     * Exactly one attempt. The whole sheet runs in a single transaction
+     * (`config/excel.php` → `transactions.handler = 'db'`), so a failed run
+     * rolls back entirely instead of leaving an earlier chunk behind. A retry
+     * is still refused: there is no resume contract, and a second run would
+     * duplicate the rows that had no pre-existing match (`hardwares` has no
+     * unique constraint on the compare key).
      */
     public int $tries = 1;
 
