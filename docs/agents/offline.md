@@ -71,8 +71,8 @@ same-origin.
 
 `public/js/` is not covered by `npm audit` or Dependabot — the files are hand-vendored, so
 their versions are pinned in `tests/Feature/VendoredAssetsVersionTest.php` (version header,
-sha256 and a `min_safe` floor per file, plus a canary `highcharts` entry in `package.json`
-`devDependencies` so the weekly audit still sees the advisory feed). Bumping or adding a
+sha256 and a `min_safe` floor per file, plus canary `highcharts`/`fullcalendar` entries in
+`package.json` `devDependencies` so the weekly audit still sees the advisory feed). Bumping or adding a
 vendored file without updating that manifest turns the suite red — do not delete the test
 or the canary to make a bump pass (#1978).
 

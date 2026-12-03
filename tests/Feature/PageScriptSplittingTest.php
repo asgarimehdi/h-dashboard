@@ -17,8 +17,8 @@ use Tests\TestCase;
  * The global layout used to load three libraries on ALL ~30 pages:
  *   leaflet-routing-machine  564,710 B  -> /maps/route, /maps/route2
  *   leaflet.draw              67,484 B  -> /units/{id}/map
- *   full-calendar            281,849 B  -> /todo
- * = 914,043 B of render-blocking JS (~85% of the layout's 1,081,303 B) that the
+ *   full-calendar            285,276 B  -> /todo
+ * = 917,470 B of render-blocking JS (~85% of the layout's 1,084,730 B) that the
  * other 27 pages never executed. Each page now loads its own library instead —
  * `@assets` since #1182, which Livewire injects into <head> (a `@push('scripts')`
  * tag lands at the end of <body>, too late for a component that needs the library

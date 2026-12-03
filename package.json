@@ -19,6 +19,7 @@
         "daisyui": "^5.8.2",
         "eslint": "^10.14.0",
         "eslint-config-prettier": "^10.1.8",
+        "fullcalendar": "6.1.22",
         "globals": "^17.14.0",
         "highcharts": "12.6.2",
         "laravel-vite-plugin": "^3.2",

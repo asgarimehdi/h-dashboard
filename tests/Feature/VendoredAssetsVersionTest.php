@@ -17,9 +17,9 @@ use Tests\TestCase;
  * 2. the version header or the bytes drift from the pin,
  * 3. the version drops below the safe floor (downgrade / advisory range),
  * 4. a page loads `js/…` that is not a recorded vendored file,
- * 5. the `highcharts` canary in `package.json` and the vendored Highcharts disagree —
- *    that canary is what keeps the advisory feed (Dependabot + `npm audit` in the
- *    js-lint job) pointed at the library we actually ship.
+ * 5. the `highcharts`/`fullcalendar` canaries in `package.json` and the vendored library
+ *    disagree — those canaries are what keep the advisory feed (Dependabot + `npm audit`
+ *    in the js-lint job) pointed at the libraries we actually ship.
  *
  * Files without a version header (Leaflet Routing Machine, jalalidatepicker) are pinned
  * by sha256 only: `version` and `min_safe` are `null` and `pattern` is `null`.
@@ -67,11 +67,14 @@ final class VendoredAssetsVersionTest extends TestCase
             'sha256' => '3aa7ec4170067f2cf49e3cc911ea6e05c430c57467bf6237456ef45e4a6c21b9',
             'pattern' => null,
         ],
+        // FullCalendar Standard Bundle v6.1.22 — source:
+        // https://unpkg.com/fullcalendar@6.1.22/index.global.min.js
+        // sha256: 65f927f1802cb35428b9c5e2a8d2276633880a89ee5ea5f9a7727f79892786ea
         'public/js/other/full-calendar.min.js' => [
             'lib' => 'fullcalendar',
-            'version' => '6.1.10',
-            'min_safe' => '6.1.10',
-            'sha256' => '277ed9b63130f78a1604d67dc3f5c2ef7ada19713db75d3ffd71c97cacf64023',
+            'version' => '6.1.22',
+            'min_safe' => '6.1.22',
+            'sha256' => '65f927f1802cb35428b9c5e2a8d2276633880a89ee5ea5f9a7727f79892786ea',
             'pattern' => '/FullCalendar Standard Bundle v(\d+\.\d+\.\d+)/',
         ],
         // Provenance unknown (issue #1978, Q2): matches no public release and
@@ -212,6 +215,31 @@ final class VendoredAssetsVersionTest extends TestCase
         expect($canary)->toBe(
             self::MANIFEST['public/js/chart/highcharts.js']['version'],
             'نسخهٔ canary در package.json با نسخهٔ وندورشدهٔ public/js/chart/highcharts.js یکی نیست.',
+        );
+    }
+
+    public function test_fullcalendar_canary_matches_the_vendored_version(): void
+    {
+        $package = json_decode(File::get(base_path('package.json')), true, 512, JSON_THROW_ON_ERROR);
+        $devDependencies = is_array($package) && is_array($package['devDependencies'] ?? null)
+            ? $package['devDependencies']
+            : [];
+
+        $canary = $devDependencies['fullcalendar'] ?? null;
+
+        if (! is_string($canary)) {
+            $canary = null;
+        }
+
+        expect($canary)->not->toBeNull(
+            'canary «fullcalendar» در package.json devDependencies حذف شده — بدون آن npm audit/Dependabot دوباره فایل وندورشده را نمی‌بیند.',
+        );
+
+        expect($canary)->toMatch('/^\d+\.\d+\.\d+$/', 'canary باید پین دقیق باشد (بدون ^/~)، وگرنه audit نسخهٔ واقعاً وندورشده را نمی‌سنجد.');
+
+        expect($canary)->toBe(
+            self::MANIFEST['public/js/other/full-calendar.min.js']['version'],
+            'نسخهٔ canary در package.json با نسخهٔ وندورشدهٔ public/js/other/full-calendar.min.js یکی نیست.',
         );
     }
 
