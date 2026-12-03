@@ -63,6 +63,14 @@ class UnitsImport extends AbstractImportPipeline implements ToCollection, WithCu
 {
     use PersianNormalizer;
 
+    /**
+     * Queued creates, extended with the tree coordinates the parent-id
+     * reservation needs before the bulk insert.
+     *
+     * @var list<array{data: array<string, mixed>, row: int, path: string, parent_path: string|null, depth: int}>
+     */
+    protected array $pendingCreates = [];
+
     /** Columns the importer actually writes (id/timestamps excluded). */
     private const WRITE_FIELDS = [
         'name',
@@ -1177,9 +1185,9 @@ class UnitsImport extends AbstractImportPipeline implements ToCollection, WithCu
         $deduped = [];
 
         foreach ($this->pendingCreates as $item) {
-            $key = $item['path'] ?? null;
+            $key = $item['path'];
 
-            if (! is_string($key) || $key === '') {
+            if ($key === '') {
                 $deduped[] = $item;
 
                 continue;
@@ -1222,7 +1230,7 @@ class UnitsImport extends AbstractImportPipeline implements ToCollection, WithCu
 
         usort(
             $this->pendingCreates,
-            static fn (array $a, array $b): int => ($a['depth'] ?? 0) <=> ($b['depth'] ?? 0),
+            static fn (array $a, array $b): int => $a['depth'] <=> $b['depth'],
         );
 
         $ids = $this->reserveIds(count($this->pendingCreates));

@@ -53,9 +53,10 @@ abstract class AbstractImportPipeline
     /**
      * Queued creates. `row` is the sheet row number, so a write that loses a
      * race at flush time can be reported per row (#2024); Hardware also
-     * carries `changes` for its audit trail.
+     * carries `changes` for its audit trail. Units resolves parents by path,
+     * so its entries additionally carry `path`, `parent_path` and `depth`.
      *
-     * @var list<array{data: array<string, mixed>, row: int, changes?: array<string, mixed>, ...}>
+     * @var list<array{data: array<string, mixed>, row: int, changes?: array<string, mixed>, path?: string, parent_path?: string|null, depth?: int}>
      */
     protected array $pendingCreates = [];
 

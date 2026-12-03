@@ -47,7 +47,7 @@ test('a backup is recorded in the activity log', function () {
     $admin = makeBackupAdmin();
 
     $this->actingAs($admin)
-        ->get(route('backup.table', 'users'))
+        ->get($this->signedBackupUrl('backup.table', ['table' => 'users']))
         ->assertOk();
 
     $log = DB::table('activity_logs')->where('type', 'backup')->first();
@@ -61,7 +61,7 @@ test('a full backup is recorded in the activity log', function () {
     $admin = makeBackupAdmin();
 
     $this->actingAs($admin)
-        ->get(route('backup.full'))
+        ->get($this->signedBackupUrl('backup.full'))
         ->assertOk();
 
     $log = DB::table('activity_logs')->where('type', 'backup')->first();
@@ -106,7 +106,7 @@ test('the restore log is written after the tables were replaced', function () {
     // The backup writes a log — a full restore replaces `activity_logs`, so
     // this row is the one that proves the ORDER.
     $this->actingAs($admin)
-        ->get(route('backup.full'))
+        ->get($this->signedBackupUrl('backup.full'))
         ->assertOk();
 
     expect(DB::table('activity_logs')->count())->toBe(1);
