@@ -19,15 +19,11 @@ use Tests\TestCase;
  * non-array response, and a non-2xx HTTP status — because the repo has no JS
  * test runner, and this PR's whole point is to not add a dependency.
  *
- * The one legitimate `axios` left under `resources/` is
- * `views/op/index.php`: a local-only OPcache debug tool behind `isLocal()` that
- * loads axios from its own CDN, never from the bundle. The allowlist is asserted
- * rather than assumed, so it cannot silently become a real consumer.
+ * Issue #2077 moved the local-only OPcache GUI to the `amnuts/opcache-gui`
+ * Composer package, so no axios consumer is left under `resources/` at all.
  */
 class GeocodingFetchMigrationTest extends TestCase
 {
-    private const AXIOS_CDN_EXCEPTION = 'resources/views/op/index.php';
-
     /**
      * A real consumer — an axios call, import or CDN tag — not a prose mention.
      * The migration comments deliberately name axios, and a guard that trips on
@@ -65,21 +61,12 @@ class GeocodingFetchMigrationTest extends TestCase
         $consumers = [];
 
         foreach ($this->resourceFiles() as $relative => $contents) {
-            if ($relative === self::AXIOS_CDN_EXCEPTION) {
-                continue;
-            }
-
             if (preg_match(self::AXIOS_USAGE, $contents) === 1) {
                 $consumers[] = $relative;
             }
         }
 
         expect($consumers)->toBe([], 'every axios consumer must be migrated to fetch');
-
-        // The allowlist stays honest: its axios really comes from a CDN, so it
-        // never depends on the npm package this PR removes.
-        $exception = (string) file_get_contents(base_path(self::AXIOS_CDN_EXCEPTION));
-        expect($exception)->toContain('cdnjs.cloudflare.com/ajax/libs/axios/');
     }
 
     public function test_geocoding_call_uses_fetch_with_encoding_and_response_guards(): void
