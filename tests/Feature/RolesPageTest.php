@@ -6,6 +6,7 @@ use App\Models\User;
 use Database\Seeders\PermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Session;
 use Livewire\Livewire;
 use Spatie\Permission\Models\Role;
 use Tests\Support\Concerns\InteractsWithTestSetup;
@@ -37,6 +38,10 @@ beforeEach(function () {
         'password' => Hash::make('password'),
     ]);
     $this->user->units()->attach($this->unit->id, ['role' => 'staff', 'is_primary' => true]);
+
+    // #2047/#2075: these tests target role behaviour, not the step-up gate;
+    // the #2075 block below clears this when it exercises the gate.
+    $this->confirmedPasswordSession();
 });
 
 test('guest is redirected from roles page', function () {
@@ -327,4 +332,192 @@ test('#1663: an admin-role holder can still save the admin role unchanged', func
         ->assertHasNoErrors();
 
     expect($adminRole->fresh()->label)->toBe('مدیر سیستم');
+});
+
+/*
+ * ---------------------------------------------------------------------------
+ * Issue #2075 — step-up authentication on role CRUD (owner decisions #3/#4)
+ * ---------------------------------------------------------------------------
+ * `createRole` is always gated (a new role's current set is ∅); `updateRole`
+ * is gated only when a permission is ADDED. Removing a permission, renaming a
+ * role and a label-only edit stay ungated. The gate lives in the action, so a
+ * direct Livewire call cannot skip it.
+ */
+test('#2075: createRole asks for the password before writing when the session is not confirmed', function () {
+    Session::forget('auth.password_confirmed_at');
+
+    $this->user->givePermissionTo('manage_roles');
+    $this->user->assignRole('admin');
+
+    Livewire::actingAs($this->user)
+        ->test('roles/index')
+        ->set('name', 'gatedrole')
+        ->set('label', 'نقش گیت‌شده')
+        ->set('permissions', ['manage_roles'])
+        ->call('createRole')
+        ->assertSet('showPasswordConfirmModal', true);
+
+    $this->assertDatabaseMissing('roles', ['name' => 'gatedrole']);
+});
+
+test('#2075: createRole rejects a wrong confirmation password and writes nothing', function () {
+    Session::forget('auth.password_confirmed_at');
+
+    $this->user->givePermissionTo('manage_roles');
+    $this->user->assignRole('admin');
+
+    Livewire::actingAs($this->user)
+        ->test('roles/index')
+        ->set('name', 'gatedrole2')
+        ->set('label', 'نقش گیت‌شده ۲')
+        ->set('permissions', ['manage_roles'])
+        ->set('confirmPassword', 'wrong-password')
+        ->call('createRole')
+        ->assertHasErrors(['confirmPassword'])
+        // #1912: the plaintext never survives the request.
+        ->assertSet('confirmPassword', '');
+
+    $this->assertDatabaseMissing('roles', ['name' => 'gatedrole2']);
+});
+
+test('#2075: confirming through the modal writes the role', function () {
+    Session::forget('auth.password_confirmed_at');
+
+    $this->user->givePermissionTo('manage_roles');
+    $this->user->assignRole('admin');
+
+    $component = Livewire::actingAs($this->user)
+        ->test('roles/index')
+        ->set('name', 'confirmedrole')
+        ->set('label', 'نقش تأییدشده')
+        ->set('permissions', ['manage_roles'])
+        ->call('createRole')
+        ->assertSet('showPasswordConfirmModal', true);
+
+    $this->assertDatabaseMissing('roles', ['name' => 'confirmedrole']);
+
+    $component
+        ->set('confirmPassword', 'password')
+        ->call('confirmRoleSave')
+        ->assertHasNoErrors()
+        ->assertSet('showPasswordConfirmModal', false);
+
+    $created = Role::where('name', 'confirmedrole')->first();
+    expect($created)->not->toBeNull();
+    expect($created->permissions->pluck('name')->all())->toBe(['manage_roles']);
+    expect(session('auth.password_confirmed_at'))->not->toBeNull();
+});
+
+test('#2075: updateRole adding a permission is blocked without confirmation and applied with it', function () {
+    Session::forget('auth.password_confirmed_at');
+
+    // The actor holds the permission it grants, so only the step-up gate can
+    // refuse — not the #1607 delegation ceiling.
+    $this->user->givePermissionTo(['manage_roles', 'manage_users']);
+    $role = Role::create(['name' => 'operator', 'label' => 'اپراتور']);
+    $role->givePermissionTo('manage_roles');
+    $this->user->assignRole($role);
+
+    Livewire::actingAs($this->user)
+        ->test('roles/index')
+        ->call('editRole', $role->id)
+        ->set('permissions', ['manage_roles', 'manage_users'])
+        ->call('updateRole')
+        ->assertSet('showPasswordConfirmModal', true);
+
+    expect($role->fresh()->permissions->pluck('name')->all())->toBe(['manage_roles']);
+
+    Livewire::actingAs($this->user)
+        ->test('roles/index')
+        ->call('editRole', $role->id)
+        ->set('permissions', ['manage_roles', 'manage_users'])
+        ->set('confirmPassword', 'password')
+        ->call('updateRole')
+        ->assertHasNoErrors();
+
+    expect($role->fresh()->permissions->pluck('name')->sort()->values()->all())
+        ->toBe(['manage_roles', 'manage_users']);
+});
+
+test('#2075: removing a permission or a rename-only edit is not gated', function () {
+    Session::forget('auth.password_confirmed_at');
+
+    $this->user->givePermissionTo(['manage_roles', 'manage_users']);
+    $role = Role::create(['name' => 'operator2', 'label' => 'اپراتور ۲']);
+    $role->givePermissionTo(['manage_roles', 'manage_users']);
+    $this->user->assignRole($role);
+
+    // Removal: the submitted set is a subset of the current one.
+    Livewire::actingAs($this->user)
+        ->test('roles/index')
+        ->call('editRole', $role->id)
+        ->set('permissions', ['manage_roles'])
+        ->call('updateRole')
+        ->assertHasNoErrors()
+        ->assertSet('showPasswordConfirmModal', false);
+
+    expect($role->fresh()->permissions->pluck('name')->all())->toBe(['manage_roles']);
+
+    // Rename-only: same permission set, no access granted.
+    Livewire::actingAs($this->user)
+        ->test('roles/index')
+        ->call('editRole', $role->id)
+        ->set('name', 'operatorrenamed')
+        ->set('label', 'اپراتور تغییرنام‌یافته')
+        ->call('updateRole')
+        ->assertHasNoErrors()
+        ->assertSet('showPasswordConfirmModal', false);
+
+    expect($role->fresh()->name)->toBe('operatorrenamed');
+});
+
+test('#2075: a confirmation older than password_timeout prompts again', function () {
+    Session::put(
+        'auth.password_confirmed_at',
+        time() - (int) config('auth.password_timeout', 10800) - 60
+    );
+
+    $this->user->givePermissionTo('manage_roles');
+    $this->user->assignRole('admin');
+
+    Livewire::actingAs($this->user)
+        ->test('roles/index')
+        ->set('name', 'stalerole')
+        ->set('label', 'نقش کهنه')
+        ->set('permissions', ['manage_roles'])
+        ->call('createRole')
+        ->assertSet('showPasswordConfirmModal', true);
+
+    $this->assertDatabaseMissing('roles', ['name' => 'stalerole']);
+});
+
+test('#2075: repeated wrong confirmations are rate limited per account', function () {
+    Session::forget('auth.password_confirmed_at');
+
+    $this->user->givePermissionTo('manage_roles');
+    $this->user->assignRole('admin');
+
+    for ($attempt = 0; $attempt < 5; $attempt++) {
+        Livewire::actingAs($this->user)
+            ->test('roles/index')
+            ->set('name', 'throttledrole')
+            ->set('label', 'نقش قفل‌شده')
+            ->set('permissions', ['manage_roles'])
+            ->set('confirmPassword', 'wrong-password')
+            ->call('createRole')
+            ->assertHasErrors(['confirmPassword']);
+    }
+
+    // The sixth attempt is refused before the password is checked, even with
+    // the correct password, and nothing is written.
+    Livewire::actingAs($this->user)
+        ->test('roles/index')
+        ->set('name', 'throttledrole')
+        ->set('label', 'نقش قفل‌شده')
+        ->set('permissions', ['manage_roles'])
+        ->set('confirmPassword', 'password')
+        ->call('createRole')
+        ->assertHasErrors(['confirmPassword']);
+
+    $this->assertDatabaseMissing('roles', ['name' => 'throttledrole']);
 });
