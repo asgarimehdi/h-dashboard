@@ -521,6 +521,137 @@ class TicketCommentsLivewireTest extends TestCase
         $this->assertDatabaseHas('ticket_comments', ['id' => $reply->id, 'body' => 'بدنه-بعدی']);
     }
 
+    // ─── #2072: bounded thread (roots paginated, replies capped, no body_html) ─
+
+    public function test_root_comments_are_paginated_twenty_per_page(): void
+    {
+        for ($i = 1; $i <= 25; $i++) {
+            $this->makeComment(sprintf('ریشه-%03d', $i));
+        }
+
+        $component = Livewire::test('tickets.ticket-comments')
+            ->call('openForTicket', $this->ticket->id);
+
+        $paginator = $component->get('comments');
+        $this->assertSame(20, $paginator->count());
+        $this->assertSame(25, $paginator->total());
+        $this->assertSame(2, $paginator->lastPage());
+        $this->assertSame(1, $paginator->currentPage());
+
+        $component->assertSee('ریشه-025')
+            ->assertSee('ریشه-006')
+            ->assertDontSee('ریشه-005')
+            ->assertSee('نمایش بیشتر')
+            ->assertSee('25 کامنت');
+
+        $component->call('nextPage', 'commentsPage');
+
+        $paginator = $component->get('comments');
+        $this->assertSame(5, $paginator->count());
+        $this->assertSame(2, $paginator->currentPage());
+
+        $component->assertSee('ریشه-005')
+            ->assertSee('ریشه-001')
+            ->assertDontSee('ریشه-006')
+            ->assertSee('کامنت‌های جدیدتر');
+    }
+
+    // #1687 regression shape: a global limit would show 10 replies total and
+    // starve the second root. The cap must be per parent.
+    public function test_children_cap_is_per_parent_not_global(): void
+    {
+        $busyRoot = $this->makeComment('ریشه-پرمشغله');
+        for ($i = 1; $i <= 12; $i++) {
+            $this->makeComment(sprintf('پاسخ-پرمشغله-%02d', $i), $busyRoot->id);
+        }
+
+        $quietRoot = $this->makeComment('ریشه-آرام');
+        for ($i = 1; $i <= 3; $i++) {
+            $this->makeComment(sprintf('پاسخ-آرام-%02d', $i), $quietRoot->id);
+        }
+
+        $component = Livewire::test('tickets.ticket-comments')
+            ->call('openForTicket', $this->ticket->id);
+
+        // Busy parent: exactly 10 of 12 replies rendered, with an affordance.
+        $component->assertSee('پاسخ-پرمشغله-10')
+            ->assertDontSee('پاسخ-پرمشغله-11')
+            ->assertSee('نمایش پاسخ‌های بیشتر')
+            // The quiet parent keeps all three of its replies.
+            ->assertSee('پاسخ-آرام-01')
+            ->assertSee('پاسخ-آرام-02')
+            ->assertSee('پاسخ-آرام-03');
+
+        $component->call('loadMoreReplies')
+            ->assertSee('پاسخ-پرمشغله-11')
+            ->assertSee('پاسخ-پرمشغله-12')
+            ->assertDontSee('نمایش پاسخ‌های بیشتر');
+    }
+
+    public function test_body_html_is_never_hydrated(): void
+    {
+        $root = $this->makeComment('ریشه-هایدریت');
+        $this->poisonBodyHtml($root, str_repeat('HAZARD', 2000));
+
+        $reply = $this->makeComment('پاسخ-هایدریت', $root->id);
+        $this->poisonBodyHtml($reply, str_repeat('HAZARD-REPLY', 2000));
+
+        $component = Livewire::test('tickets.ticket-comments')
+            ->call('openForTicket', $this->ticket->id);
+
+        $root = $component->get('comments')->getCollection()->first();
+        $this->assertNotNull($root);
+        $this->assertArrayNotHasKey('body_html', $root->getAttributes());
+
+        $reply = $root->children->first();
+        $this->assertNotNull($reply);
+        $this->assertArrayNotHasKey('body_html', $reply->getAttributes());
+
+        $component->assertDontSee('HAZARD');
+    }
+
+    public function test_deleting_last_root_on_the_final_page_clamps_to_previous_page(): void
+    {
+        $roots = [];
+        for ($i = 1; $i <= 21; $i++) {
+            $roots[] = $this->makeComment(sprintf('ریشه-حذف-%02d', $i));
+        }
+
+        $component = Livewire::test('tickets.ticket-comments')
+            ->call('openForTicket', $this->ticket->id)
+            ->call('nextPage', 'commentsPage');
+
+        $this->assertSame(2, $component->get('comments')->currentPage());
+        $this->assertSame(1, $component->get('comments')->count());
+
+        // The oldest root is alone on page 2.
+        $component->call('deleteComment', $roots[0]->id);
+
+        $paginator = $component->get('comments');
+        $this->assertSame(1, $paginator->currentPage());
+        $this->assertSame(20, $paginator->count());
+        $this->assertSame(1, $paginator->lastPage());
+
+        $component->assertSee('ریشه-حذف-02')
+            ->assertDontSee('هنوز کامنتی ثبت نشده است.');
+    }
+
+    public function test_adding_a_comment_returns_to_the_first_page(): void
+    {
+        for ($i = 1; $i <= 25; $i++) {
+            $this->makeComment(sprintf('ریشه-قدیمی-%02d', $i));
+        }
+
+        $component = Livewire::test('tickets.ticket-comments')
+            ->call('openForTicket', $this->ticket->id)
+            ->call('nextPage', 'commentsPage')
+            ->set('body', 'کامنت-تازه-صفحه-اول')
+            ->call('addComment');
+
+        $this->assertSame(1, $component->get('comments')->currentPage());
+        $component->assertSee('کامنت-تازه-صفحه-اول');
+    }
+
     /**
      * A second user in the SAME unit holding only the given permissions — the
      * "expert after an individual revocation" shape (no seeded role matches it).

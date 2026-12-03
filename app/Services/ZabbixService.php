@@ -43,8 +43,16 @@ class ZabbixService
             'time_till' => $now,
         ]);
 
-        if (! isset($response['result'])) {
-            return [];
+        // #2062 (same defect class as #1845): a 200 envelope with neither
+        // result nor error (proxy error page, session-expiry shape, truncated
+        // body) is not a valid history.get reply. Guard it explicitly instead
+        // of returning an empty success, which the API would serve as HTTP 200
+        // with an empty series. "unexpected" is the token
+        // ServiceZabbixClient::from() maps to invalid_response.
+        // An empty array IS a valid reply (no traffic in the window), so no
+        // empty() check here.
+        if (! isset($response['result']) || ! is_array($response['result'])) {
+            throw new \Exception('Zabbix API returned unexpected response: missing or invalid result');
         }
 
         // DESC برگردانده می‌شود؛ به ASC برمی‌گردانیم تا حلقه‌ی diff و ترتیب x

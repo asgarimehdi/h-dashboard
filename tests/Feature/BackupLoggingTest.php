@@ -85,6 +85,7 @@ test('a restore is recorded in the activity log', function () {
         ->set('backupFile', $file)
         ->set('restoreTarget', 'users')
         ->set('restoreConfirmed', true)
+        ->set('confirmPassword', 'password')
         ->call('restoreBackup')
         ->assertHasNoErrors();
 
@@ -120,6 +121,7 @@ test('the restore log is written after the tables were replaced', function () {
         ->set('backupFile', $file)
         ->set('restoreTarget', 'full')
         ->set('restoreConfirmed', true)
+        ->set('confirmPassword', 'password')
         ->call('restoreBackup')
         ->assertHasNoErrors();
 
@@ -148,6 +150,7 @@ test('the restore log has no actor when the admin account was replaced', functio
         ->set('backupFile', $file)
         ->set('restoreTarget', 'full')
         ->set('restoreConfirmed', true)
+        ->set('confirmPassword', 'password')
         ->call('restoreBackup')
         ->assertHasNoErrors();
 
@@ -177,6 +180,7 @@ test('the restore log keeps the actor when the admin account survived', function
         ->set('backupFile', $file)
         ->set('restoreTarget', 'full')
         ->set('restoreConfirmed', true)
+        ->set('confirmPassword', 'password')
         ->call('restoreBackup')
         ->assertHasNoErrors();
 

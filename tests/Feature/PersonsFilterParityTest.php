@@ -12,6 +12,7 @@ use Illuminate\Support\Facades\Session;
 use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use Tests\Support\Concerns\InteractsWithApiTokens;
+use Tests\Support\Concerns\InteractsWithSignedDownloads;
 use Tests\Support\Concerns\InteractsWithTestSetup;
 use Tests\TestCase;
 
@@ -36,6 +37,7 @@ use Tests\TestCase;
 class PersonsFilterParityTest extends TestCase
 {
     use InteractsWithApiTokens;
+    use InteractsWithSignedDownloads;
     use InteractsWithTestSetup;
     use RefreshDatabase;
 
@@ -203,7 +205,7 @@ class PersonsFilterParityTest extends TestCase
         // after any API request, not before it.
         $this->actingAs($user);
 
-        $response = $this->get(route('kargozini.persons.export', ['search' => $search]));
+        $response = $this->get($this->signedDownloadUrl('kargozini.persons.export', ['search' => $search]));
         $response->assertOk();
 
         $path = tempnam(sys_get_temp_dir(), 'parity-').'.xlsx';

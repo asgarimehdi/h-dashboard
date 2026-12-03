@@ -139,6 +139,7 @@ test('an admin restores a table from an uploaded zip', function () {
         ->test('backup.index')
         ->set('backupFile', $file)
         ->set('restoreTarget', 'users')
+        ->set('confirmPassword', 'password')
         ->call('restoreBackup')
         ->assertHasNoErrors();
 
@@ -163,6 +164,7 @@ test('an admin restores a 600-row table from an uploaded zip', function () {
         ->test('backup.index')
         ->set('backupFile', $file)
         ->set('restoreTarget', 'hardwares')
+        ->set('confirmPassword', 'password')
         ->call('restoreBackup')
         ->assertHasNoErrors();
 
@@ -178,6 +180,7 @@ test('a broken zip fails with a persian error and changes nothing', function () 
         ->test('backup.index')
         ->set('backupFile', $file)
         ->set('restoreTarget', 'users')
+        ->set('confirmPassword', 'password')
         ->call('restoreBackup')
         ->assertHasNoErrors();
 
@@ -206,6 +209,7 @@ test('an archive with a null id is refused with a persian error and changes noth
         ->set('backupFile', $file)
         ->set('restoreTarget', 'users')
         ->set('restoreConfirmed', true)
+        ->set('confirmPassword', 'password')
         ->call('restoreBackup')
         ->assertHasNoErrors();
 
@@ -236,6 +240,7 @@ test('the users restore only runs after the warning was confirmed', function () 
         ->test('backup.index')
         ->set('backupFile', $file)
         ->set('restoreTarget', 'users')
+        ->set('confirmPassword', 'password')
         ->call('restoreBackup')
         ->assertSet('restoreConfirmed', false);
 
@@ -244,6 +249,7 @@ test('the users restore only runs after the warning was confirmed', function () 
         ->set('backupFile', $file)
         ->set('restoreTarget', 'users')
         ->set('restoreConfirmed', true)
+        ->set('confirmPassword', 'password')
         ->call('restoreBackup')
         ->assertHasNoErrors();
 });
@@ -294,4 +300,86 @@ test('non-admin gets 403 on backup.full route', function () {
     $this->actingAs($this->user)
         ->get($this->signedBackupUrl('backup.full'))
         ->assertForbidden();
+});
+
+// --- #2047: a restore needs a fresh password confirmation every time ---
+
+test('#2047: restore without a password confirmation replaces nothing and opens the prompt', function () {
+    Hardware::factory()->create(['pc_name' => 'archived-row']);
+
+    $archive = app(BackupService::class)->exportTable('hardwares');
+    $rows = $this->backupZipJson($archive->path, 'hardwares.json');
+
+    // Created AFTER the archive, so a blocked restore leaves one extra row.
+    Hardware::factory()->create(['pc_name' => 'extra-row']);
+    $before = DB::table('hardwares')->count();
+    expect($before)->toBe(count($rows) + 1);
+
+    $file = UploadedFile::fake()->createWithContent(
+        'backup-hardwares.zip',
+        (string) file_get_contents($archive->path)
+    );
+
+    Livewire::actingAs($this->admin)
+        ->test('backup.index')
+        ->set('backupFile', $file)
+        ->set('restoreTarget', 'hardwares')
+        ->call('restoreBackup')
+        ->assertSet('showPasswordConfirmModal', true);
+
+    expect(DB::table('hardwares')->count())->toBe($before);
+});
+
+test('#2047: restore with a wrong password is rejected and replaces nothing', function () {
+    Hardware::factory()->create(['pc_name' => 'archived-row']);
+
+    $archive = app(BackupService::class)->exportTable('hardwares');
+    Hardware::factory()->create(['pc_name' => 'extra-row']);
+    $before = DB::table('hardwares')->count();
+
+    $file = UploadedFile::fake()->createWithContent(
+        'backup-hardwares.zip',
+        (string) file_get_contents($archive->path)
+    );
+
+    Livewire::actingAs($this->admin)
+        ->test('backup.index')
+        ->set('backupFile', $file)
+        ->set('restoreTarget', 'hardwares')
+        ->set('confirmPassword', 'wrong-password')
+        ->call('restoreBackup')
+        ->assertHasErrors(['confirmPassword']);
+
+    expect(DB::table('hardwares')->count())->toBe($before);
+});
+
+test('#2047: restore with the correct password proceeds and a later restore prompts again', function () {
+    Hardware::factory()->create(['pc_name' => 'archived-row']);
+
+    $archive = app(BackupService::class)->exportTable('hardwares');
+    $rows = $this->backupZipJson($archive->path, 'hardwares.json');
+
+    $file = UploadedFile::fake()->createWithContent(
+        'backup-hardwares.zip',
+        (string) file_get_contents($archive->path)
+    );
+
+    Livewire::actingAs($this->admin)
+        ->test('backup.index')
+        ->set('backupFile', $file)
+        ->set('restoreTarget', 'hardwares')
+        ->set('confirmPassword', 'password')
+        ->call('restoreBackup')
+        ->assertHasNoErrors();
+
+    expect(DB::table('hardwares')->count())->toBe(count($rows));
+
+    // Owner decision #1: restore is confirmed fresh each time, not once per
+    // session timeout.
+    Livewire::actingAs($this->admin)
+        ->test('backup.index')
+        ->set('backupFile', $file)
+        ->set('restoreTarget', 'hardwares')
+        ->call('restoreBackup')
+        ->assertSet('showPasswordConfirmModal', true);
 });

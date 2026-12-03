@@ -470,6 +470,64 @@ class DiseaseCaseServiceTest extends TestCase
         );
     }
 
+    public function test_create_rejects_a_patient_whose_cases_are_all_outside_the_scope(): void
+    {
+        $hidden = Patient::factory()->create();
+        DiseaseCase::factory()->create([
+            'patient_id' => $hidden->id,
+            'unit_id' => $this->other->id,
+            'subject_unit_id' => $this->other->id,
+        ]);
+
+        $this->assertValidationError(
+            fn () => $this->service->create(
+                $this->payload(['patient_id' => $hidden->id]),
+                $this->center->id,
+                $this->accessIds
+            ),
+            'patient_id'
+        );
+
+        // Only the fixture case remains; the service created nothing.
+        $this->assertSame(1, DiseaseCase::query()->where('patient_id', $hidden->id)->count());
+    }
+
+    public function test_create_accepts_a_caseless_patient(): void
+    {
+        $caseless = Patient::factory()->create();
+
+        $case = $this->service->create(
+            $this->payload(['patient_id' => $caseless->id]),
+            $this->center->id,
+            $this->accessIds
+        );
+
+        $this->assertSame($caseless->id, $case->patient_id);
+    }
+
+    public function test_update_rejects_reassigning_a_case_to_an_out_of_scope_patient(): void
+    {
+        $case = $this->service->create($this->payload(), $this->center->id, $this->accessIds);
+
+        $hidden = Patient::factory()->create();
+        DiseaseCase::factory()->create([
+            'patient_id' => $hidden->id,
+            'unit_id' => $this->other->id,
+            'subject_unit_id' => $this->other->id,
+        ]);
+
+        $this->assertValidationError(
+            fn () => $this->service->update(
+                $case->id,
+                $this->payload(['patient_id' => $hidden->id]),
+                $this->accessIds
+            ),
+            'patient_id'
+        );
+
+        $this->assertSame($this->patient->id, $case->fresh()->patient_id);
+    }
+
     public function test_create_rejects_a_non_array_fields_payload_and_an_invalid_date(): void
     {
         $this->assertValidationError(

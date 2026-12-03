@@ -170,10 +170,19 @@ return new class extends Component
             ->orderBy('users.id')
             ->limit(self::ROSTER_LIMIT)
             ->get()
-            ->map(fn (User $u) => [
-                'id' => $u->id,
-                'name' => trim($u->person->f_name.' '.$u->person->l_name),
-            ])
+            ->map(function (User $u): array {
+                // Issue #2017: a null `person` is a normal roster state (the
+                // pivot has no `whereHas('person')` filter), and blank
+                // f_name/l_name must not render an empty row. Same fallback
+                // string as User::name, kept inline to stay query-free.
+                $person = $u->person;
+                $name = $person ? trim($person->f_name.' '.$person->l_name) : '';
+
+                return [
+                    'id' => $u->id,
+                    'name' => $name ?: 'کاربر بدون پروفایل',
+                ];
+            })
             ->all();
 
         $this->directUserCount = (int) $this->selectedUnit->assigned_users_count;

@@ -1,0 +1,692 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Imports\UnitsImport;
+use App\Jobs\ImportUnitsJob;
+use App\Models\Person;
+use App\Models\Unit;
+use App\Models\User;
+use Database\Seeders\PermissionSeeder;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Session;
+use Illuminate\Support\Facades\Storage;
+use Livewire\Livewire;
+use Maatwebsite\Excel\Facades\Excel;
+use Tests\Support\Concerns\InteractsWithTestSetup;
+use Tests\TestCase;
+
+covers(UnitsImport::class);
+
+/**
+ * Issue #2055 — the units import pins.
+ *
+ * Owner decisions exercised here: `full_path` is the identity; `province` and
+ * `county` are separate columns; the export's `id` is ignored; an existing
+ * path is an upsert; the gate is ministry/admin (not `organization` alone);
+ * `is_active`, `can_receive_tickets`, `description`, `lat`/`lng` are part of
+ * the contract.
+ */
+class UnitsImportTest extends TestCase
+{
+    use InteractsWithTestSetup;
+    use RefreshDatabase;
+
+    private const HEADERS = [
+        'full_path',
+        'name',
+        'unit_type',
+        'province',
+        'county',
+        'parent_name',
+        'depth',
+        'status',
+        'can_receive_tickets',
+        'description',
+        'lat',
+        'lng',
+    ];
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        Session::flush();
+        $this->seed(PermissionSeeder::class);
+        $this->seedLookupTables();
+
+        $this->seedUnitFixtures();
+    }
+
+    private function seedUnitFixtures(): void
+    {
+        DB::table('unit_types')->insert([
+            ['id' => 1, 'name' => 'وزارت بهداشت', 'created_at' => now(), 'updated_at' => now()],
+            ['id' => 2, 'name' => 'دانشگاه علوم پزشکی', 'created_at' => now(), 'updated_at' => now()],
+            ['id' => 3, 'name' => 'معاونت بهداشت', 'created_at' => now(), 'updated_at' => now()],
+            ['id' => 4, 'name' => 'شبکه بهداشت', 'created_at' => now(), 'updated_at' => now()],
+        ]);
+        $this->resyncSequence('unit_types');
+
+        DB::table('unit_type_relationships')->insert([
+            ['child_unit_type_id' => 2, 'allowed_parent_unit_type_id' => 1, 'created_at' => now(), 'updated_at' => now()],
+            ['child_unit_type_id' => 3, 'allowed_parent_unit_type_id' => 2, 'created_at' => now(), 'updated_at' => now()],
+            ['child_unit_type_id' => 4, 'allowed_parent_unit_type_id' => 3, 'created_at' => now(), 'updated_at' => now()],
+        ]);
+
+        DB::table('regions')->insert([
+            ['id' => 1, 'name' => 'استان تست', 'type' => 'province', 'parent_id' => null, 'created_at' => now(), 'updated_at' => now()],
+            ['id' => 2, 'name' => 'شهرستان الف', 'type' => 'county', 'parent_id' => 1, 'created_at' => now(), 'updated_at' => now()],
+        ]);
+        $this->resyncSequence('regions');
+
+        // The ministry anchor (id 1) — the exact unit `units.index` treats as
+        // ministry level and the anchor a subtree import hangs under.
+        DB::table('units')->insert([
+            'id' => 1,
+            'name' => 'وزارت بهداشت',
+            'unit_type_id' => 1,
+            'parent_id' => null,
+            'region_id' => null,
+            'is_active' => true,
+            'can_receive_tickets' => false,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $this->resyncSequence('units');
+    }
+
+    /**
+     * @param  array<int, string>  $permissions
+     * @return array{0: User, 1: Person}
+     */
+    private function userForUnit(int $unitId, array $permissions = ['organization'], ?string $role = null): array
+    {
+        $person = Person::factory()->create(['u_id' => $unitId]);
+        $user = User::factory()->create(['n_code' => $person->n_code]);
+
+        if ($role !== null) {
+            $user->assignRole($role);
+        }
+
+        if ($permissions !== []) {
+            $user->givePermissionTo($permissions);
+        }
+
+        $user->units()->attach($unitId, ['role' => 'staff', 'is_primary' => true]);
+        Session::put('current_unit_id', $unitId);
+
+        return [$user, $person];
+    }
+
+    private function adminUser(): User
+    {
+        [$user] = $this->userForUnit(1, ['organization'], 'admin');
+
+        $this->actingAs($user);
+
+        return $user;
+    }
+
+    private function ministryUser(): User
+    {
+        [$user] = $this->userForUnit(1, ['organization']);
+
+        $this->actingAs($user);
+
+        return $user;
+    }
+
+    /**
+     * @param  array<int, array<int, mixed>>  $rows
+     * @param  array<int, string>  $headers
+     * @param  array<int, int>  $scope
+     * @param  array<string, string>|null  $actions
+     * @return array<string, mixed>
+     */
+    private function importSheet(
+        array $rows,
+        array $headers = self::HEADERS,
+        array $scope = [1],
+        ?array $actions = null,
+        bool $canCreateRoot = false,
+    ): array {
+        $path = $this->writeSheet($rows, $headers);
+
+        $import = new UnitsImport;
+        $import->setAccessibleUnitIds($scope);
+        $import->setCanCreateRoot($canCreateRoot);
+
+        if ($actions !== null) {
+            $import->setSelectedActions($actions);
+        }
+
+        Excel::import($import, $path);
+
+        @unlink($path);
+
+        return $import->getImportResults();
+    }
+
+    /**
+     * @param  array<int, array<int, mixed>>  $rows
+     * @param  array<int, string>  $headers
+     */
+    private function writeSheet(array $rows, array $headers): string
+    {
+        $content = implode("\t", $headers)."\n";
+
+        foreach ($rows as $row) {
+            $content .= implode("\t", array_map(static fn ($cell): string => (string) $cell, $row))."\n";
+        }
+
+        $path = tempnam(sys_get_temp_dir(), 'units-import-').'.csv';
+        file_put_contents($path, $content);
+
+        return $path;
+    }
+
+    /**
+     * Turn a preview into the confirm action map the wizard would send.
+     *
+     * @param  array<string, mixed>  $preview
+     * @return array<string, string>
+     */
+    private function confirmActions(array $preview): array
+    {
+        $actions = [];
+
+        foreach ($preview['preview'] as $index => $row) {
+            $actions['row_'.($index + 2)] = match ($row['status']) {
+                'create' => 'create',
+                'update' => 'update',
+                default => 'skip',
+            };
+        }
+
+        return $actions;
+    }
+
+    private function importAndConfirm(array $rows, array $scope = [1], bool $canCreateRoot = false, array $headers = self::HEADERS): array
+    {
+        $preview = $this->importSheet($rows, $headers, $scope, null, $canCreateRoot);
+
+        return $this->importSheet($rows, $headers, $scope, $this->confirmActions($preview), $canCreateRoot);
+    }
+
+    // ------------------------------------------------------------------
+    // Happy path
+    // ------------------------------------------------------------------
+
+    public function test_parent_and_child_rows_create_the_tree_with_correct_parent_ids(): void
+    {
+        $this->adminUser();
+
+        $rows = [
+            ['وزارت بهداشت > دانشگاه علوم پزشکی', 'دانشگاه علوم پزشکی', 'دانشگاه علوم پزشکی', 'استان تست', 'شهرستان الف', 'وزارت بهداشت', 1, 'فعال', '0', '', '', ''],
+            ['وزارت بهداشت > دانشگاه علوم پزشکی > معاونت بهداشت', 'معاونت بهداشت', 'معاونت بهداشت', 'استان تست', 'شهرستان الف', 'دانشگاه علوم پزشکی', 2, 'فعال', '1', 'معاونت اصلی', '36.5', '52.1'],
+        ];
+
+        $preview = $this->importSheet($rows);
+        $this->assertSame(2, $preview['created']);
+        $this->assertCount(0, $preview['errors'], 'a valid sheet must preview without errors');
+        $this->assertSame('create', $preview['preview'][0]['status']);
+        $this->assertSame(0, Unit::query()->where('name', 'دانشگاه علوم پزشکی')->count(), 'preview must not write');
+
+        $this->importSheet($rows, self::HEADERS, [1], $this->confirmActions($preview));
+
+        $university = Unit::query()->where('name', 'دانشگاه علوم پزشکی')->firstOrFail();
+        $deputy = Unit::query()->where('name', 'معاونت بهداشت')->firstOrFail();
+
+        $this->assertSame(1, (int) $university->parent_id);
+        $this->assertSame($university->id, (int) $deputy->parent_id);
+        $this->assertSame(2, (int) $university->unit_type_id);
+        $this->assertSame(3, (int) $deputy->unit_type_id);
+        $this->assertSame(2, (int) $university->region_id, 'the county resolves to regions.id=2');
+        $this->assertSame(2, (int) $deputy->region_id);
+        $this->assertTrue((bool) $deputy->can_receive_tickets);
+        $this->assertSame('معاونت اصلی', $deputy->description);
+        $this->assertNotNull($deputy->lat);
+        $this->assertEqualsWithDelta(36.5, (float) $deputy->lat, 0.0001);
+    }
+
+    public function test_child_can_precede_its_parent_row_in_the_sheet(): void
+    {
+        $this->adminUser();
+
+        $rows = [
+            // Child first: the sheet index must still resolve the queued parent.
+            ['وزارت بهداشت > دانشگاه علوم پزشکی > معاونت بهداشت', 'معاونت بهداشت', 'معاونت بهداشت', '', '', 'دانشگاه علوم پزشکی', 2, 'فعال', '0', '', '', ''],
+            ['وزارت بهداشت > دانشگاه علوم پزشکی', 'دانشگاه علوم پزشکی', 'دانشگاه علوم پزشکی', '', '', 'وزارت بهداشت', 1, 'فعال', '0', '', '', ''],
+        ];
+
+        $results = $this->importAndConfirm($rows);
+
+        $this->assertSame(2, $results['created']);
+        $this->assertCount(0, $results['errors']);
+
+        $deputy = Unit::query()->where('name', 'معاونت بهداشت')->firstOrFail();
+        $university = Unit::query()->where('name', 'دانشگاه علوم پزشکی')->firstOrFail();
+
+        $this->assertSame($university->id, (int) $deputy->parent_id);
+    }
+
+    // ------------------------------------------------------------------
+    // Contract: id is ignored, unknown headers are rejected
+    // ------------------------------------------------------------------
+
+    public function test_the_export_id_column_is_ignored(): void
+    {
+        $this->adminUser();
+
+        $headers = array_merge(['id'], self::HEADERS);
+        $row = ['999', 'وزارت بهداشت > دانشگاه علوم پزشکی', 'دانشگاه علوم پزشکی', 'دانشگاه علوم پزشکی', '', '', 'وزارت بهداشت', 1, 'فعال', '0', '', '', ''];
+
+        $results = $this->importAndConfirm([$row], [1], false, $headers);
+
+        $this->assertSame(1, $results['created']);
+
+        $unit = Unit::query()->where('name', 'دانشگاه علوم پزشکی')->firstOrFail();
+
+        $this->assertNotSame(999, (int) $unit->id, 'the system id must never be taken from the sheet');
+    }
+
+    public function test_unknown_headers_reject_every_row_and_write_nothing(): void
+    {
+        $this->adminUser();
+
+        $headers = array_merge(self::HEADERS, ['surprise_column']);
+        $row = ['وزارت بهداشت > دانشگاه علوم پزشکی', 'دانشگاه علوم پزشکی', 'دانشگاه علوم پزشکی', '', '', 'وزارت بهداشت', 1, 'فعال', '0', '', '', '', 'x'];
+
+        $preview = $this->importSheet([$row], $headers);
+
+        $this->assertSame(0, $preview['created']);
+        $this->assertNotEmpty($preview['errors']);
+        $this->assertStringContainsString('surprise_column', $preview['errors'][0]['error']);
+
+        $this->importSheet([$row], $headers, [1], $this->confirmActions($preview));
+        $this->assertSame(0, Unit::query()->where('name', 'دانشگاه علوم پزشکی')->count());
+    }
+
+    // ------------------------------------------------------------------
+    // Bad parent, duplicate path, cycles
+    // ------------------------------------------------------------------
+
+    public function test_a_missing_parent_is_rejected_in_preview_and_nothing_is_written(): void
+    {
+        $this->adminUser();
+
+        $rows = [
+            ['وزارت بهداشت > دانشگاه علوم پزشکی > شبکه بهداشت', 'شبکه بهداشت', 'شبکه بهداشت', '', '', 'دانشگاه علوم پزشکی', 2, 'فعال', '0', '', '', ''],
+        ];
+
+        $preview = $this->importSheet($rows);
+
+        $this->assertSame(0, $preview['created']);
+        $this->assertSame('error', $preview['preview'][0]['status']);
+        $this->assertStringContainsString('والد', $preview['errors'][0]['error']);
+
+        $this->importSheet($rows, self::HEADERS, [1], $this->confirmActions($preview));
+        $this->assertSame(0, Unit::query()->where('name', 'شبکه بهداشت')->count());
+    }
+
+    public function test_a_duplicated_path_is_rejected_for_every_row_sharing_it(): void
+    {
+        $this->adminUser();
+
+        $rows = [
+            ['وزارت بهداشت > دانشگاه علوم پزشکی', 'دانشگاه علوم پزشکی', 'دانشگاه علوم پزشکی', '', '', 'وزارت بهداشت', 1, 'فعال', '0', '', '', ''],
+            ['وزارت بهداشت > دانشگاه علوم پزشکی', 'دانشگاه علوم پزشکی', 'دانشگاه علوم پزشکی', '', '', 'وزارت بهداشت', 1, 'فعال', '0', 'توضیح دوم', '', ''],
+        ];
+
+        $preview = $this->importSheet($rows);
+
+        $this->assertSame(0, $preview['created']);
+        $this->assertCount(2, $preview['errors']);
+        $this->assertStringContainsString('تکراری', $preview['errors'][0]['error']);
+
+        $this->importSheet($rows, self::HEADERS, [1], $this->confirmActions($preview));
+        $this->assertSame(0, Unit::query()->where('name', 'دانشگاه علوم پزشکی')->count());
+    }
+
+    public function test_a_row_cannot_declare_itself_or_its_descendant_as_parent(): void
+    {
+        $this->adminUser();
+
+        // A `parent_id` cycle is structurally impossible when the parent is
+        // the prefix of `full_path`; this pins that a self-referential
+        // declaration is rejected instead of creating one.
+        $rows = [
+            ['وزارت بهداشت > دانشگاه علوم پزشکی', 'دانشگاه علوم پزشکی', 'دانشگاه علوم پزشکی', '', '', 'وزارت بهداشت > دانشگاه علوم پزشکی', 1, 'فعال', '0', '', '', ''],
+        ];
+
+        $preview = $this->importSheet($rows);
+
+        $this->assertSame(0, $preview['created']);
+        $this->assertStringContainsString('والد مستقیم', $preview['errors'][0]['error']);
+        $this->assertSame(0, Unit::query()->where('name', 'دانشگاه علوم پزشکی')->count());
+    }
+
+    // ------------------------------------------------------------------
+    // Upsert (owner decision 4)
+    // ------------------------------------------------------------------
+
+    public function test_an_existing_path_is_updated_instead_of_skipped_or_duplicated(): void
+    {
+        $this->adminUser();
+
+        $child = Unit::factory()->create([
+            'name' => 'دانشگاه علوم پزشکی',
+            'unit_type_id' => 2,
+            'parent_id' => 1,
+            'is_active' => true,
+            'can_receive_tickets' => false,
+            'description' => null,
+        ]);
+
+        $rows = [
+            ['وزارت بهداشت > دانشگاه علوم پزشکی', 'دانشگاه علوم پزشکی', 'دانشگاه علوم پزشکی', 'استان تست', 'شهرستان الف', 'وزارت بهداشت', 1, 'غیرفعال', '1', 'به‌روزرسانی شد', '', ''],
+        ];
+
+        $preview = $this->importSheet($rows, self::HEADERS, [1, $child->id]);
+        $this->assertSame('update', $preview['preview'][0]['status']);
+
+        $results = $this->importSheet($rows, self::HEADERS, [1, $child->id], $this->confirmActions($preview));
+
+        $this->assertSame(1, $results['updated']);
+        $this->assertSame(1, Unit::query()->where('name', 'دانشگاه علوم پزشکی')->count());
+
+        $child->refresh();
+        $this->assertFalse((bool) $child->is_active);
+        $this->assertTrue((bool) $child->can_receive_tickets);
+        $this->assertSame('به‌روزرسانی شد', $child->description);
+        $this->assertSame(2, (int) $child->region_id);
+    }
+
+    // ------------------------------------------------------------------
+    // Scope and root privilege
+    // ------------------------------------------------------------------
+
+    public function test_a_unit_outside_the_importers_scope_is_rejected(): void
+    {
+        $this->adminUser();
+
+        $outOfScope = Unit::factory()->create([
+            'name' => 'دانشگاه علوم پزشکی',
+            'unit_type_id' => 2,
+            'parent_id' => 1,
+        ]);
+
+        $rows = [
+            ['وزارت بهداشت > دانشگاه علوم پزشکی', 'دانشگاه علوم پزشکی', 'دانشگاه علوم پزشکی', '', '', 'وزارت بهداشت', 1, 'فعال', '0', 'دستکاری', '', ''],
+        ];
+
+        // Scope deliberately excludes the unit's own id.
+        $preview = $this->importSheet($rows, self::HEADERS, [1]);
+
+        $this->assertSame(0, $preview['updated']);
+        $this->assertStringContainsString('دامنه دسترسی', $preview['errors'][0]['error']);
+
+        $outOfScope->refresh();
+        $this->assertNotSame('دستکاری', $outOfScope->description);
+    }
+
+    public function test_a_create_under_an_out_of_scope_parent_is_rejected(): void
+    {
+        $this->adminUser();
+
+        $outOfScopeParent = Unit::factory()->create([
+            'name' => 'دانشگاه علوم پزشکی',
+            'unit_type_id' => 2,
+            'parent_id' => 1,
+        ]);
+
+        $rows = [
+            ['وزارت بهداشت > دانشگاه علوم پزشکی > شبکه بهداشت', 'شبکه بهداشت', 'شبکه بهداشت', '', '', 'دانشگاه علوم پزشکی', 2, 'فعال', '0', '', '', ''],
+        ];
+
+        // The root is in scope, the created parent is not: the row must be
+        // refused even though the caller can see the top of the tree.
+        $preview = $this->importSheet($rows, self::HEADERS, [1]);
+
+        $this->assertSame(0, $preview['created']);
+        $this->assertStringContainsString('دامنه دسترسی', $preview['errors'][0]['error']);
+    }
+
+    public function test_creating_a_root_unit_requires_the_admin_role(): void
+    {
+        $this->ministryUser();
+
+        $rows = [
+            ['ریشه تازه', 'ریشه تازه', 'وزارت بهداشت', '', '', '', 0, 'فعال', '0', '', '', ''],
+        ];
+
+        $preview = $this->importSheet($rows, self::HEADERS, [1], null, false);
+
+        $this->assertSame(0, $preview['created']);
+        $this->assertStringContainsString('مدیر سیستم', $preview['errors'][0]['error']);
+        $this->assertSame(0, Unit::query()->where('name', 'ریشه تازه')->count());
+    }
+
+    // ------------------------------------------------------------------
+    // Type compatibility
+    // ------------------------------------------------------------------
+
+    public function test_a_unit_type_incompatible_with_its_parent_is_rejected(): void
+    {
+        $this->adminUser();
+
+        // شبکه بهداشت (4) may only sit under معاونت بهداشت (3), never directly
+        // under the ministry (1).
+        $rows = [
+            ['وزارت بهداشت > شبکه بهداشت', 'شبکه بهداشت', 'شبکه بهداشت', '', '', 'وزارت بهداشت', 1, 'فعال', '0', '', '', ''],
+        ];
+
+        $preview = $this->importSheet($rows);
+
+        $this->assertSame(0, $preview['created']);
+        $this->assertStringContainsString('مجاز نیست', $preview['errors'][0]['error']);
+    }
+
+    // ------------------------------------------------------------------
+    // Round-trip: export → import (admin only, #2055 Step 3)
+    // ------------------------------------------------------------------
+
+    public function test_export_then_import_reproduces_the_deleted_subtree(): void
+    {
+        $this->adminUser();
+
+        $university = Unit::factory()->create([
+            'name' => 'دانشگاه علوم پزشکی',
+            'unit_type_id' => 2,
+            'parent_id' => 1,
+            'region_id' => 2,
+            'description' => 'دانشگاه',
+        ]);
+        $network = Unit::factory()->create([
+            'name' => 'معاونت بهداشت',
+            'unit_type_id' => 3,
+            'parent_id' => $university->id,
+            'region_id' => 2,
+        ]);
+
+        $downloaded = $this->downloadedExport();
+        $this->assertFileExists($downloaded);
+
+        // A "fresh" target for the subtree: only the ministry anchor survives.
+        $network->delete();
+        $university->delete();
+        $this->assertSame(0, Unit::query()->where('name', 'دانشگاه علوم پزشکی')->count());
+
+        $preview = $this->importSheetFromFile($downloaded, [1], true);
+
+        $this->assertCount(0, $preview['errors'], 'the export file must import without errors');
+        $this->assertSame(2, $preview['created'], 'the two deleted units come back');
+
+        $this->importSheetFromFile($downloaded, [1], true, $this->confirmActions($preview));
+
+        $restoredUniversity = Unit::query()->where('name', 'دانشگاه علوم پزشکی')->firstOrFail();
+        $restoredNetwork = Unit::query()->where('name', 'معاونت بهداشت')->firstOrFail();
+
+        $this->assertSame(1, (int) $restoredUniversity->parent_id);
+        $this->assertSame($restoredUniversity->id, (int) $restoredNetwork->parent_id);
+        $this->assertSame(2, (int) $restoredUniversity->unit_type_id);
+        $this->assertSame(3, (int) $restoredNetwork->unit_type_id);
+        $this->assertSame(2, (int) $restoredUniversity->region_id);
+        $this->assertSame(2, (int) $restoredNetwork->region_id);
+
+        @unlink($downloaded);
+    }
+
+    private function downloadedExport(): string
+    {
+        $response = $this->get(route('units.export'));
+        $response->assertOk();
+
+        $file = $response->baseResponse->getFile();
+        $this->assertNotNull($file);
+
+        $target = tempnam(sys_get_temp_dir(), 'units-export-').'.xlsx';
+        copy($file->getPathname(), $target);
+
+        return $target;
+    }
+
+    /**
+     * @param  array<int, int>  $scope
+     * @param  array<string, string>|null  $actions
+     * @return array<string, mixed>
+     */
+    private function importSheetFromFile(string $path, array $scope, bool $canCreateRoot, ?array $actions = null): array
+    {
+        $import = new UnitsImport;
+        $import->setAccessibleUnitIds($scope);
+        $import->setCanCreateRoot($canCreateRoot);
+
+        if ($actions !== null) {
+            $import->setSelectedActions($actions);
+        }
+
+        Excel::import($import, $path);
+
+        return $import->getImportResults();
+    }
+
+    public function test_is_active_column_overrides_the_status_column(): void
+    {
+        $this->adminUser();
+
+        $headers = array_merge(self::HEADERS, ['is_active']);
+        $row = ['وزارت بهداشت > دانشگاه علوم پزشکی', 'دانشگاه علوم پزشکی', 'دانشگاه علوم پزشکی', '', '', 'وزارت بهداشت', 1, 'فعال', '0', '', '', '', 'false'];
+
+        $results = $this->importAndConfirm([$row], [1], false, $headers);
+
+        $this->assertSame(1, $results['created']);
+
+        $unit = Unit::query()->where('name', 'دانشگاه علوم پزشکی')->firstOrFail();
+
+        // `status` says فعال but the explicit `is_active` column wins.
+        $this->assertFalse((bool) $unit->is_active);
+    }
+
+    public function test_a_child_of_a_rejected_parent_rolls_back_the_whole_sheet(): void
+    {
+        $this->adminUser();
+
+        $rows = [
+            // The parent is rejected for an unknown province; its type is
+            // otherwise valid, so the child's type check passes in preview.
+            ['وزارت بهداشت > دانشگاه علوم پزشکی', 'دانشگاه علوم پزشکی', 'دانشگاه علوم پزشکی', 'استان ناموجود', '', 'وزارت بهداشت', 1, 'فعال', '0', '', '', ''],
+            ['وزارت بهداشت > دانشگاه علوم پزشکی > معاونت بهداشت', 'معاونت بهداشت', 'معاونت بهداشت', '', '', 'دانشگاه علوم پزشکی', 2, 'فعال', '0', '', '', ''],
+        ];
+
+        $preview = $this->importSheet($rows);
+
+        $this->assertSame(1, $preview['created'], 'only the child previews as a create');
+        $this->assertCount(1, $preview['errors']);
+
+        try {
+            $this->importSheet($rows, self::HEADERS, [1], $this->confirmActions($preview));
+            $this->fail('confirming a child of a rejected parent must fail the sheet');
+        } catch (\RuntimeException $exception) {
+            $this->assertStringContainsString('والد', $exception->getMessage());
+        }
+
+        // The whole sheet is one transaction: the child was never committed.
+        $this->assertSame(0, Unit::query()->whereIn('name', ['دانشگاه علوم پزشکی', 'معاونت بهداشت'])->count());
+    }
+
+    public function test_the_queued_job_writes_the_tree_and_deletes_the_stored_sheet(): void
+    {
+        $user = $this->adminUser();
+
+        $csv = implode("\t", self::HEADERS)."\n"
+            ."وزارت بهداشت > دانشگاه علوم پزشکی\tدانشگاه علوم پزشکی\tدانشگاه علوم پزشکی\t\t\tوزارت بهداشت\t1\tفعال\t0\t\t\t\n";
+
+        $path = 'imports/units-job-test.csv';
+        Storage::disk()->put($path, $csv);
+
+        $job = new ImportUnitsJob(
+            path: $path,
+            compareKey: 'full_path',
+            selectedActions: ['row_2' => 'create'],
+            accessibleUnitIds: [1],
+            userId: $user->id,
+        );
+
+        $job->handle();
+
+        $this->assertSame(1, Unit::query()->where('name', 'دانشگاه علوم پزشکی')->count());
+        $this->assertFalse(Storage::disk()->exists($path), 'a successful run deletes the stored sheet');
+    }
+
+    // ------------------------------------------------------------------
+    // Wizard authorization (route + component)
+    // ------------------------------------------------------------------
+
+    public function test_the_wizard_renders_for_an_admin(): void
+    {
+        $this->adminUser();
+
+        $this->get(route('units.import'))->assertOk();
+    }
+
+    public function test_organization_permission_alone_is_not_enough(): void
+    {
+        $unit = Unit::factory()->create([
+            'name' => 'دانشگاه علوم پزشکی',
+            'unit_type_id' => 2,
+            'parent_id' => 1,
+        ]);
+
+        [$user] = $this->userForUnit($unit->id, ['organization']);
+        $this->actingAs($user);
+
+        $this->get(route('units.import'))->assertForbidden();
+    }
+
+    public function test_the_ministry_level_account_may_open_the_wizard(): void
+    {
+        $this->ministryUser();
+
+        $this->get(route('units.import'))->assertOk();
+    }
+
+    public function test_a_preview_with_a_bad_parent_writes_nothing(): void
+    {
+        $this->adminUser();
+
+        $csv = implode("\t", self::HEADERS)."\n"
+            ."وزارت بهداشت > دانشگاه علوم پزشکی > شبکه بهداشت\tشبکه بهداشت\tشبکه بهداشت\t\t\tدانشگاه علوم پزشکی\t2\tفعال\t0\t\t\t\n";
+
+        Livewire::test('units.import-units.import-units')
+            ->set('file', UploadedFile::fake()->createWithContent('units.csv', $csv))
+            ->call('importPreview')
+            ->assertSet('showPreview', true)
+            ->assertSee('پیش‌نمایش تغییرات');
+
+        $this->assertSame(0, Unit::query()->where('name', 'شبکه بهداشت')->count());
+    }
+}

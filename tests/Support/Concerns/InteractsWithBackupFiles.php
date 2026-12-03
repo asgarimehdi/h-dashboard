@@ -28,8 +28,10 @@ trait InteractsWithBackupFiles
     /**
      * A signed URL for one of the two backup download routes (issue #2049).
      *
-     * Mirrors what the page mints: a relative signature with a 60-minute
-     * expiry (`signed:relative` on the route, `absolute: false` here).
+     * Mirrors what the page mints — a relative signature with a 60-minute
+     * expiry (`signed:relative` on the route, `absolute: false` here) — but is
+     * built independently of `App\Support\SignedDownload`, so a regression in
+     * the production helper cannot make these route tests pass.
      *
      * @param  array<string, string>  $parameters
      * @param  int  $expiresInMinutes  negative for an already-expired link

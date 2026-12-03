@@ -18,6 +18,7 @@ use Maatwebsite\Excel\Facades\Excel;
 use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use ReflectionProperty;
+use Tests\Support\Concerns\InteractsWithSignedDownloads;
 use Tests\Support\Concerns\InteractsWithTestSetup;
 use Tests\TestCase;
 
@@ -25,6 +26,7 @@ covers(PersonsExportController::class);
 
 class PersonsExportTest extends TestCase
 {
+    use InteractsWithSignedDownloads;
     use InteractsWithTestSetup;
     use RefreshDatabase;
 
@@ -91,7 +93,7 @@ class PersonsExportTest extends TestCase
 
     protected function downloadedFilePath(array $query = []): string
     {
-        $response = $this->get(route('kargozini.persons.export', $query));
+        $response = $this->get($this->signedDownloadUrl('kargozini.persons.export', $query));
         $response->assertOk();
 
         $path = $response->baseResponse->getFile()->getPathname();
@@ -171,7 +173,7 @@ class PersonsExportTest extends TestCase
         ['user' => $user] = $this->createUserWithUnit(['kargozini']);
 
         $this->actingAs($user)
-            ->get(route('kargozini.persons.export'))
+            ->get($this->signedDownloadUrl('kargozini.persons.export'))
             ->assertOk()
             ->assertDownload();
     }
@@ -269,7 +271,7 @@ class PersonsExportTest extends TestCase
         // with only the `unit_context` middleware taken out of the way.
         $this->withoutMiddleware(ValidateUnitContext::class);
 
-        $response = $this->get(route('kargozini.persons.export'));
+        $response = $this->get($this->signedDownloadUrl('kargozini.persons.export'));
 
         $response->assertOk();
         $response->assertDownload();
@@ -413,7 +415,7 @@ class PersonsExportTest extends TestCase
 
         $this->actingAs($user);
 
-        $response = $this->get(route('kargozini.persons.export', [
+        $response = $this->get($this->signedDownloadUrl('kargozini.persons.export', [
             'search' => "خانه\u{200C}بهداشت",
         ]));
 
@@ -570,7 +572,7 @@ class PersonsExportTest extends TestCase
         $this->actingAs($user);
 
         foreach (['filter_u_id', 'filter_s_id', 'filter_t_id', 'filter_e_id', 'filter_r_id'] as $parameter) {
-            $this->getJson(route('kargozini.persons.export', [$parameter => 'abc']))
+            $this->getJson($this->signedDownloadUrl('kargozini.persons.export', [$parameter => 'abc']))
                 ->assertStatus(422)
                 ->assertJsonValidationErrors($parameter);
         }
@@ -581,7 +583,7 @@ class PersonsExportTest extends TestCase
         ['user' => $user] = $this->createUserWithUnit(['kargozini']);
         $this->actingAs($user);
 
-        $this->getJson(route('kargozini.persons.export', ['search' => ['x']]))
+        $this->getJson($this->signedDownloadUrl('kargozini.persons.export', ['search' => ['x']]))
             ->assertStatus(422)
             ->assertJsonValidationErrors('search');
     }
@@ -961,10 +963,15 @@ class PersonsExportTest extends TestCase
     {
         ['user' => $user] = $this->createUserWithUnit(['kargozini']);
 
-        $this->actingAs($user)
-            ->get('/kargozini/persons')
+        $this->actingAs($user);
+
+        $html = (string) $this->get('/kargozini/persons')->assertOk()->getContent();
+
+        // #2076: the href is a relative signed URL, so assert the page renders
+        // one that actually downloads rather than the bare route path.
+        $this->get($this->renderedSignedUrl($html, '/kargozini/persons/export'))
             ->assertOk()
-            ->assertSee(route('kargozini.persons.export'), escape: false);
+            ->assertDownload();
     }
 
     public function test_export_button_is_a_plain_link_not_a_livewire_action(): void
@@ -977,9 +984,11 @@ class PersonsExportTest extends TestCase
 
         $html = (string) $this->get('/kargozini/persons')->assertOk()->getContent();
 
+        // The href is relative and signed (#2076), so match the path + query
+        // instead of the absolute route() URL.
         $this->assertTrue(
-            (bool) preg_match('/<a[^>]+href="'.preg_quote(route('kargozini.persons.export'), '/').'"[^>]*>/', $html),
-            'Export control must be an <a href> pointing at the export route.'
+            (bool) preg_match('/<a[^>]+href="[^"]*\/kargozini\/persons\/export\?[^"]*signature=[^"]*"[^>]*>/', $html),
+            'Export control must be an <a href> pointing at the signed export route.'
         );
     }
 

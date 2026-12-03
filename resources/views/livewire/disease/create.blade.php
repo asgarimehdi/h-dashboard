@@ -88,10 +88,13 @@ return new class extends Component
             return;
         }
 
-        // #1919: a national code must never act as an identity oracle. The
-        // lookup is scoped exactly like the case path — an invisible patient is
-        // indistinguishable from an unknown one (`visibleTo([])` is `0 = 1`).
-        $patient = Patient::visibleTo(app(AccessService::class)->accessibleUnitIds())
+        // #1919 / ADR 0003: a national code must never act as an identity
+        // oracle. The lookup uses the registry scope: a caseless patient is
+        // findable (that is how the first case is created), while a patient
+        // whose cases are all outside the actor's units stays invisible and is
+        // indistinguishable from an unknown code (`registryVisibleTo([])` is
+        // `0 = 1`).
+        $patient = Patient::registryVisibleTo(app(AccessService::class)->accessibleUnitIds())
             ->where('kod_melli', $code)
             ->first(['id', 'kod_melli', 'first_name', 'last_name']);
 

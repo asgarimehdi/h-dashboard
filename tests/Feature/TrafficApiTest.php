@@ -8,6 +8,7 @@ use App\Services\ZabbixService;
 use Database\Seeders\PermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Session;
 use Mockery;
@@ -452,5 +453,86 @@ class TrafficApiTest extends TestCase
             ->assertStatus(200)
             ->assertJsonPath('out.0.y', 3.5)
             ->assertJsonPath('in.0.y', 4.5);
+    }
+
+    // -----------------------------------------------------------
+    //  پاسخ malformed (#2062)
+    // -----------------------------------------------------------
+
+    public function test_a_malformed_upstream_reply_answers_503_and_is_not_cached(): void
+    {
+        // #2062: no mock — the real Http → ZabbixService → ServiceZabbixClient
+        // chain must turn a 200 envelope that has neither result nor error into
+        // the 503 contract. The cache is cold here on purpose: Cache::flexible
+        // only runs the compute synchronously on a cold key, so a warm stale
+        // value would legitimately be served as 200.
+        config([
+            'services.zabbix.url' => 'http://zabbix.local/api_json_rpc.php',
+            'services.zabbix.token' => 'test-token',
+        ]);
+        $this->app->instance(ZabbixService::class, new ZabbixService);
+        Http::fake([
+            'http://zabbix.local/api_json_rpc.php' => Http::sequence()
+                // First request: the malformed envelope.
+                ->push(['jsonrpc' => '2.0', 'id' => 1], 200)
+                // Second request: a healthy reply, to prove no failure was pinned.
+                ->push([
+                    'jsonrpc' => '2.0',
+                    'result' => [
+                        ['value' => 1000000, 'clock' => 1600000060],
+                        ['value' => 0, 'clock' => 1600000000],
+                    ],
+                    'id' => 1,
+                ], 200)
+                // The `in` side of the second request.
+                ->push([
+                    'jsonrpc' => '2.0',
+                    'result' => [
+                        ['value' => 1000000, 'clock' => 1600000060],
+                        ['value' => 0, 'clock' => 1600000000],
+                    ],
+                    'id' => 1,
+                ], 200),
+        ]);
+
+        ['user' => $user] = $this->createUserWithUnit(permissions: ['map']);
+        $token = $user->createToken('test-token', $user->getApiTokenAbilities())->plainTextToken;
+
+        $this->apiGet('/api/zabbix/traffic?out_item_id=100&in_item_id=200', $token)
+            ->assertStatus(503)
+            ->assertJsonPath('error', 'Service temporarily unavailable');
+
+        $this->assertNull(
+            Cache::get('traffic_100_200_3600'),
+            'A malformed upstream reply must not be cached.'
+        );
+
+        // The next request is served fresh instead of a pinned failure.
+        $this->apiGet('/api/zabbix/traffic?out_item_id=100&in_item_id=200', $token)
+            ->assertStatus(200)
+            ->assertJsonCount(1, 'out')
+            ->assertJsonCount(1, 'in');
+    }
+
+    public function test_a_valid_empty_upstream_result_answers_200_with_empty_series(): void
+    {
+        // #2062: `result: []` means "no traffic in the window" — a valid reply
+        // that must keep answering 200 with empty series, not become a 503.
+        config([
+            'services.zabbix.url' => 'http://zabbix.local/api_json_rpc.php',
+            'services.zabbix.token' => 'test-token',
+        ]);
+        $this->app->instance(ZabbixService::class, new ZabbixService);
+        Http::fake([
+            'http://zabbix.local/api_json_rpc.php' => Http::response(['jsonrpc' => '2.0', 'result' => [], 'id' => 1], 200),
+        ]);
+
+        ['user' => $user] = $this->createUserWithUnit(permissions: ['map']);
+        $token = $user->createToken('test-token', $user->getApiTokenAbilities())->plainTextToken;
+
+        $this->apiGet('/api/zabbix/traffic?out_item_id=100&in_item_id=200', $token)
+            ->assertStatus(200)
+            ->assertJsonPath('out', [])
+            ->assertJsonPath('in', []);
     }
 }

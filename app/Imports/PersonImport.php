@@ -521,7 +521,10 @@ class PersonImport extends AbstractImportPipeline implements ToCollection, WithC
             if ($action === 'create' || $action === 'auto') {
                 $writeData = $this->normalizeWriteData($data);
 
-                $this->pendingCreates[] = ['data' => $writeData];
+                // #2024: carry the sheet row so a create that loses the
+                // n_code race in `insertCreateChunk()` can be reported per
+                // row instead of aborting the whole sheet.
+                $this->pendingCreates[] = ['data' => $writeData, 'row' => $rowNumber];
                 $this->touchesMapScope = true;
 
                 $this->importResults['created']++;
@@ -592,7 +595,7 @@ class PersonImport extends AbstractImportPipeline implements ToCollection, WithC
     }
 
     /**
-     * @param  list<array<string, mixed>>  $chunk
+     * @param  list<array{data: array<string, mixed>, row: int}>  $chunk
      */
     protected function insertCreateChunk(array $chunk): void
     {
@@ -608,7 +611,84 @@ class PersonImport extends AbstractImportPipeline implements ToCollection, WithC
             ]);
         }
 
-        Person::query()->insert($rows);
+        // #2024: `loadExistingRecords()` read the n_code witnesses before the
+        // confirm pass; another writer (the UI, another import) can insert the
+        // same n_code in between. A plain INSERT then trips
+        // `persons_n_code_unique`, and `transactions.handler = 'db'` rolls the
+        // whole sheet back. `ON CONFLICT (n_code) DO NOTHING` tolerates exactly
+        // that race — the explicit target is deliberate: `uniqueBy = null`
+        // would silently swallow every future unique violation too.
+        // `RETURNING n_code` says which rows were really inserted, so the rest
+        // can be reported as skipped instead of vanishing.
+        $inserted = Person::query()
+            ->getQuery()
+            ->insertOrIgnoreReturning($rows, ['n_code'], 'n_code')
+            ->pluck('n_code')
+            ->filter(static fn (mixed $nCode): bool => is_string($nCode))
+            ->all();
+
+        $insertedSet = array_fill_keys($inserted, true);
+
+        $conflicts = [];
+        foreach ($chunk as $item) {
+            $nCode = $item['data']['n_code'] ?? null;
+
+            if (is_string($nCode) && ! isset($insertedSet[$nCode])) {
+                $conflicts[] = $item;
+            }
+        }
+
+        if ($conflicts !== []) {
+            $this->reconcileCreateConflicts($conflicts);
+        }
+    }
+
+    /**
+     * #2024: a create that lost the n_code race is skipped, never silently
+     * dropped. The concurrent row's `u_id` decides which honest message the
+     * operator gets: inside their scope it was a genuine race, outside it is
+     * the deterministic out-of-scope case #1828 already rejects at preview
+     * (kept here as defence in depth).
+     *
+     * @param  list<array{data: array<string, mixed>, row: int}>  $conflicts
+     */
+    private function reconcileCreateConflicts(array $conflicts): void
+    {
+        $nCodes = [];
+        foreach ($conflicts as $item) {
+            $nCode = $item['data']['n_code'] ?? null;
+
+            if (is_string($nCode) && $nCode !== '') {
+                $nCodes[] = $nCode;
+            }
+        }
+
+        // One query for every conflicting n_code, never one per row.
+        $unitsByNCode = Person::query()
+            ->whereIn('n_code', $nCodes)
+            ->pluck('u_id', 'n_code');
+
+        $accessibleUnitIds = array_flip($this->accessibleUnitIds);
+
+        foreach ($conflicts as $item) {
+            /** @var array<string, mixed> $data */
+            $data = $item['data'];
+            $nCode = $data['n_code'] ?? null;
+
+            $isInScope = is_string($nCode)
+                && isset($unitsByNCode[$nCode])
+                && isset($accessibleUnitIds[(int) $unitsByNCode[$nCode]]);
+
+            $this->importResults['created'] = max(0, $this->importResults['created'] - 1);
+            $this->importResults['skipped']++;
+            $this->importResults['errors'][] = [
+                'row' => $item['row'],
+                'error' => $isInScope
+                    ? "کد ملی {$nCode} هم‌زمان توسط کاربر دیگری ثبت شد؛ این ردیف ایجاد نشد."
+                    : "کد ملی {$nCode} در واحدی خارج از دسترس شما ثبت شده است؛ این ردیف ایجاد نشد.",
+                'data' => $data,
+            ];
+        }
     }
 
     /**

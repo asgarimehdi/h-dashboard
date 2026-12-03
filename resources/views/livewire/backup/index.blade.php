@@ -7,9 +7,10 @@ use App\Services\ActivityLogService;
 use App\Services\Backup\RestoreService;
 use App\Support\Backup\RestoreResult;
 use App\Support\Backup\TableRegistry;
+use App\Support\SignedDownload;
+use App\Traits\ConfirmsPassword;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\URL;
 use Livewire\Attributes\Layout;
 use Livewire\Component;
 use Livewire\Features\SupportFileUploads\TemporaryUploadedFile;
@@ -20,6 +21,7 @@ return new class extends Component
 {
     use Toast;
     use WithFileUploads;
+    use ConfirmsPassword;
 
     /**
      * The uploaded backup archive. The restore reads it inside the same
@@ -77,27 +79,6 @@ return new class extends Component
     }
 
     /**
-     * A short-lived signed download link for one of the two backup routes
-     * (issue #2049).
-     *
-     * The route requires `signed:relative`, so the URL is signed over its
-     * relative form and verified the same way: a host/proxy mismatch cannot
-     * reject a legitimate admin (#855). The page re-renders on every visit, so
-     * a fresh 60-minute link is always one click away.
-     *
-     * @param  array<string, string>  $parameters
-     */
-    public function downloadUrl(string $route, array $parameters = []): string
-    {
-        return URL::temporarySignedRoute(
-            $route,
-            now()->addMinutes(60),
-            $parameters,
-            absolute: false,
-        );
-    }
-
-    /**
      * Does the chosen target replace the `users` table?
      */
     public function touchesUsers(): bool
@@ -139,6 +120,18 @@ return new class extends Component
         // The route and the section are admin-only; the ACTION checks the
         // role again, because a Livewire action can be called directly.
         abort_unless($this->isAdmin(), 403, 'شما دسترسی به بک‌آپ ندارید.');
+
+        // #2047 / owner decision #1: a restore replaces data, so it needs a
+        // FRESH password confirmation every time — never a session timestamp
+        // from an earlier action. The order is deliberate: role check first,
+        // then the step-up gate, then file validation/reading.
+        if ($this->confirmPassword === '') {
+            $this->openPasswordConfirmation();
+
+            return;
+        }
+
+        $this->verifyPasswordConfirmation(remember: false);
 
         $this->validate();
 
@@ -279,7 +272,7 @@ return new class extends Component
         <h2 class="font-bold mb-2">بک‌آپ (دانلود)</h2>
 
         <div class="flex flex-wrap gap-2 mb-4">
-            <a href="{{ $this->downloadUrl('backup.full') }}" class="btn btn-primary btn-sm">
+            <a href="{{ SignedDownload::url('backup.full') }}" class="btn btn-primary btn-sm">
                 <x-icon name="o-arrow-down-tray" />
                 بک‌آپ کامل
             </a>
@@ -287,7 +280,7 @@ return new class extends Component
 
         <div class="grid gap-2 md:grid-cols-3 mb-6">
             @foreach($this->backupTables() as $backupTable)
-                <a href="{{ $this->downloadUrl('backup.table', ['table' => $backupTable]) }}"
+                <a href="{{ SignedDownload::url('backup.table', ['table' => $backupTable]) }}"
                    class="btn btn-outline btn-sm justify-between font-mono text-xs"
                    wire:key="backup-table-{{ $backupTable }}">
                     <span>{{ $backupTable }}</span>
@@ -337,4 +330,27 @@ return new class extends Component
             <x-button label="بازگردانی" icon="o-arrow-up-tray" wire:click="restoreBackup" class="btn-warning" spinner />
         </div>
     </div>
+
+    {{-- #2047: a restore requires the acting admin's password again, fresh on
+         every attempt (owner decision #1). --}}
+    <x-modal wire:model="showPasswordConfirmModal" title="تأیید رمز عبور" persistent separator>
+        <p class="text-sm opacity-70 mb-3">
+            بازگردانی جدول‌ها داده‌ها را جایگزین می‌کند. برای ادامه، رمز عبور حساب خود را دوباره وارد کنید.
+        </p>
+
+        <x-input
+            label="رمز عبور"
+            type="password"
+            wire:model="confirmPassword"
+            icon="o-key"
+            autocomplete="current-password"
+        />
+
+        @error('confirmPassword') <span class="text-error text-sm">{{ $message }}</span> @enderror
+
+        <x-slot:actions>
+            <x-button label="تأیید و بازگردانی" icon="o-check" class="btn-warning" wire:click="restoreBackup" spinner />
+            <x-button label="لغو" icon="o-x-mark" class="btn-ghost" wire:click="cancelPasswordConfirmation" />
+        </x-slot:actions>
+    </x-modal>
 </div>

@@ -72,6 +72,28 @@ class PersonUserFromDeviceSeederTest extends TestCase
         $this->assertEquals('ابهر', $setad->region->name ?? null, 'شهرستان واحد ستاد باید ابهر باشد');
     }
 
+    public function test_person_seeder_gives_every_created_user_exactly_one_primary_unit(): void
+    {
+        $this->seed(PersonUserFromDeviceSeeder::class);
+
+        // #2052: the seeder now routes `is_primary` through
+        // `setPrimaryUnit()` instead of writing `true` on the attach.
+        $this->assertSame(
+            DB::table('users')->count(),
+            DB::table('user_units')->where('is_primary', true)->count(),
+            'هر کاربر ساخته‌شده باید دقیقاً یک واحد اصلی داشته باشد',
+        );
+
+        $wrongPrimary = DB::table('user_units as uu')
+            ->join('users', 'users.id', '=', 'uu.user_id')
+            ->join('persons', 'persons.n_code', '=', 'users.n_code')
+            ->where('uu.is_primary', true)
+            ->whereColumn('uu.unit_id', '!=', 'persons.u_id')
+            ->count();
+
+        $this->assertSame(0, $wrongPrimary, 'واحد اصلی هر کاربر باید همان u_id شخص باشد');
+    }
+
     public function test_person_seeder_resolves_every_device_path_without_creating_units(): void
     {
         $unitsBefore = Unit::count();

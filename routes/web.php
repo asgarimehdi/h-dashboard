@@ -7,6 +7,7 @@ use App\Http\Controllers\BackupController;
 use App\Http\Controllers\CspReportController;
 use App\Http\Controllers\TicketAttachmentController;
 use App\Services\ActivityLogService;
+use Composer\InstalledVersions;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Session;
@@ -31,7 +32,7 @@ Route::middleware(['auth', 'unit_context', 'role_or_permission:manage_hardware']
     Route::livewire('/hardware', 'hardware.index');
     Route::livewire('/hardware/import', 'hardware.import-hardware.import-hardware')->name('hardware.import');
     Route::get('/hardware/export', [HardwareExportController::class, 'export'])
-        ->middleware('throttle:web-downloads')
+        ->middleware(['throttle:web-downloads', 'signed:relative'])
         ->name('hardware.export');
     Route::livewire('/maintenance', 'maintenance.index')->name('maintenance.index');
 });
@@ -71,8 +72,15 @@ Route::middleware('auth')->group(function () {
         Route::middleware('role_or_permission:organization')->group(function () {
             Route::livewire('/units', 'units.index');
             Route::get('/units/export', [UnitsExportController::class, 'export'])
-                ->middleware('throttle:web-downloads')
+                ->middleware(['throttle:web-downloads', 'signed:relative'])
                 ->name('units.export');
+            // #2055: whole-tree write, so the route carries the ministry/admin
+            // ability as well as the organization permission of this group.
+            // The wizard re-checks it in-component (Livewire bypasses route
+            // middleware on /livewire/update) and the queued job re-validates it.
+            Route::livewire('/units/import', 'units.import-units.import-units')
+                ->middleware('can:import-units')
+                ->name('units.import');
             Route::livewire('/units/chart', 'units.chart');
             Route::livewire('/units/{id}/map', 'units.map');
         });
@@ -94,7 +102,7 @@ Route::middleware('auth')->group(function () {
         Route::middleware('role_or_permission:kargozini|manage_personnel')->group(function () {
             Route::livewire('/kargozini/persons', 'kargozini.person');
             Route::get('/kargozini/persons/export', [PersonsExportController::class, 'export'])
-                ->middleware('throttle:web-downloads')
+                ->middleware(['throttle:web-downloads', 'signed:relative'])
                 ->name('kargozini.persons.export');
         });
 
@@ -126,8 +134,9 @@ Route::middleware('auth')->group(function () {
         });
 
         // پروندهٔ بیماران (Issue #1243، فاز ۲) — گروه جدا، نه تودرتو با
-        // `disease.manage`/`map` (nesting = AND). صفحه unit-scoped نیست؛
-        // دسترسی مستقیم فقط با همین پرمیژن است (اسپک §4.1). ورودی منو فاز ۴.
+        // `disease.manage`/`map` (nesting = AND). پرمیژن دروازهٔ ورود است و
+        // داده با `Patient::registryVisibleTo()` به واحدهای کاربر محدود می‌شود
+        // (ADR 0003). ورودی منو فاز ۴.
         Route::middleware('role_or_permission:manage_diseases')->group(function () {
             Route::livewire('/disease/patients', 'disease.patients')->name('disease.patients');
         });
@@ -194,14 +203,21 @@ Route::middleware('auth')->group(function () {
 
         if (app()->isLocal()) {
             Route::middleware('role_or_permission:op-cache')->group(function () {
-                // Serve OPcache GUI from non-public resources/views/op/index.php
+                // Serve the OPcache GUI from the Composer package (#2077), not a
+                // vendored copy under resources/. `require_once` is required: the
+                // package defines the global `Service` class, so a second include
+                // in one process would fatal on a class redeclaration.
                 Route::get('/op', function () {
-                    $path = resource_path('views/op/index.php');
-                    if (! is_file($path)) {
+                    $packagePath = InstalledVersions::isInstalled('amnuts/opcache-gui')
+                        ? InstalledVersions::getInstallPath('amnuts/opcache-gui')
+                        : null;
+                    $path = $packagePath === null ? null : $packagePath.'/index.php';
+
+                    if ($path === null || ! is_file($path)) {
                         abort(404, 'OPcache GUI not found.');
                     }
 
-                    include $path;
+                    require_once $path;
                 })->name('op');
             });
         }
@@ -244,9 +260,9 @@ Route::middleware('auth')->group(function () {
 //
 // #2049 — a bare GET is a CSRF-free trigger: any page an admin's browser
 // visits can navigate to it and start a full dump. Both routes therefore also
-// require a signed URL, minted by the backup page on every render
-// (`URL::temporarySignedRoute(..., absolute: false)` — relative, so a
-// host/proxy mismatch cannot 403 a legitimate admin, #855). The signature
+// require a signed URL, minted by the backup page on every render with the
+// shared `App\Support\SignedDownload::url()` helper (relative, so a host/proxy
+// mismatch cannot 403 a legitimate admin, #855). The signature
 // expires after 60 minutes. `signed:relative` is the FIRST layer; `role:admin`,
 // `assertAdmin()` and `throttle:web-downloads` all stay.
 //
