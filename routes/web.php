@@ -127,8 +127,9 @@ Route::middleware('auth')->group(function () {
         });
 
         // پروندهٔ بیماران (Issue #1243، فاز ۲) — گروه جدا، نه تودرتو با
-        // `disease.manage`/`map` (nesting = AND). صفحه unit-scoped نیست؛
-        // دسترسی مستقیم فقط با همین پرمیژن است (اسپک §4.1). ورودی منو فاز ۴.
+        // `disease.manage`/`map` (nesting = AND). پرمیژن دروازهٔ ورود است و
+        // داده با `Patient::registryVisibleTo()` به واحدهای کاربر محدود می‌شود
+        // (ADR 0003). ورودی منو فاز ۴.
         Route::middleware('role_or_permission:manage_diseases')->group(function () {
             Route::livewire('/disease/patients', 'disease.patients')->name('disease.patients');
         });

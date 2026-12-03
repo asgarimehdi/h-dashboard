@@ -67,7 +67,10 @@ return new class extends Component
         // parameter would bind by route key (`n_code`), not by `id`.
         $this->authorize('manage_diseases');
 
-        $patient = Patient::query()->findOrFail($id);
+        // ADR 0003: the registry read path is unit-scoped. An out-of-scope id
+        // behaves exactly like a missing one (404, no existence oracle).
+        $patient = Patient::registryVisibleTo(app(AccessService::class)->accessibleUnitIds())
+            ->findOrFail($id);
 
         $this->selectedPatientId = $patient->id;
     }
@@ -88,7 +91,8 @@ return new class extends Component
             return null;
         }
 
-        return Patient::query()->find($this->selectedPatientId);
+        return Patient::registryVisibleTo(app(AccessService::class)->accessibleUnitIds())
+            ->find($this->selectedPatientId);
     }
 
     /**
@@ -135,9 +139,12 @@ return new class extends Component
         $this->validate(PatientService::validationRules());
 
         $service = app(PatientService::class);
+        $accessibleIds = app(AccessService::class)->accessibleUnitIds();
 
-        // Friendly uniqueness: never a 500. The code is the registry key.
-        $existing = $service->findByKodMelli($this->kod_melli);
+        // Friendly uniqueness: never a 500. The code is the registry key, and
+        // the lookup is registry-scoped (ADR 0003): an out-of-scope patient
+        // gets the generic message below, never a name or an open button.
+        $existing = $service->findByKodMelliVisibleTo($this->kod_melli, $accessibleIds);
 
         if ($existing !== null) {
             $this->addError('kod_melli', PatientService::duplicateMessage($existing));
@@ -160,7 +167,7 @@ return new class extends Component
             if (array_key_exists('duplicate', $errors)) {
                 // Race: another request inserted the same code between the lookup
                 // and the insert. Same friendly path, same existing row.
-                $existing = $service->findByKodMelli($this->kod_melli);
+                $existing = $service->findByKodMelliVisibleTo($this->kod_melli, $accessibleIds);
 
                 $this->addError(
                     'kod_melli',
@@ -259,18 +266,21 @@ return new class extends Component
 
         $code = $this->normalizedCode();
         $name = trim($this->searchName);
+        $accessibleIds = app(AccessService::class)->accessibleUnitIds();
 
         if ($code === '' && $name === '') {
-            return $this->emptyPage();
+            return $this->emptyPage($accessibleIds);
         }
 
         // A national code is exactly ten digits; a shorter/longer value is a
         // half-typed query, not a validation error (step 4 contract).
         if ($code !== '' && strlen($code) !== 10) {
-            return $this->emptyPage();
+            return $this->emptyPage($accessibleIds);
         }
 
-        $query = Patient::query();
+        // ADR 0003: registry reads are unit-scoped. An out-of-scope patient is
+        // indistinguishable from a missing one.
+        $query = Patient::registryVisibleTo($accessibleIds);
 
         if ($code !== '') {
             // Exact equality, never LIKE: the code is the registry key.
@@ -339,11 +349,15 @@ return new class extends Component
     }
 
     /**
+     * Every patient query in this component carries the registry scope, so
+     * the empty page does too (it stays empty either way).
+     *
+     * @param  array<int>  $accessibleIds
      * @return LengthAwarePaginator<int, Patient>
      */
-    private function emptyPage(): LengthAwarePaginator
+    private function emptyPage(array $accessibleIds): LengthAwarePaginator
     {
-        return Patient::query()->whereRaw('1 = 0')->paginate(20);
+        return Patient::registryVisibleTo($accessibleIds)->whereRaw('1 = 0')->paginate(20);
     }
 }; ?>
 

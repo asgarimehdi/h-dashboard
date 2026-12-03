@@ -124,8 +124,9 @@ function dc_form(Patient $patient, Disease $disease, array $fields = [])
 {
     return Livewire::test('disease.create')
         ->set('kodMelli', $patient->kod_melli)
-        // The lookup is scoped (#1919) and these fixtures carry no case, so the
-        // selection is set explicitly: these tests are about `save()`, not preview.
+        // The lookup is registry-scoped (#1919 / ADR 0003) and these fixtures
+        // carry no case, so the code lookup now finds them too; the explicit
+        // selection is kept for clarity — these tests are about `save()`.
         ->set('patientId', $patient->id)
         ->set('diseaseId', $disease->id)
         ->set('diagnosedAt', '1404/07/05')
@@ -516,6 +517,28 @@ test('a patient whose only case is outside the actor scope is not previewed', fu
         ->assertSet('patientPreview', null)
         ->assertSet('inlinePatient', true)
         ->assertDontSee($hidden->fullName());
+});
+
+test('a caseless patient is previewed so the first case can be created', function () {
+    $patient = dc_patient([
+        'kod_melli' => '0013542419',
+        'first_name' => 'زهرا',
+        'last_name' => 'آقایی',
+    ]);
+
+    // No case at all: the registry scope still surfaces them (ADR 0003), which
+    // is the only route to attaching a patient's first case.
+    Livewire::test('disease.create')
+        ->set('kodMelli', '0013542419')
+        ->assertSet('patientId', $patient->id)
+        ->assertSet('inlinePatient', false)
+        ->assertSet('patientPreview', [
+            'id' => $patient->id,
+            'kod_melli' => '0013542419',
+            'first_name' => 'زهرا',
+            'last_name' => 'آقایی',
+        ])
+        ->assertSee($patient->fullName());
 });
 
 test('a patient with a case in the actor scope is previewed by national code', function () {
