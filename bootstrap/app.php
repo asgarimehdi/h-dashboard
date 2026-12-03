@@ -5,6 +5,7 @@ use App\Http\Middleware\RequestId;
 use App\Http\Middleware\SecurityHeaders;
 use App\Http\Middleware\ValidateUnitContext;
 use App\Jobs\SyncZabbixJob;
+use App\Support\CacheHeaders;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Foundation\Application;
@@ -188,9 +189,7 @@ return Application::configure(basePath: dirname(__DIR__))
                 // this response was rendered outside the api middleware
                 // pipeline (an `auth:sanctum` 401 or an `Authorize` 403), so
                 // the group's NoStoreApiResponses never saw it.
-                $response->headers->set('Cache-Control', NoStoreApiResponses::CACHE_CONTROL);
-
-                return $response;
+                return CacheHeaders::applyNoStore($response);
             }
 
             return SecurityHeaders::apply($response, SecurityHeaders::freshNonce());

@@ -2,14 +2,16 @@
 
 use App\Http\Middleware\NoStoreApiResponses;
 use App\Models\Disease;
+use App\Support\CacheHeaders;
 use Database\Seeders\PermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Testing\TestResponse;
 use Tests\Support\Concerns\InteractsWithApiTokens;
 use Tests\Support\Concerns\InteractsWithTestSetup;
 use Tests\TestCase;
 
-covers(NoStoreApiResponses::class);
+covers([NoStoreApiResponses::class, CacheHeaders::class]);
 
 uses(TestCase::class, RefreshDatabase::class, InteractsWithTestSetup::class, InteractsWithApiTokens::class);
 
@@ -82,6 +84,60 @@ test('an exception-rendered 403 carries no-store', function () {
     $response = $this->apiGet('/api/persons', $token);
 
     $response->assertForbidden();
+    assertApiResponseIsNoStore($response);
+});
+
+test('a validation-error envelope carries no-store', function () {
+    // ValidationException is rendered by the exception handler even though the
+    // route matched and the api group ran, so this pins the respond() branch
+    // for a non-auth 4xx too.
+    $response = $this->postJson('/api/login', []);
+
+    $response->assertUnprocessable();
+    assertApiResponseIsNoStore($response);
+});
+
+test('a router-level 404 carries no-store', function () {
+    // No route matches, so the api group never runs — only the exception
+    // handler can stamp the header.
+    $response = $this->getJson('/api/does-not-exist');
+
+    $response->assertNotFound();
+    assertApiResponseIsNoStore($response);
+});
+
+test('a router-level 405 carries no-store', function () {
+    // /api/login exists but only accepts POST, so the router rejects this
+    // before any route middleware sees it.
+    $response = $this->getJson('/api/login');
+
+    $response->assertStatus(405);
+    assertApiResponseIsNoStore($response);
+});
+
+test('a throttled response carries no-store', function () {
+    // TestCase swaps ThrottleRequests for a no-op so bursts cannot 429 the
+    // suite; restore the real limiter for this test, like ApiRateLimitTest.
+    $this->app->forgetInstance(ThrottleRequests::class);
+
+    // The throttle middleware fails before NoStoreApiResponses' after-code
+    // runs, so this also exercises the exception-handler branch on a matched
+    // api route.
+    $this->withServerVariables(['REMOTE_ADDR' => '198.51.100.77']);
+
+    for ($i = 0; $i < 5; $i++) {
+        $this->postJson('/api/login', [
+            'n_code' => '0000000000',
+            'password' => 'wrong',
+        ])->assertUnauthorized();
+    }
+
+    $response = $this->postJson('/api/login', [
+        'n_code' => '0000000000',
+        'password' => 'wrong',
+    ]);
+
+    $response->assertStatus(429);
     assertApiResponseIsNoStore($response);
 });
 

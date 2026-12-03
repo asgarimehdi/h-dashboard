@@ -2,6 +2,7 @@
 
 namespace App\Http\Middleware;
 
+use App\Support\CacheHeaders;
 use Closure;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -13,6 +14,10 @@ use Symfony\Component\HttpFoundation\Response;
  * stack no-store — the same directive set the attachment/backup downloads
  * already use, for the same reason.
  *
+ * The literal lives in {@see CacheHeaders::NO_STORE}; this class and the
+ * exception path in `bootstrap/app.php` both consume it instead of spelling
+ * the header again.
+ *
  * This deliberately sets only `Cache-Control`: the six `SecurityHeaders`
  * headers stay web-only (#1567), and this middleware never touches them.
  *
@@ -23,14 +28,8 @@ use Symfony\Component\HttpFoundation\Response;
  */
 class NoStoreApiResponses
 {
-    public const CACHE_CONTROL = 'private, no-store, max-age=0';
-
     public function handle(Request $request, Closure $next): Response
     {
-        $response = $next($request);
-
-        $response->headers->set('Cache-Control', self::CACHE_CONTROL);
-
-        return $response;
+        return CacheHeaders::applyNoStore($next($request));
     }
 }
