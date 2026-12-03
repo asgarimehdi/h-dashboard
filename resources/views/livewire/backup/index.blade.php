@@ -7,6 +7,7 @@ use App\Services\ActivityLogService;
 use App\Services\Backup\RestoreService;
 use App\Support\Backup\RestoreResult;
 use App\Support\Backup\TableRegistry;
+use App\Support\SignedDownload;
 use App\Traits\ConfirmsPassword;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -271,7 +272,7 @@ return new class extends Component
         <h2 class="font-bold mb-2">بک‌آپ (دانلود)</h2>
 
         <div class="flex flex-wrap gap-2 mb-4">
-            <a href="{{ route('backup.full') }}" class="btn btn-primary btn-sm">
+            <a href="{{ SignedDownload::url('backup.full') }}" class="btn btn-primary btn-sm">
                 <x-icon name="o-arrow-down-tray" />
                 بک‌آپ کامل
             </a>
@@ -279,7 +280,7 @@ return new class extends Component
 
         <div class="grid gap-2 md:grid-cols-3 mb-6">
             @foreach($this->backupTables() as $backupTable)
-                <a href="{{ route('backup.table', ['table' => $backupTable]) }}"
+                <a href="{{ SignedDownload::url('backup.table', ['table' => $backupTable]) }}"
                    class="btn btn-outline btn-sm justify-between font-mono text-xs"
                    wire:key="backup-table-{{ $backupTable }}">
                     <span>{{ $backupTable }}</span>
