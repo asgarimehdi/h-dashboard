@@ -3049,12 +3049,6 @@ parameters:
 			path: resources/views/livewire/units/index.blade.php
 
 		-
-			message: '#^Property Livewire\\Component@anonymous/resources/views/livewire/units/index\.blade\.php\:18\:\:\$counties has no type specified\.$#'
-			identifier: missingType.property
-			count: 1
-			path: resources/views/livewire/units/index.blade.php
-
-		-
 			message: '#^Property Livewire\\Component@anonymous/resources/views/livewire/units/index\.blade\.php\:18\:\:\$description has no type specified\.$#'
 			identifier: missingType.property
 			count: 1
@@ -3085,12 +3079,6 @@ parameters:
 			path: resources/views/livewire/units/index.blade.php
 
 		-
-			message: '#^Property Livewire\\Component@anonymous/resources/views/livewire/units/index\.blade\.php\:18\:\:\$provinces has no type specified\.$#'
-			identifier: missingType.property
-			count: 1
-			path: resources/views/livewire/units/index.blade.php
-
-		-
 			message: '#^Property Livewire\\Component@anonymous/resources/views/livewire/units/index\.blade\.php\:18\:\:\$region_id has no type specified\.$#'
 			identifier: missingType.property
 			count: 1
@@ -3099,12 +3087,6 @@ parameters:
 		-
 			message: '#^Property Livewire\\Component@anonymous/resources/views/livewire/units/index\.blade\.php\:18\:\:\$sortBy type has no value type specified in iterable type array\.$#'
 			identifier: missingType.iterableValue
-			count: 1
-			path: resources/views/livewire/units/index.blade.php
-
-		-
-			message: '#^Property Livewire\\Component@anonymous/resources/views/livewire/units/index\.blade\.php\:18\:\:\$unitTypes has no type specified\.$#'
-			identifier: missingType.property
 			count: 1
 			path: resources/views/livewire/units/index.blade.php
 
