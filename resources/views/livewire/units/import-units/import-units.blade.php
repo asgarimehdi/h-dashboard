@@ -1,6 +1,5 @@
 <?php
 
-use App\Imports\AbstractImportPipeline;
 use App\Imports\UnitsImport;
 use App\Jobs\ImportUnitsJob;
 use App\Traits\ImportWizardFlow;
@@ -32,7 +31,7 @@ return new class extends Component
         ];
     }
 
-    protected function makeImport(): AbstractImportPipeline&Import
+    protected function makeImport(): UnitsImport&Import
     {
         return new UnitsImport;
     }

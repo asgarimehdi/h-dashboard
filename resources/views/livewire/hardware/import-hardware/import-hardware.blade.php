@@ -1,6 +1,5 @@
 <?php
 
-use App\Imports\AbstractImportPipeline;
 use App\Imports\HardwareImport;
 use App\Jobs\ImportHardwareJob;
 use App\Traits\ImportWizardFlow;
@@ -34,7 +33,7 @@ return new class extends Component
         ];
     }
 
-    protected function makeImport(): AbstractImportPipeline&Import
+    protected function makeImport(): HardwareImport&Import
     {
         $import = new HardwareImport;
         $import->setCompareKey($this->compareKey);

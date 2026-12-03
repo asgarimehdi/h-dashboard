@@ -691,4 +691,23 @@ class UnitsImportTest extends TestCase
 
         $this->assertSame(0, Unit::query()->where('name', 'شبکه بهداشت')->count());
     }
+
+    public function test_the_wizard_preview_and_confirm_write_the_child_unit(): void
+    {
+        $this->adminUser();
+
+        $csv = implode("\t", self::HEADERS)."\n"
+            ."وزارت بهداشت > دانشگاه علوم پزشکی\tدانشگاه علوم پزشکی\tدانشگاه علوم پزشکی\tاستان تست\tشهرستان الف\tوزارت بهداشت\t1\tفعال\t0\t\t\t\n";
+
+        Livewire::test('units.import-units.import-units')
+            ->set('file', UploadedFile::fake()->createWithContent('units.csv', $csv))
+            ->call('importPreview')
+            ->assertSet('showPreview', true)
+            ->call('confirmImport');
+
+        $this->assertDatabaseHas('units', [
+            'name' => 'دانشگاه علوم پزشکی',
+            'parent_id' => 1,
+        ]);
+    }
 }

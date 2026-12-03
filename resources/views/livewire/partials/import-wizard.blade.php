@@ -3,13 +3,41 @@
 <div class="card w-full bg-base-100 shadow-xl">
     {{-- #1194: while an import is queued, poll for its result. The job runs
          in a worker and publishes its outcome to the cache; the poll reads it
-         and refreshes the parent table only once the rows really exist. The
-         element is removed when the import ends, which stops the polling. --}}
+         and refreshes the parent table only once the rows really exist.
+         #2063: the timer lives in the `importStatusPoll` Alpine component and
+         runs only while the tab is visible — Livewire's built-in poll merely
+         throttled in a background tab and never stopped when nothing was
+         published. The element is removed when the import ends, which stops
+         the timer. --}}
     @if ($importRunning)
-        <div wire:poll.3s="checkImportStatus" wire:key="import-status-poll" class="hidden"></div>
+        <div
+            wire:key="import-status-poll"
+            x-data="importStatusPoll"
+            data-interval="3000"
+            class="hidden"
+        ></div>
     @endif
 
     <div class="card-body">
+        @if ($importStatusUnknown)
+            {{-- #2063: the poll deadline passed without a published result.
+                 `statusToken` is kept, so the result may still arrive. --}}
+            <div class="alert alert-warning" role="status">
+                <x-icon name="o-exclamation-triangle" class="w-5 h-5" />
+                <div class="flex-1 space-y-1">
+                    @if ($importClaimHeld)
+                        <p>وضعیت ایمپورت نامشخص است: ممکن است کارگر صف هنوز در حال پردازش باشد.</p>
+                    @else
+                        <p>وضعیت ایمپورت نامشخص است و نشانه‌ای از اجرای آن در صف نیست؛ ممکن است نتیجه از دست رفته باشد.</p>
+                    @endif
+                    <p class="text-sm">پس از پایان پردازش، «بررسی مجدد» را بزنید یا صفحه را دوباره بارگذاری کنید.</p>
+                </div>
+                <x-button wire:click="recheckImportStatus" class="btn-sm" spinner="wire:loading">
+                    <x-icon name="o-arrow-path" class="w-4 h-4" />
+                    بررسی مجدد
+                </x-button>
+            </div>
+        @endif
         <div class="flex items-center justify-between mb-6">
             <h2 class="card-title text-2xl flex items-center gap-3">
                 <x-icon name="o-arrow-down-tray" class="w-6 h-6 text-primary" />

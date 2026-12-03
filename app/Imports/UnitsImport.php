@@ -58,6 +58,8 @@ use Maatwebsite\Excel\Concerns\WithCustomCsvSettings;
  * Writes bypass Eloquent events, so {@see afterFlush()} bumps the five unit
  * cache namespaces itself. Atomicity comes from `excel.transactions.handler =
  * 'db'` (the whole sheet is one transaction, #2045's settled behaviour).
+ *
+ * @extends AbstractImportPipeline<array{data: array<string, mixed>, row: int, path: string, depth: int, parent_path: string|null}>
  */
 class UnitsImport extends AbstractImportPipeline implements ToCollection, WithCustomCsvSettings
 {

@@ -12,6 +12,7 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Computed;
+use Livewire\Attributes\Locked;
 use Livewire\WithFileUploads;
 use Livewire\WithPagination;
 use Maatwebsite\Excel\Concerns\Import;
@@ -88,6 +89,38 @@ trait ImportWizardFlow
      * the pre-import state.
      */
     public bool $importRunning = false;
+
+    /**
+     * #2063: when the queued import was dispatched, as a server timestamp.
+     * The browser poll is bounded from this anchor instead of running until a
+     * result appears — a lost job (worker down, evicted cache key) used to
+     * poll forever.
+     *
+     * `#[Locked]`: the deadline must not be extendable by the client, or
+     * `$wire.set('importStartedAt', …)` would restore the unbounded poll.
+     */
+    #[Locked]
+    public ?int $importStartedAt = null;
+
+    /**
+     * #2063: the deadline passed with no published result. The poll stops and
+     * the wizard offers an explicit "check again" instead of spinning.
+     */
+    public bool $importStatusUnknown = false;
+
+    /**
+     * #2063: whether the dispatch token still owns the user's import claim.
+     * Only a diagnostic for the unknown-status message: "still running in the
+     * queue" vs "nothing is running and no result arrived".
+     */
+    public bool $importClaimHeld = false;
+
+    /**
+     * #2063 (owner decision): a fixed 30 minutes from dispatch. Long enough
+     * for a large sheet, and well inside the 3600s result TTL so a late
+     * result is still readable when the user checks again.
+     */
+    private const IMPORT_STATUS_DEADLINE_SECONDS = 1800;
 
     protected $rules = [
         'file' => 'required|file|mimes:xlsx,xls,csv|max:10240', // max 10MB
@@ -346,6 +379,10 @@ trait ImportWizardFlow
 
             $this->statusToken = $token;
             $this->importRunning = true;
+            // #2063: anchor the bounded poll to the dispatch, server-side.
+            $this->importStartedAt = now()->getTimestamp();
+            $this->importStatusUnknown = false;
+            $this->importClaimHeld = false;
 
             // The queue is asynchronous: report the state honestly instead of
             // claiming the rows were written before a worker has run.
@@ -364,6 +401,8 @@ trait ImportWizardFlow
                 ImportStatus::release((int) Auth::id(), $token);
             }
 
+            $this->importStartedAt = null;
+
             $this->error('خطا در انجام ایمپورت: '.$e->getMessage(), 'خطا');
         }
     }
@@ -374,6 +413,11 @@ trait ImportWizardFlow
      * There is no websocket in this app, so the job publishes its outcome to
      * the cache and this method reads it. Once the result is there, the
      * parent component is notified — at that point the rows really exist.
+     *
+     * #2063: the poll is bounded. A job whose worker is down (or whose cache
+     * entry was evicted) publishes nothing, and this method used to return
+     * forever, so every open tab kept requesting updates indefinitely. After
+     * {@see self::IMPORT_STATUS_DEADLINE_SECONDS} it stops and says so.
      */
     public function checkImportStatus(): void
     {
@@ -384,13 +428,19 @@ trait ImportWizardFlow
         $result = ImportStatus::read((int) Auth::id(), $this->statusToken);
 
         if ($result === null) {
-            // The worker has not finished yet — keep polling.
+            if ($this->importStatusDeadlinePassed()) {
+                $this->markImportStatusUnknown($this->statusToken);
+            }
+
             return;
         }
 
         ImportStatus::forget((int) Auth::id(), $this->statusToken);
         $this->statusToken = null;
         $this->importRunning = false;
+        $this->importStartedAt = null;
+        $this->importStatusUnknown = false;
+        $this->importClaimHeld = false;
 
         if (($result['state'] ?? null) === 'failed') {
             $this->error('ایمپورت ناموفق بود: '.($result['error'] ?? 'خطای نامشخص'), 'خطا');
@@ -423,6 +473,58 @@ trait ImportWizardFlow
         }
 
         $this->dispatch($this->wizardConfig()['importedEvent']); // Notify parent component
+    }
+
+    /**
+     * #2063: has the bounded poll window closed without a result?
+     *
+     * A missing anchor (a snapshot rendered before this change, or a state the
+     * server never stamped) counts as closed: the alternative is the unbounded
+     * poll this issue exists to remove.
+     */
+    private function importStatusDeadlinePassed(): bool
+    {
+        if ($this->importStartedAt === null) {
+            return true;
+        }
+
+        return now()->getTimestamp() - $this->importStartedAt >= self::IMPORT_STATUS_DEADLINE_SECONDS;
+    }
+
+    /**
+     * #2063 (owner decision): stop polling but keep the dispatch token — the
+     * worker may still publish. The wizard shows the unknown-status state with
+     * a "check again" action.
+     */
+    private function markImportStatusUnknown(string $token): void
+    {
+        $this->importRunning = false;
+        $this->importStartedAt = null;
+        $this->importStatusUnknown = true;
+        // Diagnostic only: a held claim means the job may really still run; a
+        // released/expired one means nothing is running and no result arrived.
+        $this->importClaimHeld = ImportStatus::claimHeldBy((int) Auth::id(), $token);
+    }
+
+    /**
+     * #2063: explicit retry from the unknown-status state. One request — the
+     * poll itself stays stopped, so a second click is the user's decision, not
+     * an automatic loop.
+     */
+    public function recheckImportStatus(): void
+    {
+        if ($this->statusToken === null) {
+            $this->importStatusUnknown = false;
+            $this->importClaimHeld = false;
+
+            return;
+        }
+
+        $this->checkImportStatus();
+
+        if ($this->statusToken !== null) {
+            $this->info('نتیجهٔ ایمپورت هنوز منتشر نشده است؛ با پایان پردازش و بارگذاری دوبارهٔ صفحه نمایش داده می‌شود.', 'در انتظار');
+        }
     }
 
     public function cancelImport(): void

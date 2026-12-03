@@ -35,6 +35,11 @@ beforeEach(function () {
     $this->leaf = Unit::create(['name' => 'برگ', 'parent_id' => $this->mid->id]);
 
     $this->user = User::factory()->create();
+    // UserFactory backs the user with a Person on `Unit::query()->value('id')`
+    // — the first row of an unordered query. That fixture person can land on
+    // `leaf`, which would make the leaf's personnel count 2 below. Pin it to
+    // the root so the leaf only holds the person created next.
+    Person::where('n_code', $this->user->n_code)->update(['u_id' => $this->root->id]);
     $this->user->units()->attach($this->root->id, ['role' => 'responsible', 'is_primary' => true]);
     $this->user->givePermissionTo('view_hr_dashboard');
 
