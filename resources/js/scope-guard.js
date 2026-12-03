@@ -19,6 +19,20 @@
  * a page: it answers 401 with JSON when the session is gone, so the guard can
  * tell "session expired" from "page is stale" without following a redirect
  * into the login HTML.
+ *
+ * ## Document lifecycle
+ *
+ * A promise is only meaningful for the document it was started for. The guard
+ * therefore keys every request by `(generation, rendered fingerprint)`:
+ *
+ *  - `generation` increments on every bfcache / history restore, so a restore
+ *    always starts a fresh validation even when the restored markup happens
+ *    to carry the same fingerprint as the document it replaced;
+ *  - the fingerprint is re-read when `check()` starts, so two checks for the
+ *    same document still share one request;
+ *  - every response is re-validated against the document that is showing when
+ *    it arrives; a response for a superseded generation/fingerprint is
+ *    discarded instead of reloading (or "validating") the restored page.
  */
 
 /** @typedef {{ scope?: unknown }} FingerprintPayload */
@@ -50,26 +64,59 @@ export function readScopeFingerprint(doc) {
 export function createScopeGuard(options) {
   const { window, document, fetch, reload, endpoint = '/scope/fingerprint' } = options;
 
-  /** @type {Promise<boolean>|null} */
+  /** Bumped whenever the history/bfcache may have swapped the document. */
+  let generation = 0;
+  /** @type {{ key: string, promise: Promise<boolean> } | null} */
   let inFlight = null;
   let restorePending = false;
+  let checkScheduled = false;
+  let started = false;
+
+  function scheduleRestoreCheck() {
+    if (checkScheduled) {
+      return;
+    }
+
+    checkScheduled = true;
+    queueMicrotask(() => {
+      checkScheduled = false;
+      void check();
+    });
+  }
+
+  /**
+   * Mark the current document as restored from memory: the next check must be
+   * independent of anything that started before this point.
+   */
+  function markRestored() {
+    generation += 1;
+    scheduleRestoreCheck();
+  }
 
   /**
    * @returns {Promise<boolean>} true when a reload was requested
    */
   function check() {
-    if (inFlight !== null) {
-      return inFlight;
+    const checkGeneration = generation;
+    const expected = readScopeFingerprint(document);
+
+    // Two callers looking at the same document share one probe. A restore
+    // bumps `generation`, so its check never joins the old document's request.
+    const key = `${checkGeneration}:${expected}`;
+
+    if (inFlight !== null && inFlight.key === key) {
+      return inFlight.promise;
     }
 
-    inFlight = (async () => {
-      const expected = readScopeFingerprint(document);
+    // No fingerprint means this document is not scope-protected (the guest
+    // layout never renders this script's host meta tag).
+    if (expected === null) {
+      return Promise.resolve(false);
+    }
 
-      // No fingerprint means this document is not scope-protected (the guest
-      // layout never renders this script's host meta tag).
-      if (expected === null) {
-        return false;
-      }
+    const promise = (async () => {
+      /** The response may only act if it still belongs to the visible page. */
+      const isCurrentDocument = () => generation === checkGeneration && readScopeFingerprint(document) === expected;
 
       try {
         const response = await fetch(endpoint, {
@@ -81,6 +128,12 @@ export function createScopeGuard(options) {
             'X-Requested-With': 'XMLHttpRequest',
           },
         });
+
+        // A restore happened while the probe was pending: the old document's
+        // verdict must not reload (or vouch for) the newly restored page.
+        if (!isCurrentDocument()) {
+          return false;
+        }
 
         // 401/419: the session is gone; the restored document is stale.
         if (response.status === 401 || response.status === 419) {
@@ -96,6 +149,10 @@ export function createScopeGuard(options) {
         /** @type {FingerprintPayload} */
         const payload = await response.json();
 
+        if (!isCurrentDocument()) {
+          return false;
+        }
+
         if (typeof payload.scope !== 'string' || payload.scope === expected) {
           return false;
         }
@@ -109,30 +166,48 @@ export function createScopeGuard(options) {
         return false;
       }
     })().finally(() => {
-      inFlight = null;
+      // A newer document may already own the slot; only clear our own entry.
+      if (inFlight !== null && inFlight.promise === promise) {
+        inFlight = null;
+      }
     });
 
-    return inFlight;
+    inFlight = { key, promise };
+
+    return promise;
   }
 
   function start() {
+    // `start()` is called once from bootstrap.js, but guard it: a second call
+    // must not stack a second set of listeners (each restore would then bump
+    // the generation twice and fire duplicate probes).
+    if (started) {
+      return;
+    }
+
+    started = true;
+
     // bfcache restore (Chrome/Safari/Firefox) hands back a document that may
     // predate a unit revocation.
     window.addEventListener('pageshow', (event) => {
       if (/** @type {PageTransitionEvent} */ (event).persisted) {
-        void check();
+        markRestored();
       }
     });
 
     // Livewire restores an in-memory `wire:navigate` snapshot on Back/Forward
-    // (`popstate`). Check before trusting it.
+    // (`popstate`). Check before trusting it. The probe is deferred one
+    // microtask so Livewire's own `popstate` handler has swapped the snapshot
+    // in; the `livewire:navigated` check below dedupes with it.
     window.addEventListener('popstate', () => {
       restorePending = true;
-      void check();
+      markRestored();
     });
 
     // The post-restore hook: in case the popstate probe raced the snapshot
-    // swap, run once more. `inFlight` dedupes the common case.
+    // swap, run once more. The `(generation, fingerprint)` key dedupes the
+    // common case, and a genuinely different restored page starts its own
+    // probe instead of reusing the old document's result.
     document.addEventListener('livewire:navigated', () => {
       if (!restorePending) {
         return;
