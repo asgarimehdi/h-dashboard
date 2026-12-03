@@ -1747,16 +1747,27 @@ class UnitsIndexLivewireTest extends TestCase
         );
         $component->assertSeeHtml('value="'.$parent->id.'" >'.$parent->name.'</option>');
 
-        // A term that matches another unit must not evict the stored parent.
+        // A term that matches ANOTHER unit but not the stored parent must keep
+        // the stored parent in the list — the term cannot evict it.
         $other = Unit::create([
-            'name' => 'والد دیگر', 'unit_type_id' => 2, 'parent_id' => $userUnit->id,
+            'name' => 'گزینه جست‌وجو', 'unit_type_id' => 2, 'parent_id' => $userUnit->id,
         ]);
-        $component->set('parentSearch', 'والد');
+        $component->set('parentSearch', 'گزینه');
 
         $ids = $component->instance()->parentUnits()->pluck('id')->all();
 
-        $this->assertContains($parent->id, $ids);
-        $this->assertContains($other->id, $ids);
+        $this->assertContains($other->id, $ids, 'the matching unit must still be offered');
+        $this->assertContains($parent->id, $ids, 'a non-matching term must not evict the stored parent');
+        $component->assertSeeHtml('value="'.$parent->id.'" >'.$parent->name.'</option>');
+
+        // A term that matches nothing must not leave the required select blank.
+        $component->set('parentSearch', 'ناموجود');
+
+        $this->assertSame(
+            [[$parent->id, 'والد ذخیره‌شده']],
+            $this->idNamePairs($component->instance()->parentUnits()),
+            'the stored parent must survive a search miss'
+        );
     }
 
     /**
