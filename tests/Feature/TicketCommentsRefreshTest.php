@@ -106,13 +106,14 @@ class TicketCommentsRefreshTest extends TestCase
         $component = Livewire::test('tickets.ticket-comments')
             ->call('openForTicket', $this->ticket->id);
 
-        // Confirm the comment is loaded and visible
+        // Confirm the comment is loaded and visible. #2072: roots moved out of
+        // the ticket computed into the paginated `comments` paginator.
         $this->assertNotNull($component->get('ticket'));
-        $this->assertEquals(1, $component->get('ticket')['comments']->count());
+        $this->assertEquals(1, $component->get('comments')->count());
 
         $component->call('deleteComment', $comment->id);
 
-        // After delete, ticket comments should be reloaded (0 remaining)
-        $this->assertEquals(0, $component->get('ticket')['comments']->count());
+        // After delete, the thread should be reloaded (0 remaining)
+        $this->assertEquals(0, $component->get('comments')->count());
     }
 }

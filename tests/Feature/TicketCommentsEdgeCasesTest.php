@@ -243,12 +243,14 @@ class TicketCommentsEdgeCasesTest extends TestCase
             'body' => 'پاسخ',
         ]);
 
-        $ticket = Livewire::test('tickets.ticket-comments')
+        // #2072: roots moved out of the ticket computed into the paginated
+        // `comments` paginator; the roots-only shape is unchanged.
+        $comments = Livewire::test('tickets.ticket-comments')
             ->call('openForTicket', $this->ticket->id)
-            ->get('ticket');
+            ->get('comments');
 
-        $this->assertSame([$root->id], $ticket->comments->pluck('id')->all());
-        $this->assertSame([$reply->id], $ticket->comments->first()->children->pluck('id')->all());
+        $this->assertSame([$root->id], $comments->getCollection()->pluck('id')->all());
+        $this->assertSame([$reply->id], $comments->getCollection()->first()->children->pluck('id')->all());
     }
 
     // ==================== ایشو #814 — عبور از تیکت (IDOR) ====================
