@@ -144,8 +144,16 @@ class AccessServiceMemoizationTest extends TestCase
         // the array on every call: 7 identical arrays, 2 cache lookups each
         // (14 reads) plus 2 more for the first `Unit::descendantIds()` miss.
         // Now: one resolution (4 reads) and one version read per later call.
+        //
+        // #2074 adds ONE more `unit_hierarchy_version` read: the layout embeds
+        // `<meta name="scope-fingerprint">` via ScopeFingerprint::for(), which
+        // reads the same version to give the client guard its revocation
+        // signal. It is a new consumer, not a second access resolution —
+        // `resolutions` stays 1. Reusing AccessService's last version would
+        // couple the layout to that service's internals to save one cache hit,
+        // so the read is intentional and the total moves 10 -> 11.
         $this->assertSame(1, $this->resolutions(), $this->report('one /dashboard render'));
-        $this->assertSame(10, $this->accessCacheReads(), $this->report('one /dashboard render'));
+        $this->assertSame(11, $this->accessCacheReads(), $this->report('one /dashboard render'));
     }
 
     /**
