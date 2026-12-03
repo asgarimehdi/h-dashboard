@@ -14,6 +14,7 @@ use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Session;
 use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
 use PhpOffice\PhpSpreadsheet\IOFactory;
+use Tests\Support\Concerns\InteractsWithSignedDownloads;
 use Tests\Support\Concerns\InteractsWithTestSetup;
 use Tests\TestCase;
 
@@ -21,6 +22,7 @@ covers(UnitsExportController::class);
 
 class UnitsExportTest extends TestCase
 {
+    use InteractsWithSignedDownloads;
     use InteractsWithTestSetup;
     use RefreshDatabase;
 
@@ -93,7 +95,7 @@ class UnitsExportTest extends TestCase
 
     protected function downloadedFilePath(): string
     {
-        $response = $this->get(route('units.export'));
+        $response = $this->get($this->signedDownloadUrl('units.export'));
         $response->assertOk();
 
         $path = $response->baseResponse->getFile()->getPathname();
@@ -133,7 +135,7 @@ class UnitsExportTest extends TestCase
         $unit->update(['unit_type_id' => 2, 'is_active' => true]);
         $this->actingAs($user);
 
-        $response = $this->get(route('units.export'));
+        $response = $this->get($this->signedDownloadUrl('units.export'));
 
         $response->assertOk();
         $response->assertDownload();
@@ -274,7 +276,7 @@ class UnitsExportTest extends TestCase
         // with only the `unit_context` middleware taken out of the way.
         $this->withoutMiddleware(ValidateUnitContext::class);
 
-        $response = $this->get(route('units.export'));
+        $response = $this->get($this->signedDownloadUrl('units.export'));
 
         $response->assertOk();
         $response->assertDownload();
@@ -657,9 +659,13 @@ class UnitsExportTest extends TestCase
         $unit->update(['unit_type_id' => 2, 'is_active' => true]);
         $this->actingAs($user);
 
-        $this->get('/units')
+        $html = (string) $this->get('/units')->assertOk()->getContent();
+
+        // #2076: the href is a relative signed URL, so assert the page renders
+        // one that actually downloads rather than the bare route path.
+        $this->get($this->renderedSignedUrl($html, '/units/export'))
             ->assertOk()
-            ->assertSee(route('units.export'), escape: false);
+            ->assertDownload();
     }
 
     public function test_export_button_is_a_plain_link_not_a_livewire_action(): void
@@ -672,9 +678,11 @@ class UnitsExportTest extends TestCase
 
         $html = (string) $this->get('/units')->assertOk()->getContent();
 
+        // The href is relative and signed (#2076), so match the path + query
+        // instead of the absolute route() URL.
         $this->assertTrue(
-            (bool) preg_match('/<a[^>]+href="'.preg_quote(route('units.export'), '/').'"[^>]*>/', $html),
-            'Export control must be an <a href> pointing at the export route.'
+            (bool) preg_match('/<a[^>]+href="[^"]*\/units\/export\?[^"]*signature=[^"]*"[^>]*>/', $html),
+            'Export control must be an <a href> pointing at the signed export route.'
         );
     }
 }

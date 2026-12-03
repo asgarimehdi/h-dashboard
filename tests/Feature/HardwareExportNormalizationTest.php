@@ -14,6 +14,7 @@ use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Session;
 use PHPUnit\Framework\Attributes\Test;
 use Spatie\Permission\Models\Permission;
+use Tests\Support\Concerns\InteractsWithSignedDownloads;
 use Tests\Support\Concerns\InteractsWithTestSetup;
 use Tests\TestCase;
 
@@ -21,6 +22,7 @@ covers(HardwareExportController::class);
 
 class HardwareExportNormalizationTest extends TestCase
 {
+    use InteractsWithSignedDownloads;
     use InteractsWithTestSetup;
     use RefreshDatabase;
 
@@ -71,7 +73,7 @@ class HardwareExportNormalizationTest extends TestCase
         ]);
 
         // Search using Arabic Yeh (ي U+064A) — should normalize to ی
-        $response = $this->get(route('hardware.export', [
+        $response = $this->get($this->signedDownloadUrl('hardware.export', [
             'columns' => 'n_code,pc_name',
             'search' => "\u{064A}",  // Arabic Yeh
         ]));
@@ -89,7 +91,7 @@ class HardwareExportNormalizationTest extends TestCase
         ]);
 
         // Search using Arabic Kaf (ك U+0643) — should normalize to ک
-        $response = $this->get(route('hardware.export', [
+        $response = $this->get($this->signedDownloadUrl('hardware.export', [
             'columns' => 'n_code,pc_name',
             'search' => "\u{0643}",  // Arabic Kaf
         ]));
@@ -113,7 +115,7 @@ class HardwareExportNormalizationTest extends TestCase
         ]);
 
         // Search "100%" — % should be escaped as literal, so only PC-100% matches
-        $response = $this->get(route('hardware.export', [
+        $response = $this->get($this->signedDownloadUrl('hardware.export', [
             'columns' => 'n_code,pc_name',
             'search' => '100%',
         ]));
@@ -143,7 +145,7 @@ class HardwareExportNormalizationTest extends TestCase
 
         // Search "PC-10_" — _ should be escaped as literal, so only PC-100 matches
         // (the source assertion verifies str_replace handles both % and _)
-        $response = $this->get(route('hardware.export', [
+        $response = $this->get($this->signedDownloadUrl('hardware.export', [
             'columns' => 'n_code,pc_name',
             'search' => 'PC-10_',
         ]));
