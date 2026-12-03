@@ -394,6 +394,14 @@ export function registerAppComponents(Alpine) {
     timer: null,
     /** @type {(() => void) | null} */
     _onVisibility: null,
+    /**
+     * #2063: a slow request must not stack a second check. Livewire serialises
+     * calls on its own, but dropping ticks while one is in flight keeps the
+     * cadence honest (and testable) instead of relying on that detail.
+     *
+     * @type {boolean}
+     */
+    _checking: false,
 
     init() {
       this.interval = parseInt(this.$el.dataset.interval || '0', 10) || 0;
@@ -412,6 +420,32 @@ export function registerAppComponents(Alpine) {
       }
     },
 
+    /**
+     * Single-flight check: ticks that land while the previous request is still
+     * pending are dropped. The next interval tick after the response resumes
+     * the cadence, so a slow worker delays a check but never doubles it.
+     */
+    requestStatus() {
+      if (this._checking) {
+        return;
+      }
+      this._checking = true;
+
+      let pending;
+
+      try {
+        pending = this.$wire.checkImportStatus();
+      } catch (error) {
+        this._checking = false;
+
+        throw error;
+      }
+
+      Promise.resolve(pending).finally(() => {
+        this._checking = false;
+      });
+    },
+
     scheduleTimer() {
       if (this.timer || this.interval <= 0) {
         return;
@@ -421,7 +455,7 @@ export function registerAppComponents(Alpine) {
         // the listener, or while the browser is offline, must not request.
         if (document.visibilityState !== 'visible') return;
         if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-        this.$wire.checkImportStatus();
+        this.requestStatus();
       }, this.interval);
     },
 
@@ -447,7 +481,7 @@ export function registerAppComponents(Alpine) {
       this.scheduleTimer();
       // One immediate check on return: the result may have been published
       // while the tab was hidden and no tick will arrive for `interval` ms.
-      this.$wire.checkImportStatus();
+      this.requestStatus();
     },
 
     destroy() {

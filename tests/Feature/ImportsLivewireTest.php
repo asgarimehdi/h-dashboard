@@ -23,6 +23,7 @@ use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Session;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use Livewire\Features\SupportLockedProperties\CannotUpdateLockedPropertyException;
 use Livewire\Features\SupportTesting\Testable;
 use Livewire\Livewire;
 use Tests\TestCase;
@@ -559,6 +560,35 @@ test('rechecking after the poll deadline applies a late result once', function (
 
     expect(assertToastContains($component, 'ایمپورت تکمیل شد'))
         ->toContain('1 ایجاد');
+});
+
+/**
+ * #2063: the deadline anchor is stamped by the server at dispatch. A client
+ * `$set` must be rejected outright, or a crafted browser could move the anchor
+ * forward and restore the unbounded poll the issue removed.
+ */
+test('the import deadline anchor cannot be changed from the client', function () {
+    $csvContent = "n_code\tpc_name\ttype\tos\tcpu\tram\thdd\tmac\n";
+    $csvContent .= "1234567890\tPC-NEW\tpc\tWindows 11\tIntel i7\t16384\tSSD 512GB\t11:22:33:44:55:66\n";
+    $file = UploadedFile::fake()->createWithContent('hardware.csv', $csvContent);
+
+    Queue::fake();
+
+    $component = Livewire::actingAs($this->user)
+        ->test('hardware.import-hardware.import-hardware')
+        ->set('file', $file)
+        ->call('importPreview')
+        ->call('confirmImport')
+        ->assertSet('importRunning', true);
+
+    $startedAt = $component->get('importStartedAt');
+    expect($startedAt)->toBeInt();
+
+    expect(fn () => $component->set('importStartedAt', 1))
+        ->toThrow(CannotUpdateLockedPropertyException::class);
+
+    // The rejected update did not move the server-owned anchor.
+    expect($component->get('importStartedAt'))->toBe($startedAt);
 });
 
 /**
