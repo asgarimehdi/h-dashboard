@@ -9,6 +9,7 @@ use App\Services\Zabbix\ZabbixResult;
 use Database\Seeders\PermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Session;
 use Mockery;
@@ -115,6 +116,28 @@ class SyncZabbixObservabilityTest extends TestCase
         $this->assertFalse($log->success);
         $this->assertStringContainsString('timeout', (string) $log->error);
         $this->assertStringContainsString('timed out', (string) $log->error);
+        $this->assertSame(0, ZabbixSyncLog::where('success', true)->count());
+        $this->assertTrue(Cache::missing('zabbix_traffic_data'));
+    }
+
+    public function test_a_malformed_out_reply_records_an_invalid_response_failure_and_caches_nothing(): void
+    {
+        // #2062: the real Http → ZabbixService → ServiceZabbixClient chain, not
+        // a hand-built ZabbixResult. A 200 envelope with neither result nor
+        // error must reach the job as invalid_response — before the guard it
+        // was an empty success, so this row and the missing cache are the
+        // regression.
+        Http::fake([
+            'http://zabbix.test/api_jsonrpc.php' => Http::response(['jsonrpc' => '2.0', 'id' => 1], 200),
+        ]);
+
+        (new SyncZabbixJob)->handle(app(ZabbixClient::class));
+
+        $this->assertSame(1, ZabbixSyncLog::count());
+        $log = ZabbixSyncLog::firstOrFail();
+        $this->assertFalse($log->success);
+        $this->assertStringContainsString('invalid_response', (string) $log->error);
+        $this->assertStringContainsString('out', (string) $log->error);
         $this->assertSame(0, ZabbixSyncLog::where('success', true)->count());
         $this->assertTrue(Cache::missing('zabbix_traffic_data'));
     }

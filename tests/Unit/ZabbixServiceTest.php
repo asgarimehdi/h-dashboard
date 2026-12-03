@@ -230,4 +230,47 @@ class ZabbixServiceTest extends TestCase
 
         $this->assertSame(['1' => null, '2' => null], (new ZabbixService)->getLatestValues(['1', '2']));
     }
+
+    public function test_get_interface_traffic_throws_when_result_key_is_missing(): void
+    {
+        // #2062: a 200 envelope without result/error (proxy error page,
+        // session-expiry shape, truncated body) is not a valid history.get
+        // reply. It must throw, not return an empty success.
+        Http::fake([
+            'http://zabbix.local/api_json_rpc.php' => Http::response(['jsonrpc' => '2.0', 'id' => 1], 200),
+        ]);
+
+        try {
+            (new ZabbixService)->getInterfaceTraffic('item-123');
+            $this->fail('A 200 envelope without a result key must not be treated as success.');
+        } catch (\Throwable $e) {
+            $this->assertNotInstanceOf(\ErrorException::class, $e, 'The guard must throw its own exception, not a PHP-warning ErrorException.');
+            $this->assertStringContainsString('unexpected response', $e->getMessage());
+        }
+    }
+
+    public function test_get_interface_traffic_throws_when_result_is_not_an_array(): void
+    {
+        Http::fake([
+            'http://zabbix.local/api_json_rpc.php' => Http::response(['jsonrpc' => '2.0', 'result' => 'boom', 'id' => 1], 200),
+        ]);
+
+        try {
+            (new ZabbixService)->getInterfaceTraffic('item-123');
+            $this->fail('A non-array result must not be treated as success.');
+        } catch (\Throwable $e) {
+            $this->assertNotInstanceOf(\ErrorException::class, $e);
+            $this->assertStringContainsString('unexpected response', $e->getMessage());
+        }
+    }
+
+    public function test_get_interface_traffic_returns_empty_for_an_empty_result(): void
+    {
+        // An empty array IS a valid reply: no traffic in the window.
+        Http::fake([
+            'http://zabbix.local/api_json_rpc.php' => Http::response(['jsonrpc' => '2.0', 'result' => [], 'id' => 1], 200),
+        ]);
+
+        $this->assertSame([], (new ZabbixService)->getInterfaceTraffic('item-123'));
+    }
 }
