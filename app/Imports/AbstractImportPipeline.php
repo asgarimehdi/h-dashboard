@@ -9,14 +9,16 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Validator;
 
 /**
- * #1813: the orchestration/bookkeeping half of the two sheet importers.
+ * #1813: the orchestration/bookkeeping half of the three sheet importers.
  *
- * HardwareImport and PersonImport differ in what a row means and how it is
- * validated, but the preview → confirm → chunked-write pipeline is identical.
- * This class owns that pipeline (and the shared state it needs); subclasses
- * supply the entity-specific hooks only. Every hook is `protected` on purpose:
- * two tests reflect into the importers (`normalizeForComparison`,
+ * HardwareImport, PersonImport and UnitsImport differ in what a row means and
+ * how it is validated, but the preview → confirm → chunked-write pipeline is
+ * identical. This class owns that pipeline (and the shared state it needs);
+ * subclasses supply the entity-specific hooks only. Every hook is `protected`
+ * on purpose: two tests reflect into the importers (`normalizeForComparison`,
  * `updateColumns`, `detectChanges`), and a `private` move would break them.
+ *
+ * @template TCreate of array{data: array<string, mixed>, row: int}
  */
 abstract class AbstractImportPipeline
 {
@@ -52,10 +54,11 @@ abstract class AbstractImportPipeline
 
     /**
      * Queued creates. `row` is the sheet row number, so a write that loses a
-     * race at flush time can be reported per row (#2024); Hardware also
-     * carries `changes` for its audit trail.
+     * race at flush time can be reported per row (#2024). Each importer adds
+     * the metadata it needs: Hardware `changes` for its audit trail, Units
+     * `path`/`parent_path`/`depth` to resolve parent ids before the insert.
      *
-     * @var list<array{data: array<string, mixed>, row: int, changes?: array<string, mixed>}>
+     * @var list<TCreate>
      */
     protected array $pendingCreates = [];
 

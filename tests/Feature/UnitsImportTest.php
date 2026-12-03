@@ -15,6 +15,7 @@ use Illuminate\Support\Facades\Session;
 use Illuminate\Support\Facades\Storage;
 use Livewire\Livewire;
 use Maatwebsite\Excel\Facades\Excel;
+use Tests\Support\Concerns\InteractsWithSignedDownloads;
 use Tests\Support\Concerns\InteractsWithTestSetup;
 use Tests\TestCase;
 
@@ -31,6 +32,7 @@ covers(UnitsImport::class);
  */
 class UnitsImportTest extends TestCase
 {
+    use InteractsWithSignedDownloads;
     use InteractsWithTestSetup;
     use RefreshDatabase;
 
@@ -542,7 +544,7 @@ class UnitsImportTest extends TestCase
 
     private function downloadedExport(): string
     {
-        $response = $this->get(route('units.export'));
+        $response = $this->get($this->signedDownloadUrl('units.export'));
         $response->assertOk();
 
         $file = $response->baseResponse->getFile();

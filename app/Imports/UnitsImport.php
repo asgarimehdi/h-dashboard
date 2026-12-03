@@ -58,6 +58,8 @@ use Maatwebsite\Excel\Concerns\WithCustomCsvSettings;
  * Writes bypass Eloquent events, so {@see afterFlush()} bumps the five unit
  * cache namespaces itself. Atomicity comes from `excel.transactions.handler =
  * 'db'` (the whole sheet is one transaction, #2045's settled behaviour).
+ *
+ * @extends AbstractImportPipeline<array{data: array<string, mixed>, row: int, path: string, depth: int, parent_path: string|null}>
  */
 class UnitsImport extends AbstractImportPipeline implements ToCollection, WithCustomCsvSettings
 {
@@ -1177,9 +1179,9 @@ class UnitsImport extends AbstractImportPipeline implements ToCollection, WithCu
         $deduped = [];
 
         foreach ($this->pendingCreates as $item) {
-            $key = $item['path'] ?? null;
+            $key = $item['path'];
 
-            if (! is_string($key) || $key === '') {
+            if ($key === '') {
                 $deduped[] = $item;
 
                 continue;
@@ -1222,7 +1224,7 @@ class UnitsImport extends AbstractImportPipeline implements ToCollection, WithCu
 
         usort(
             $this->pendingCreates,
-            static fn (array $a, array $b): int => ($a['depth'] ?? 0) <=> ($b['depth'] ?? 0),
+            static fn (array $a, array $b): int => $a['depth'] <=> $b['depth'],
         );
 
         $ids = $this->reserveIds(count($this->pendingCreates));

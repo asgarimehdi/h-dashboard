@@ -14,6 +14,9 @@ use Maatwebsite\Excel\Concerns\ToCollection;
 use Maatwebsite\Excel\Concerns\WithCustomCsvSettings;
 use Maatwebsite\Excel\Concerns\WithHeadingRow;
 
+/**
+ * @extends AbstractImportPipeline<array{data: array<string, mixed>, row: int, changes: array<string, mixed>}>
+ */
 class HardwareImport extends AbstractImportPipeline implements ToCollection, WithCustomCsvSettings, WithHeadingRow
 {
     use FormatsJalaliDates;

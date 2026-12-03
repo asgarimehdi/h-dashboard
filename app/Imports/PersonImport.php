@@ -16,6 +16,9 @@ use Maatwebsite\Excel\Concerns\ToCollection;
 use Maatwebsite\Excel\Concerns\WithCustomCsvSettings;
 use Maatwebsite\Excel\Concerns\WithHeadingRow;
 
+/**
+ * @extends AbstractImportPipeline<array{data: array<string, mixed>, row: int}>
+ */
 class PersonImport extends AbstractImportPipeline implements ToCollection, WithCustomCsvSettings, WithHeadingRow
 {
     use PersianNormalizer;

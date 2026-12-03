@@ -1,6 +1,5 @@
 <?php
 
-use App\Imports\AbstractImportPipeline;
 use App\Imports\PersonImport;
 use App\Jobs\ImportPersonsJob;
 use App\Traits\ImportWizardFlow;
@@ -35,7 +34,7 @@ return new class extends Component
         ];
     }
 
-    protected function makeImport(): AbstractImportPipeline&Import
+    protected function makeImport(): PersonImport&Import
     {
         return new PersonImport;
     }
