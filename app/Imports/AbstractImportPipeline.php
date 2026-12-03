@@ -55,7 +55,7 @@ abstract class AbstractImportPipeline
      * race at flush time can be reported per row (#2024); Hardware also
      * carries `changes` for its audit trail.
      *
-     * @var list<array{data: array<string, mixed>, row: int, changes?: array<string, mixed>}>
+     * @var list<array{data: array<string, mixed>, row: int, changes?: array<string, mixed>, ...}>
      */
     protected array $pendingCreates = [];
 
