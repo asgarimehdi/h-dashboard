@@ -46,6 +46,7 @@ beforeEach(function () {
     $this->admin->givePermissionTo('manage_roles');
 
     Session::put('current_unit_id', $this->unit->id);
+    $this->confirmedPasswordSession();
 });
 
 test('users index renders and filters results', function () {
@@ -1475,4 +1476,210 @@ test('#2020: admin reset (updateUser) accepts an 8-character password', function
         ->assertHasNoErrors();
 
     expect(Hash::check('12345678', $target->fresh()->password))->toBeTrue();
+});
+
+// --- #2047: step-up password confirmation on privilege-granting actions ---
+
+test('#2047: createUser asks for the password before writing when the session is not confirmed', function () {
+    Session::forget('auth.password_confirmed_at');
+
+    Person::create([
+        'n_code' => '9110000001',
+        'f_name' => 'کاربر', 'l_name' => 'تأیید',
+        'u_id' => $this->unit->id,
+        's_id' => 1, 't_id' => 1, 'e_id' => 1, 'r_id' => 1,
+    ]);
+
+    $role = Role::create(['name' => 'stepup_operator', 'label' => 'اپراتور تأیید']);
+
+    Livewire::actingAs($this->admin)
+        ->test('users.index')
+        ->call('openFormForCreate')
+        ->set('n_code', '9110000001')
+        ->set('password', 'password123')
+        ->set('role_ids', [$role->id])
+        ->call('createUser')
+        ->assertSet('showPasswordConfirmModal', true);
+
+    $this->assertDatabaseMissing('users', ['n_code' => '9110000001']);
+});
+
+test('#2047: createUser rejects a wrong confirmation password and writes nothing', function () {
+    Session::forget('auth.password_confirmed_at');
+
+    Person::create([
+        'n_code' => '9110000002',
+        'f_name' => 'کاربر', 'l_name' => 'تأیید',
+        'u_id' => $this->unit->id,
+        's_id' => 1, 't_id' => 1, 'e_id' => 1, 'r_id' => 1,
+    ]);
+
+    $role = Role::create(['name' => 'stepup_operator2', 'label' => 'اپراتور تأیید ۲']);
+
+    Livewire::actingAs($this->admin)
+        ->test('users.index')
+        ->call('openFormForCreate')
+        ->set('n_code', '9110000002')
+        ->set('password', 'password123')
+        ->set('role_ids', [$role->id])
+        ->set('confirmPassword', 'wrong-password')
+        ->call('createUser')
+        ->assertHasErrors(['confirmPassword'])
+        ->assertSet('confirmPassword', '');
+
+    $this->assertDatabaseMissing('users', ['n_code' => '9110000002']);
+});
+
+test('#2047: a correct confirmation writes the user and is reused inside the timeout', function () {
+    Session::forget('auth.password_confirmed_at');
+
+    $role = Role::create(['name' => 'stepup_operator3', 'label' => 'اپراتور تأیید ۳']);
+
+    Person::create([
+        'n_code' => '9110000003',
+        'f_name' => 'کاربر', 'l_name' => 'تأیید',
+        'u_id' => $this->unit->id,
+        's_id' => 1, 't_id' => 1, 'e_id' => 1, 'r_id' => 1,
+    ]);
+
+    Livewire::actingAs($this->admin)
+        ->test('users.index')
+        ->call('openFormForCreate')
+        ->set('n_code', '9110000003')
+        ->set('password', 'password123')
+        ->set('role_ids', [$role->id])
+        ->set('confirmPassword', 'password')
+        ->call('createUser')
+        ->assertHasNoErrors();
+
+    $this->assertDatabaseHas('users', ['n_code' => '9110000003']);
+    expect(session('auth.password_confirmed_at'))->not->toBeNull();
+
+    Person::create([
+        'n_code' => '9110000004',
+        'f_name' => 'کاربر', 'l_name' => 'دوم',
+        'u_id' => $this->unit->id,
+        's_id' => 1, 't_id' => 1, 'e_id' => 1, 'r_id' => 1,
+    ]);
+
+    Livewire::actingAs($this->admin)
+        ->test('users.index')
+        ->call('openFormForCreate')
+        ->set('n_code', '9110000004')
+        ->set('password', 'password123')
+        ->set('role_ids', [$role->id])
+        ->call('createUser')
+        ->assertHasNoErrors()
+        ->assertSet('showPasswordConfirmModal', false);
+
+    $this->assertDatabaseHas('users', ['n_code' => '9110000004']);
+});
+
+test('#2047: a role grant without confirmation is blocked, with confirmation it is applied', function () {
+    Session::forget('auth.password_confirmed_at');
+
+    $target = users1030Target($this->unit, '9110000005');
+    $role = Role::create(['name' => 'stepup_grant', 'label' => 'اعطای نقش']);
+
+    Livewire::actingAs($this->admin)
+        ->test('users.index')
+        ->call('edit', $target->id)
+        ->set('role_ids', [$role->id])
+        ->set('user_permissions', [])
+        ->call('updateUser')
+        ->assertSet('showPasswordConfirmModal', true);
+
+    expect($target->fresh()->hasRole($role->name))->toBeFalse();
+
+    Livewire::actingAs($this->admin)
+        ->test('users.index')
+        ->call('edit', $target->id)
+        ->set('role_ids', [$role->id])
+        ->set('user_permissions', [])
+        ->set('confirmPassword', 'password')
+        ->call('updateUser')
+        ->assertHasNoErrors();
+
+    expect($target->fresh()->hasRole($role->name))->toBeTrue();
+});
+
+test('#2047: a name-only edit is not gated and a role removal needs no confirmation', function () {
+    Session::forget('auth.password_confirmed_at');
+
+    $keep = Role::create(['name' => 'stepup_keep', 'label' => 'نگه‌داشتنی']);
+    $remove = Role::create(['name' => 'stepup_remove', 'label' => 'حذف‌شدنی']);
+
+    $target = users1030Target($this->unit, '9110000006');
+    $target->assignRole([$keep, $remove]);
+
+    Livewire::actingAs($this->admin)
+        ->test('users.index')
+        ->call('edit', $target->id)
+        ->set('role_ids', [$keep->id])
+        ->set('user_permissions', [])
+        ->call('updateUser')
+        ->assertHasNoErrors()
+        ->assertSet('showPasswordConfirmModal', false);
+
+    expect($target->fresh()->hasRole($keep->name))->toBeTrue();
+    expect($target->fresh()->hasRole($remove->name))->toBeFalse();
+});
+
+test('#2047: repeated wrong confirmations are rate limited per account', function () {
+    Session::forget('auth.password_confirmed_at');
+
+    Person::create([
+        'n_code' => '9110000008',
+        'f_name' => 'کاربر', 'l_name' => 'قفل',
+        'u_id' => $this->unit->id,
+        's_id' => 1, 't_id' => 1, 'e_id' => 1, 'r_id' => 1,
+    ]);
+
+    $role = Role::create(['name' => 'stepup_locked', 'label' => 'قفل‌شده']);
+
+    for ($attempt = 0; $attempt < 5; $attempt++) {
+        Livewire::actingAs($this->admin)
+            ->test('users.index')
+            ->call('openFormForCreate')
+            ->set('n_code', '9110000008')
+            ->set('password', 'password123')
+            ->set('role_ids', [$role->id])
+            ->set('confirmPassword', 'wrong-password')
+            ->call('createUser')
+            ->assertHasErrors(['confirmPassword']);
+    }
+
+    // The sixth attempt is refused before the password is checked, even if
+    // the submitted password is correct.
+    Livewire::actingAs($this->admin)
+        ->test('users.index')
+        ->call('openFormForCreate')
+        ->set('n_code', '9110000008')
+        ->set('password', 'password123')
+        ->set('role_ids', [$role->id])
+        ->set('confirmPassword', 'password')
+        ->call('createUser')
+        ->assertHasErrors(['confirmPassword']);
+
+    $this->assertDatabaseMissing('users', ['n_code' => '9110000008']);
+});
+
+test('#2047: a confirmation older than password_timeout prompts again', function () {
+    Session::put(
+        'auth.password_confirmed_at',
+        time() - (int) config('auth.password_timeout', 10800) - 60
+    );
+
+    $target = users1030Target($this->unit, '9110000007');
+    $role = Role::create(['name' => 'stepup_stale', 'label' => 'تأیید کهنه']);
+
+    Livewire::actingAs($this->admin)
+        ->test('users.index')
+        ->call('edit', $target->id)
+        ->set('role_ids', [$role->id])
+        ->set('user_permissions', [])
+        ->call('updateUser')
+        ->assertSet('showPasswordConfirmModal', true);
+
+    expect($target->fresh()->hasRole($role->name))->toBeFalse();
 });

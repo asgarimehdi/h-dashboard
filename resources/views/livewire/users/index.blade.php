@@ -18,6 +18,8 @@ use Spatie\Permission\Models\Role;
 return new class extends Component
 {
     use ClampsPageSize;
+    // FQCN keeps the anonymous class on the line the PHPStan baseline pins.
+    use \App\Traits\ConfirmsPassword;
     use Toast;
     use WithPagination;
 
@@ -401,6 +403,19 @@ return new class extends Component
             'role_ids.required' => 'حداقل یک نقش باید انتخاب شود.',
         ]);
 
+        // #2047: creating an account always sets a password and grants at
+        // least one role, so it always needs a confirmed session (reused
+        // inside auth.password_timeout).
+        if (! $this->passwordConfirmedRecently()) {
+            if ($this->confirmPassword === '') {
+                $this->openPasswordConfirmation();
+
+                return;
+            }
+
+            $this->verifyPasswordConfirmation();
+        }
+
         $passwordHash = bcrypt($this->password);
 
         try {
@@ -487,6 +502,19 @@ return new class extends Component
             'password.min' => 'رمز عبور باید حداقل ۸ کاراکتر باشد.',
             'role_ids.required' => 'حداقل یک نقش باید انتخاب شود.',
         ]);
+
+        // #2047 / owner decision #2: only a POSITIVE privilege delta (an
+        // added role/permission) or a password reset is gated. Removing a
+        // role stays ungated, and a name/unit-only edit is session-only.
+        if ($this->updateNeedsPasswordConfirmation($target) && ! $this->passwordConfirmedRecently()) {
+            if ($this->confirmPassword === '') {
+                $this->openPasswordConfirmation();
+
+                return;
+            }
+
+            $this->verifyPasswordConfirmation();
+        }
 
         $passwordChanged = (bool) $this->password;
         $passwordHash = $this->password ? bcrypt($this->password) : null;
@@ -580,6 +608,59 @@ return new class extends Component
                 $this->error($error, position: 'toast-bottom');
             }
         }
+    }
+
+    /**
+     * #2047: the confirmation modal re-runs the save path it interrupted.
+     */
+    public function confirmUserSave(): void
+    {
+        if ($this->editing_user_id !== null) {
+            $this->updateUser();
+
+            return;
+        }
+
+        $this->createUser();
+    }
+
+    /**
+     * #2047: does this edit ADD privilege or reset the password?
+     *
+     * Owner decision #2: only a positive delta needs the step-up gate. A
+     * removed role stays ungated so an admin can still repair an assignment.
+     */
+    private function updateNeedsPasswordConfirmation(?User $target): bool
+    {
+        if ((bool) $this->password) {
+            return true;
+        }
+
+        if (! $target instanceof User) {
+            return $this->role_ids !== [] || ! empty($this->user_permissions);
+        }
+
+        $currentRoleIds = $target->roles()->pluck('roles.id')
+            ->map(fn ($id): int => (int) $id)
+            ->all();
+
+        foreach ($this->role_ids as $roleId) {
+            if (! in_array((int) $roleId, $currentRoleIds, true)) {
+                return true;
+            }
+        }
+
+        $currentPermissions = $target->getDirectPermissions()->pluck('name')
+            ->map(fn ($name): string => (string) $name)
+            ->all();
+
+        foreach ($this->user_permissions as $permission) {
+            if (! in_array((string) $permission, $currentPermissions, true)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public function headers(): array
@@ -921,6 +1002,30 @@ return new class extends Component
         <x-slot:actions>
             <x-button label="تأیید" icon="o-check" class="btn-primary" wire:click="$set('unitModal', false)" />
             <x-button label="بستن" icon="o-x-mark" class="btn-ghost" wire:click="$set('unitModal', false)" />
+        </x-slot:actions>
+    </x-modal>
+
+    {{-- #2047: privilege-granting saves require the acting user's password
+         again. The gate itself lives in createUser()/updateUser(), so a
+         direct Livewire call cannot skip it. --}}
+    <x-modal wire:model="showPasswordConfirmModal" title="تأیید رمز عبور" persistent separator>
+        <p class="text-sm opacity-70 mb-3">
+            این تغییر رمز عبور یا سطح دسترسی را تغییر می‌دهد. برای ادامه، رمز عبور حساب خود را دوباره وارد کنید.
+        </p>
+
+        <x-input
+            label="رمز عبور"
+            type="password"
+            wire:model="confirmPassword"
+            icon="o-key"
+            autocomplete="current-password"
+        />
+
+        @error('confirmPassword') <span class="text-error text-sm">{{ $message }}</span> @enderror
+
+        <x-slot:actions>
+            <x-button label="تأیید و ذخیره" icon="o-check" class="btn-primary" wire:click="confirmUserSave" spinner />
+            <x-button label="لغو" icon="o-x-mark" class="btn-ghost" wire:click="cancelPasswordConfirmation" />
         </x-slot:actions>
     </x-modal>
 </div>
