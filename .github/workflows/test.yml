@@ -1362,7 +1362,8 @@ jobs:
   mutation-http:
     name: Mutation Testing (HTTP)
     # Owns app/Http, app/View, app/Policies, app/Providers, app/Exceptions,
-    # app/Observers and app/Models; ignores the other two shards' dirs below.
+    # app/Observers, app/Models and app/Listeners; ignores the other two
+    # shards' dirs below.
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
@@ -1434,10 +1435,10 @@ jobs:
       - name: Run mutation tests
         # @covers declarations scope mutations to tested code.
         # `--ignore` excludes the domain and support shards' directories
-        # (this shard owns Http/View/Policies/Providers/Exceptions/Observers
-        # and Models); `--min=41` is the measured beta floor (#1502). The `=`
-        # on both options is load-bearing: a bare `--min 41` is swallowed by
-        # Pest's coverage plugin, so the gate never arms.
+        # (this shard owns Http/View/Policies/Providers/Exceptions/Observers,
+        # Models and Listeners); `--min=41` is the measured beta floor (#1502).
+        # The `=` on both options is load-bearing: a bare `--min 41` is
+        # swallowed by Pest's coverage plugin, so the gate never arms.
         run: ./vendor/bin/pest --mutate --parallel --covered-only --min=41 --ignore='app/Services,app/Support,app/Console,app/Jobs,app/Rules,app/Traits,app/Exports,app/Imports'
 
   mutation-domain:
@@ -1515,7 +1516,7 @@ jobs:
         # shard owns Services/Console/Jobs/Rules/Exports/Imports).
         # `--min=41` is the measured beta floor (#1502); the `=` on both
         # options is load-bearing.
-        run: ./vendor/bin/pest --mutate --parallel --covered-only --min=41 --ignore='app/Http,app/View,app/Policies,app/Providers,app/Exceptions,app/Observers,app/Models,app/Support,app/Traits'
+        run: ./vendor/bin/pest --mutate --parallel --covered-only --min=41 --ignore='app/Http,app/View,app/Policies,app/Providers,app/Exceptions,app/Observers,app/Models,app/Support,app/Traits,app/Listeners'
 
   mutation-support:
     name: Mutation Testing (Support)
@@ -1594,7 +1595,7 @@ jobs:
         # shard owns Support and Traits).
         # `--min=41` is the measured beta floor (#1502); the `=` on both
         # options is load-bearing.
-        run: ./vendor/bin/pest --mutate --parallel --covered-only --min=41 --ignore='app/Http,app/View,app/Policies,app/Providers,app/Exceptions,app/Observers,app/Models,app/Services,app/Console,app/Jobs,app/Rules,app/Exports,app/Imports'
+        run: ./vendor/bin/pest --mutate --parallel --covered-only --min=41 --ignore='app/Http,app/View,app/Policies,app/Providers,app/Exceptions,app/Observers,app/Models,app/Services,app/Console,app/Jobs,app/Rules,app/Exports,app/Imports,app/Listeners'
 
   phpstan:
     name: PHPStan Static Analysis
