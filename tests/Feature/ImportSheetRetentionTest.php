@@ -95,3 +95,56 @@ test('a retention window below one day is refused', function () {
 
     Storage::disk('local')->assertExists('imports/old-8d.csv');
 });
+
+/**
+ * #2108: the durable import-run history has its own, longer retention window
+ * than the sheets it describes.
+ */
+function seedImportRunRow(string $token, DateTimeInterface $committedAt): void
+{
+    DB::table('import_runs')->insert([
+        'token' => $token,
+        'user_id' => null,
+        'entity' => 'hardware',
+        'path' => 'imports/'.$token.'.csv',
+        'created' => 1,
+        'updated' => 0,
+        'skipped' => 0,
+        'errors' => 0,
+        'error_messages' => json_encode([]),
+        'committed_at' => $committedAt,
+        'published_at' => null,
+    ]);
+}
+
+test('the default run-history window is thirty days', function () {
+    $this->freezeTime();
+
+    seedImportRunRow('old-31d', now()->subDays(31));
+    seedImportRunRow('fresh-29d', now()->subDays(29));
+
+    $this->artisan('imports:prune-sheets')->assertExitCode(0);
+
+    expect(DB::table('import_runs')->where('token', 'old-31d')->exists())->toBeFalse();
+    expect(DB::table('import_runs')->where('token', 'fresh-29d')->exists())->toBeTrue();
+});
+
+test('the runs-days option narrows the run-history window', function () {
+    seedImportRunRow('old-3d', now()->subDays(3));
+    seedImportRunRow('fresh-1d', now()->subDays(1));
+
+    $this->artisan('imports:prune-sheets', ['--runs-days' => 2])->assertExitCode(0);
+
+    expect(DB::table('import_runs')->where('token', 'old-3d')->exists())->toBeFalse();
+    expect(DB::table('import_runs')->where('token', 'fresh-1d')->exists())->toBeTrue();
+});
+
+test('a dry run keeps stale run rows', function () {
+    seedImportRunRow('old-31d', now()->subDays(31));
+
+    $this->artisan('imports:prune-sheets', ['--dry-run' => true])
+        ->expectsOutputToContain('ردیف تاریخچهٔ ایمپورت')
+        ->assertExitCode(0);
+
+    expect(DB::table('import_runs')->where('token', 'old-31d')->exists())->toBeTrue();
+});

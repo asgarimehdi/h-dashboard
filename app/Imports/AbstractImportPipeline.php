@@ -2,8 +2,10 @@
 
 namespace App\Imports;
 
+use App\Models\ImportRun;
 use App\Services\AccessService;
 use App\Services\CacheInvalidationServiceInterface;
+use App\Support\ImportStatus;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Validator;
@@ -41,6 +43,18 @@ abstract class AbstractImportPipeline
     protected array $existingRecords = [];
 
     protected array $selectedActions = [];
+
+    /**
+     * #2108: the queued-run identity. Only the jobs set it, so the synchronous
+     * preview never writes a run row.
+     */
+    protected ?string $runToken = null;
+
+    protected ?int $runUserId = null;
+
+    protected ?string $runEntity = null;
+
+    protected ?string $runPath = null;
 
     /**
      * #1209: sheet rows the preview rejected, keyed by spreadsheet row number
@@ -90,6 +104,19 @@ abstract class AbstractImportPipeline
     }
 
     /**
+     * #2108: identify the queued run so the pipeline can write its durable
+     * `import_runs` row inside the sheet transaction. The preview path never
+     * calls this.
+     */
+    public function setRunContext(?string $token, ?int $userId, string $entity, string $path): void
+    {
+        $this->runToken = $token;
+        $this->runUserId = $userId;
+        $this->runEntity = $entity;
+        $this->runPath = $path;
+    }
+
+    /**
      * Map once, then run the preview pass and (when the operator supplied
      * actions) the confirm pass over the same mapped rows. #1167: every cache
      * bump is collected into one flush per namespace by the surrounding batch.
@@ -131,6 +158,40 @@ abstract class AbstractImportPipeline
                 $this->flushPendingWrites();
             }
         });
+
+        // #2108: still inside the sheet transaction (maatwebsite/excel wraps
+        // `collection()`), so the run row commits or rolls back with the rows.
+        $this->recordImportRun();
+    }
+
+    /**
+     * #2108: persist the result of a queued run atomically with the sheet.
+     *
+     * The row is the durable answer to "did this run commit?" — `failed()`
+     * reads it when the worker dies between the commit and the volatile
+     * `ImportStatus::publish()`. The preview never sets a run context, so it
+     * never writes here.
+     */
+    protected function recordImportRun(): void
+    {
+        if ($this->runToken === null || $this->runEntity === null || $this->runPath === null) {
+            return;
+        }
+
+        $errors = $this->importResults['errors'] ?? [];
+
+        ImportRun::create([
+            'token' => $this->runToken,
+            'user_id' => $this->runUserId,
+            'entity' => $this->runEntity,
+            'path' => $this->runPath,
+            'created' => (int) ($this->importResults['created'] ?? 0),
+            'updated' => (int) ($this->importResults['updated'] ?? 0),
+            'skipped' => (int) ($this->importResults['skipped'] ?? 0),
+            'errors' => is_array($errors) ? count($errors) : 0,
+            'error_messages' => is_array($errors) ? ImportStatus::errorMessages($errors, PHP_INT_MAX) : [],
+            'committed_at' => now(),
+        ]);
     }
 
     /**

@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Models\ImportRun;
 use App\Services\ActivityLogService;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Storage;
@@ -21,9 +22,10 @@ class PruneImportSheets extends Command
 {
     protected $signature = 'imports:prune-sheets
                             {--days=7 : فقط شیت‌های قدیمی‌تر از این تعداد روز حذف می‌شوند}
+                            {--runs-days=30 : فقط ردیف‌های تاریخچهٔ ایمپورت قدیمی‌تر از این تعداد روز حذف می‌شوند}
                             {--dry-run : فقط گزارش می‌دهد، چیزی حذف نمی‌شود}';
 
-    protected $description = 'Delete failed import sheets older than the retention window';
+    protected $description = 'Delete old import sheets and import-run history';
 
     /**
      * The directory the import uploads store into, on the default disk.
@@ -45,6 +47,14 @@ class PruneImportSheets extends Command
             return self::FAILURE;
         }
 
+        $runsDays = filter_var($this->option('runs-days'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+
+        if ($runsDays === false) {
+            $this->error('--runs-days باید عدد صحیح و دست‌کم ۱ باشد.');
+
+            return self::FAILURE;
+        }
+
         // The jobs write to the default disk (`store('imports')`), so the sweep
         // must read the same one rather than pinning `local` (#1759).
         $disk = Storage::disk(config('filesystems.default'));
@@ -62,8 +72,14 @@ class PruneImportSheets extends Command
             $stale[] = $path;
         }
 
+        // #2108: the durable run history has its own, longer window than the
+        // sheets it describes.
+        $runCutoff = now()->subDays($runsDays);
+        $staleRuns = ImportRun::query()->where('committed_at', '<', $runCutoff)->count();
+
         $verb = $dryRun ? 'قابل حذف' : 'حذف شد';
         $this->info(sprintf('%d شیت ایمپورت %s (پنجره: %d روز).', count($stale), $verb, $days));
+        $this->info(sprintf('%d ردیف تاریخچهٔ ایمپورت %s (پنجره: %d روز).', $staleRuns, $verb, $runsDays));
 
         if ($dryRun) {
             foreach ($stale as $path) {
@@ -73,20 +89,38 @@ class PruneImportSheets extends Command
             return self::SUCCESS;
         }
 
+        $deletedRuns = 0;
+
+        if ($stale !== []) {
+            foreach (array_chunk($stale, self::CHUNK) as $chunk) {
+                $disk->delete($chunk);
+            }
+        }
+
+        if ($staleRuns > 0) {
+            $deletedRuns = ImportRun::query()->where('committed_at', '<', $runCutoff)->delete();
+        }
+
         // An empty sweep is not an event worth auditing.
-        if ($stale === []) {
+        if ($stale === [] && $deletedRuns === 0) {
             return self::SUCCESS;
         }
 
-        foreach (array_chunk($stale, self::CHUNK) as $chunk) {
-            $disk->delete($chunk);
+        $parts = [];
+
+        if ($stale !== []) {
+            $parts[] = sprintf('%d شیت ایمپورت قدیمی‌تر از %d روز حذف شد.', count($stale), $days);
+        }
+
+        if ($deletedRuns > 0) {
+            $parts[] = sprintf('%d ردیف تاریخچهٔ ایمپورت قدیمی‌تر از %d روز حذف شد.', $deletedRuns, $runsDays);
         }
 
         ActivityLogService::logAs(
             null,
             'import',
             null,
-            sprintf('%d شیت ایمپورت قدیمی‌تر از %d روز حذف شد.', count($stale), $days),
+            implode(' ', $parts),
         );
 
         return self::SUCCESS;

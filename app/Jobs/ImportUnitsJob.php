@@ -6,7 +6,6 @@ use App\Imports\UnitsImport;
 use App\Jobs\Concerns\FinishesImportRun;
 use App\Jobs\Concerns\RevalidatesImportActor;
 use App\Models\User;
-use App\Support\ImportStatus;
 use App\Support\RootUnitPrivilege;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -95,6 +94,7 @@ class ImportUnitsJob implements ShouldQueue
         // The worker has no auth context: a root row needs the admin ROLE,
         // never the ministry level (#1864).
         $import->setCanCreateRoot(RootUnitPrivilege::allows($actor));
+        $import->setRunContext($this->statusToken, $this->userId, 'units', $this->path);
 
         Excel::import($import, Storage::path($this->path));
 
@@ -109,18 +109,10 @@ class ImportUnitsJob implements ShouldQueue
         // #1759: keep the stored sheet — it is the only artifact that shows
         // which rows were in this run, and `imports:prune-sheets` bounds how
         // long it lives.
-        if ($this->userId !== null) {
-            if ($this->statusToken !== null) {
-                // #2078: tell the operator whether retrying the upload is safe.
-                ImportStatus::publishFailure(
-                    $this->userId,
-                    $this->statusToken,
-                    $exception->getMessage().' '.self::REUPLOAD_HINT,
-                );
-            }
-
-            ImportStatus::release($this->userId, $this->statusToken);
-        }
+        //
+        // #2108: a committed run is republished from its durable row, so a
+        // worker that died before publishing is not reported as a failure.
+        $this->failImportRun($exception, self::REUPLOAD_HINT);
 
         Log::error('ImportUnitsJob failed', [
             'path' => $this->path,

@@ -150,16 +150,19 @@ final class ImportStatus
     }
 
     /**
-     * The per-row error messages, capped and flattened to plain strings.
+     * Flatten per-row errors to plain strings.
+     *
+     * `publish()` caps the list for the toast; the import-run recorder asks for
+     * the full list (`#2108`) so a republished result keeps its exact count.
      *
      * @param  array<int, mixed>  $errors
      * @return array<int, string>
      */
-    private static function errorMessages(array $errors): array
+    public static function errorMessages(array $errors, int $limit = self::MAX_REPORTED_ERRORS): array
     {
         $messages = [];
 
-        foreach (array_slice($errors, 0, self::MAX_REPORTED_ERRORS) as $error) {
+        foreach (array_slice($errors, 0, $limit) as $error) {
             if (is_array($error)) {
                 $row = $error['row'] ?? null;
                 $message = $error['error'] ?? null;

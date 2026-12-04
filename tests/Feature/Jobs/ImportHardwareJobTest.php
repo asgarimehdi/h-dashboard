@@ -12,7 +12,9 @@ use Database\Seeders\PermissionSeeder;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Queue\MaxAttemptsExceededException;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
@@ -645,6 +647,172 @@ class ImportHardwareJobTest extends TestCase
         $this->assertTrue($result['committed']);
         $this->assertSame(1, $result['created']);
         $this->assertArrayNotHasKey('error', $result);
+    }
+
+    /**
+     * #2108: the durable run row is written inside the sheet transaction, so
+     * its existence is proof that the rows committed.
+     */
+    public function test_a_committed_run_is_recorded_inside_the_sheet_transaction(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['manage_hardware']);
+
+        $token = 'run-row-token';
+        $this->assertTrue(ImportStatus::claim($user->id, $token));
+
+        Storage::disk('local')->put('imports/run-row.csv', $this->hardwareCsv($user->n_code, 'PC-RUN-ROW'));
+
+        (new ImportHardwareJob(
+            path: 'imports/run-row.csv',
+            compareKey: 'pc_name',
+            selectedActions: ['row_2' => 'create'],
+            accessibleUnitIds: [$unit->id],
+            userId: $user->id,
+            statusToken: $token,
+        ))->handle();
+
+        $run = DB::table('import_runs')->where('token', $token)->first();
+
+        $this->assertNotNull($run, 'a committed import must leave a durable run row');
+        $this->assertSame($user->id, (int) $run->user_id);
+        $this->assertSame('hardware', $run->entity);
+        $this->assertSame('imports/run-row.csv', $run->path);
+        $this->assertSame(1, (int) $run->created);
+        $this->assertNotNull($run->committed_at);
+        $this->assertNotNull($run->published_at);
+    }
+
+    /**
+     * #2108: a worker can die after the sheet commits but before the result is
+     * published. The queue then retries the one-attempt job and calls
+     * `failed()`; the durable run row must turn that into the stored success
+     * instead of the queue's "attempted too many times" failure.
+     */
+    public function test_a_worker_that_died_before_publishing_reports_the_stored_success(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['manage_hardware']);
+
+        $token = 'worker-death-token';
+        $this->assertTrue(ImportStatus::claim($user->id, $token));
+
+        Storage::disk('local')->put(
+            'imports/worker-death.csv',
+            $this->hardwareCsv($user->n_code, 'PC-WORKER-DEATH')
+        );
+
+        $job = new ImportHardwareJob(
+            path: 'imports/worker-death.csv',
+            compareKey: 'pc_name',
+            selectedActions: ['row_2' => 'create'],
+            accessibleUnitIds: [$unit->id],
+            userId: $user->id,
+            statusToken: $token,
+        );
+
+        $job->handle();
+
+        // Simulate the worker dying between the sheet commit and the publish:
+        // the run row exists, but the volatile result and its publish stamp do not.
+        Cache::forget(ImportStatus::key($user->id, $token));
+        DB::table('import_runs')->where('token', $token)->update(['published_at' => null]);
+
+        $job->failed(new MaxAttemptsExceededException('ImportHardwareJob has been attempted too many times.'));
+
+        $result = ImportStatus::read($user->id, $token);
+
+        $this->assertNotNull($result, 'the durable run must be republished');
+        $this->assertSame('done', $result['state']);
+        $this->assertTrue($result['committed']);
+        $this->assertSame(1, $result['created']);
+        $this->assertArrayNotHasKey('error', $result);
+        $this->assertNotNull(
+            DB::table('import_runs')->where('token', $token)->value('published_at'),
+            'republishing must stamp published_at'
+        );
+    }
+
+    /**
+     * #2108: the run row is written inside the sheet transaction. A rollback
+     * must leave no "committed" run row behind.
+     */
+    public function test_a_rolled_back_sheet_leaves_no_run_row(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['manage_hardware']);
+
+        $token = 'rolled-back-token';
+        $this->assertTrue(ImportStatus::claim($user->id, $token));
+
+        Storage::disk('local')->put(
+            'imports/rolled-back.csv',
+            $this->hardwareCsv($user->n_code, 'PC-ROLLED-BACK')
+        );
+
+        DB::connection()->beforeExecuting(function (string $query): void {
+            if (preg_match('/^insert\s+into\s+"?hardware_audits"?/i', $query)) {
+                throw new \RuntimeException('forced audit failure');
+            }
+        });
+
+        $job = new ImportHardwareJob(
+            path: 'imports/rolled-back.csv',
+            compareKey: 'pc_name',
+            selectedActions: ['row_2' => 'create'],
+            accessibleUnitIds: [$unit->id],
+            userId: $user->id,
+            statusToken: $token,
+        );
+
+        try {
+            $job->handle();
+            $this->fail('the forced audit failure must surface');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame('forced audit failure', $exception->getMessage());
+        }
+
+        $this->assertSame(0, Hardware::where('pc_name', 'PC-ROLLED-BACK')->count());
+        $this->assertDatabaseMissing('import_runs', ['token' => $token]);
+    }
+
+    /**
+     * #2108: the run-row insert is part of the sheet transaction, so a failure
+     * writing it rolls the imported rows back with it.
+     */
+    public function test_a_failed_run_row_insert_rolls_the_sheet_back(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['manage_hardware']);
+
+        $token = 'run-insert-failure-token';
+        $this->assertTrue(ImportStatus::claim($user->id, $token));
+
+        Storage::disk('local')->put(
+            'imports/run-insert-failure.csv',
+            $this->hardwareCsv($user->n_code, 'PC-RUN-INSERT-FAILURE')
+        );
+
+        DB::connection()->beforeExecuting(function (string $query): void {
+            if (preg_match('/^insert\s+into\s+"?import_runs"?/i', $query)) {
+                throw new \RuntimeException('forced run insert failure');
+            }
+        });
+
+        $job = new ImportHardwareJob(
+            path: 'imports/run-insert-failure.csv',
+            compareKey: 'pc_name',
+            selectedActions: ['row_2' => 'create'],
+            accessibleUnitIds: [$unit->id],
+            userId: $user->id,
+            statusToken: $token,
+        );
+
+        try {
+            $job->handle();
+            $this->fail('the forced run insert failure must surface');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame('forced run insert failure', $exception->getMessage());
+        }
+
+        $this->assertSame(0, Hardware::where('pc_name', 'PC-RUN-INSERT-FAILURE')->count());
+        $this->assertDatabaseMissing('import_runs', ['token' => $token]);
     }
 
     /**
