@@ -402,6 +402,49 @@ class BackupService
     }
 
     /**
+     * The newest COMPLETE scheduled archive, or null when there is none
+     * (issue #2110).
+     *
+     * Read-only and derived from the filesystem, never from an exception: a
+     * scheduled run's output goes to /dev/null, and since #2082 a failed
+     * success-row insert only logs and exits 0. The backup page compares this
+     * archive with the newest `backup_runs` row — an archive newer than the
+     * row is a good backup whose bookkeeping was lost.
+     *
+     * Only a COMPLETE archive counts (the same predicate retention uses), so
+     * the staged `*.part` of a run in progress can never masquerade as a
+     * lost run.
+     *
+     * @return array{path: string, name: string, modified: int}|null
+     */
+    public function latestScheduledArchive(): ?array
+    {
+        $archives = $this->completeArchives($this->scheduledBackupPath());
+
+        if ($archives === []) {
+            return null;
+        }
+
+        usort($archives, static function (array $a, array $b): int {
+            return $b['modified'] <=> $a['modified'] ?: strcmp($b['name'], $a['name']);
+        });
+
+        return array_shift($archives);
+    }
+
+    /**
+     * How many COMPLETE archives the scheduled directory holds (issue #2110).
+     *
+     * More than `SCHEDULED_RETENTION` means the prune after a run did not
+     * finish — since #2082 that failure is log-only too — so the page warns
+     * that the bookkeeping fell behind.
+     */
+    public function scheduledArchiveCount(): int
+    {
+        return count($this->completeArchives($this->scheduledBackupPath()));
+    }
+
+    /**
      * Every COMPLETE archive in one directory (glob order, unsorted).
      *
      * "Complete" means the file carries the archive name shape AND is a

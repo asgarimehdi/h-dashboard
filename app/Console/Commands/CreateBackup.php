@@ -113,7 +113,12 @@ class CreateBackup extends Command
                 'archive' => $archive->filename,
             ]);
         } catch (Throwable $recordError) {
+            // #2110: the log line alone is invisible for a scheduled run, so
+            // also hand the exception to the handler — a no-op without a
+            // Sentry DSN, an alert with one. The page's disk-vs-row banner is
+            // the primary signal; this is the complement.
             Log::error('backup:create: could not record the successful run: '.$recordError->getMessage());
+            report($recordError);
         }
     }
 

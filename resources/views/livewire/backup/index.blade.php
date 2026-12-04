@@ -4,11 +4,13 @@ use App\Exceptions\BackupValidationException;
 use App\Models\BackupRun;
 use App\Models\User;
 use App\Services\ActivityLogService;
+use App\Services\Backup\BackupService;
 use App\Services\Backup\RestoreService;
 use App\Support\Backup\RestoreResult;
 use App\Support\Backup\TableRegistry;
 use App\Support\SignedDownload;
 use App\Traits\ConfirmsPassword;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Livewire\Attributes\Layout;
@@ -76,6 +78,68 @@ return new class extends Component
     public function latestBackupRun(): ?BackupRun
     {
         return BackupRun::latestRun();
+    }
+
+    /**
+     * How long a COMPLETE archive must sit on disk before the page calls it a
+     * lost run (#2110, owner decision 3).
+     *
+     * A run in progress writes its archive BEFORE its `backup_runs` row, so a
+     * fresh archive with no row yet is normal; fifteen minutes covers that
+     * window without hiding a real bookkeeping failure for long.
+     */
+    private const BOOKKEEPING_GRACE_MINUTES = 15;
+
+    /**
+     * The bookkeeping warnings derived from the scheduled backup directory
+     * (issue #2110).
+     *
+     * The signal is a MISMATCH between the disk and `backup_runs`, never an
+     * exception or a log line: the scheduled run's output goes to /dev/null,
+     * and since #2082 a failed success-row insert or prune only logs and
+     * exits 0 — this page is the only place those failures can surface.
+     *
+     * @return array{
+     *     unrecorded: array{name: string, time: string}|null,
+     *     unpruned: int,
+     *     retention: int
+     * }
+     */
+    public function scheduledArchiveHealth(): array
+    {
+        $retention = BackupService::SCHEDULED_RETENTION;
+        $backups = app(BackupService::class);
+        $latest = $backups->latestScheduledArchive();
+
+        if ($latest === null || ! $this->archiveSettled($latest['modified'])) {
+            return ['unrecorded' => null, 'unpruned' => 0, 'retention' => $retention];
+        }
+
+        $recordedAt = BackupRun::latestRun()?->created_at?->getTimestamp();
+
+        // No row at all is the same event: a run that never recorded itself.
+        $unrecorded = $recordedAt === null || $latest['modified'] > $recordedAt
+            ? [
+                'name' => $latest['name'],
+                'time' => Carbon::createFromTimestamp($latest['modified'])->format('Y-m-d H:i'),
+            ]
+            : null;
+
+        $archives = $backups->scheduledArchiveCount();
+
+        return [
+            'unrecorded' => $unrecorded,
+            'unpruned' => $archives > $retention ? $archives : 0,
+            'retention' => $retention,
+        ];
+    }
+
+    /**
+     * Is the archive old enough that a run in progress no longer explains it?
+     */
+    private function archiveSettled(int $modified): bool
+    {
+        return $modified <= now()->subMinutes(self::BOOKKEEPING_GRACE_MINUTES)->getTimestamp();
     }
 
     /**
@@ -268,6 +332,34 @@ return new class extends Component
                 </p>
             </div>
         </div>
+
+        @php($archiveHealth = $this->scheduledArchiveHealth())
+
+        @if($archiveHealth['unrecorded'] !== null)
+            <div class="alert alert-warning mb-4" role="status">
+                <div>
+                    <p class="font-bold">آرشیو ثبت‌نشده</p>
+                    <p class="text-sm">
+                        آرشیو «{{ $archiveHealth['unrecorded']['name'] }}» ({{ $archiveHealth['unrecorded']['time'] }})
+                        روی دیسک هست ولی در سوابق اجرای خودکار ثبت نشده است؛
+                        یعنی یک اجرای موفق نتوانسته ردیف خود را در «backup_runs» بنویسد.
+                    </p>
+                </div>
+            </div>
+        @endif
+
+        @if($archiveHealth['unpruned'] > 0)
+            <div class="alert alert-warning mb-4" role="status">
+                <div>
+                    <p class="font-bold">پاک‌سازی آرشیوهای قدیمی عقب افتاده است</p>
+                    <p class="text-sm">
+                        {{ $archiveHealth['unpruned'] }} آرشیو کامل در پوشهٔ بک‌آپ خودکار هست،
+                        در حالی که سقف نگهداری {{ $archiveHealth['retention'] }} آرشیو است؛
+                        احتمالاً پاک‌سازی پس از آخرین اجرا شکست خورده است.
+                    </p>
+                </div>
+            </div>
+        @endif
 
         <h2 class="font-bold mb-2">بک‌آپ (دانلود)</h2>
 
