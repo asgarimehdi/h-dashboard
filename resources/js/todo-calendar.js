@@ -33,9 +33,33 @@
  * module re-runs setup on `livewire:init` / `livewire:navigated`.
  * Setup destroys any previous calendar instance first, matching
  * the `@script` body's opening destroy.
+ *
+ * #2081: FullCalendar v7 is ESM-only and arrives through a dynamic
+ * `import('./todo-calendar-fullcalendar')` — that chunk (plus the classic
+ * theme CSS) is emitted by Vite for /todo alone, so the eager bundle stays
+ * small. The instance is created only after the chunk resolves; the module
+ * token guards a navigation that happens while it is in flight.
  */
 
 let globalListenersRegistered = false;
+
+// #2081: the v7 chunk is ESM-only and must not ride the eager bundle. Cache the
+// promise so Livewire re-inits (alpine:init / livewire:navigated) share one
+// import instead of racing several.
+/** @type {Promise<{ Calendar: new (el: HTMLElement, options: Record<string, unknown>) => any, plugins: any[], locales: any[] }> | null} */
+let fullCalendarPromise = null;
+
+function loadFullCalendar() {
+  if (!fullCalendarPromise) {
+    fullCalendarPromise = import('./todo-calendar-fullcalendar');
+  }
+
+  return fullCalendarPromise;
+}
+
+// Bumped by each setup() so an in-flight dynamic import from a page the user
+// has already navigated away from cannot render into a detached calendar node.
+let setupToken = 0;
 
 /** @param {HTMLElement} element */
 function componentFor(element) {
@@ -74,12 +98,25 @@ function initTodoJdp() {
   }
 }
 
-function initTodoCalendar() {
+/** @param {number} token */
+async function initTodoCalendar(token) {
   const calendarEl = document.getElementById('calendar');
   if (!calendarEl) {
     return;
   }
-  if (typeof FullCalendar === 'undefined') {
+
+  let FullCalendar;
+  try {
+    FullCalendar = await loadFullCalendar();
+  } catch (error) {
+    console.error('FullCalendar failed to load', error);
+
+    return;
+  }
+
+  // A wire:navigate away (or a newer setup call) may have replaced the page
+  // while the chunk was in flight — never render into a detached node.
+  if (token !== setupToken || !document.body.contains(calendarEl)) {
     return;
   }
 
@@ -101,6 +138,11 @@ function initTodoCalendar() {
   const component = componentFor(calendarEl);
 
   window.calendarInstance = new FullCalendar.Calendar(calendarEl, {
+    // #2081: v7 moves plugins and locales out of the global bundle. The
+    // `classic` theme is the owner-chosen visual match; the `fa` locale is
+    // registered explicitly so `locale: 'fa'` keeps working.
+    plugins: FullCalendar.plugins,
+    locales: FullCalendar.locales,
     initialView: 'dayGridMonth',
     locale: 'fa',
     direction: 'rtl',
@@ -110,13 +152,14 @@ function initTodoCalendar() {
       center: 'title',
       right: 'dayGridMonth,timeGridWeek,timeGridDay',
     },
-    buttonText: {
-      today: 'امروز',
-      month: 'ماهانه',
-      week: 'هفتگی',
-      day: 'روزانه',
-      list: 'لیست',
-    },
+    // #2081: v7 dropped the `buttonText` dictionary; the toolbar buttons now
+    // read todayText/monthText/weekTextLong/dayText/listText. These override
+    // the `fa` locale values (ماه/هفته/روز/برنامه) with the labels this page
+    // showed under 6.x, so the migration preserves the visible text.
+    monthText: 'ماهانه',
+    weekTextLong: 'هفتگی',
+    dayText: 'روزانه',
+    listText: 'لیست',
     allDayText: 'تمام روز',
     moreLinkText: 'بیشتر',
     noEventsText: 'رویدادی برای نمایش وجود ندارد',
@@ -305,13 +348,14 @@ function registerGlobalListeners() {
 }
 
 export function setupTodoCalendar() {
+  const token = ++setupToken;
   if (window.calendarInstance) {
     window.calendarInstance.destroy();
     window.calendarInstance = null;
   }
   registerGlobalListeners();
-  initTodoCalendar();
   initTodoJdp();
+  void initTodoCalendar(token);
 }
 
 document.addEventListener('livewire:init', setupTodoCalendar);
