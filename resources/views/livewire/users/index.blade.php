@@ -209,17 +209,18 @@ return new class extends Component
     }
 
     /**
-     * Issue #1028: the person an account binds to is part of the account's
-     * inherited scope. `AccessService::accessibleUnitIds()` falls back to
-     * `$user->person?->u_id` for an account with no `current_unit_id` and no
-     * `user_units` rows, so binding to a foreign-unit person handed that
-     * whole subtree over — #849 closed the `unit_ids` path, this closes the
-     * `n_code` path. The `whereIn('u_id', …)` also fails closed when the
-     * scope is `[]` (compiles to `0 = 1` — in scope of nothing, AGENTS.md).
-     * `persons.u_id` is nullable since migration `2026_09_03_002219`, but
-     * that is no escape hatch either: a NULL `u_id` matches no `IN` list in
-     * SQL, so a person with no unit is refused too (fail-closed by `IN`
-     * semantics, not by NOT NULL).
+     * Issue #1028/#849: binding an account to a person changes what that
+     * account can reach, so the `n_code` rule only accepts a person whose
+     * unit lies inside the actor's accessible scope. Scope comes from
+     * `user_units` alone — a person's HR `u_id` is never a grant (#1830) —
+     * so binding to a foreign-unit person cannot hand over their subtree.
+     *
+     * The `whereIn('u_id', …)` fails closed when the scope is `[]` (compiles
+     * to `0 = 1` — in scope of nothing, AGENTS.md). `persons.u_id` is
+     * nullable since migration `2026_09_03_002219`, but that is no escape
+     * hatch either: a NULL `u_id` matches no `IN` list in SQL, so a person
+     * with no unit is refused too (fail-closed by `IN` semantics, not by
+     * NOT NULL).
      *
      * Pattern reference: `hardware/index.blade.php` (HardwareImport-bound
      * form) applies the same exists+scope shape on persons.

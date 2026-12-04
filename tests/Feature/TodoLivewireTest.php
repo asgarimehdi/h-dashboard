@@ -156,6 +156,57 @@ test('open create modal sets start and end dates', function () {
         ->assertSet('end_at', '2026-10-05');
 });
 
+// ==================== Issue #2113: no person-unit fallback ====================
+
+test('todo form defaults to the session unit when one exists', function () {
+    session()->put('current_unit_id', $this->unit->id);
+    $this->actingAs($this->user);
+
+    Livewire::test('todo.todo')
+        ->assertSet('unit_id', $this->unit->id)
+        ->call('openModal')
+        ->assertSet('unit_id', $this->unit->id)
+        ->call('openCreateModal', '2026-10-01', '2026-10-05')
+        ->assertSet('unit_id', $this->unit->id);
+});
+
+test('todo form does not fall back to the person unit when the session unit is gone', function () {
+    // #2113: the person still has an HR unit, so the removed fallback would
+    // have seeded it. The session unit is the only source — a person's `u_id`
+    // is not a scope grant (#1830).
+    expect($this->person->u_id)->toBe($this->unit->id);
+    session()->forget('current_unit_id');
+    $this->actingAs($this->user);
+
+    Livewire::test('todo.todo')
+        ->assertSet('unit_id', null)
+        ->call('openModal')
+        ->assertSet('unit_id', null)
+        ->call('openCreateModal', '2026-10-01', '2026-10-05')
+        ->assertSet('unit_id', null);
+});
+
+test('saving from a null default unit creates a creator-owned todo', function () {
+    // The null default is the creator-owned null-unit bucket (#838), not an
+    // error: `save()` accepts `unit_id === null` and the row stays visible to
+    // its creator.
+    session()->forget('current_unit_id');
+    $this->actingAs($this->user);
+
+    Livewire::test('todo.todo')
+        ->call('openModal')
+        ->assertSet('unit_id', null)
+        ->set('title', 'تسک بدون واحد پیش‌فرض')
+        ->set('start_date_picker', '1405/07/01')
+        ->call('save')
+        ->assertHasNoErrors();
+
+    $todo = Todo::where('title', 'تسک بدون واحد پیش‌فرض')->firstOrFail();
+
+    expect($todo->unit_id)->toBeNull()
+        ->and($todo->user_id)->toBe($this->user->id);
+});
+
 // ==================== Issue #1811: untrusted calendar dates ====================
 
 test('open create modal rejects an unparseable date without storing it', function () {

@@ -48,7 +48,11 @@ return new class extends Component
 
     public function mount(): void
     {
-        $this->unit_id = session('current_unit_id', auth()->user()->person?->u_id);
+        // #2113: the session unit is the only source for this default. A
+        // person's HR `u_id` is not a scope grant (#1830), so it must not seed
+        // the form — `null` is the honest answer and `save()` treats it as the
+        // creator-owned null-unit bucket (#838).
+        $this->unit_id = session('current_unit_id');
 
         // Issue #1169: the first paint used to run `getEvents()` with a null
         // range — an unbounded query cached under the `:all:` key — and
@@ -255,7 +259,8 @@ return new class extends Component
         $this->authorize('calendar');
 
         $this->reset(['title', 'editingId', 'is_completed', 'start_date_picker', 'start_time_picker', 'end_date_picker', 'end_time_picker']);
-        $this->unit_id = session('current_unit_id', auth()->user()->person?->u_id);
+        // #2113: no person-unit fallback (see mount()).
+        $this->unit_id = session('current_unit_id');
         $this->modal = true;
     }
 
@@ -287,7 +292,8 @@ return new class extends Component
         }
 
         $this->reset(['title', 'editingId', 'is_completed', 'start_date_picker', 'start_time_picker', 'end_date_picker', 'end_time_picker']);
-        $this->unit_id = session('current_unit_id', auth()->user()->person?->u_id);
+        // #2113: no person-unit fallback (see mount()).
+        $this->unit_id = session('current_unit_id');
         $this->start_at = $start;
         $this->end_at = $end;
 

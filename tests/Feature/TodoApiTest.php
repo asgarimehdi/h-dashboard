@@ -56,10 +56,10 @@ class TodoApiTest extends TestCase
 
     public function test_todo_without_unit_id_falls_back_to_the_primary_unit(): void
     {
-        // #1803: the fallback chain is `unit_id -> primaryUnit() -> person.u_id`.
-        // With exactly one primary enforced, primaryUnit() is deterministic —
-        // pin that a todo with no unit_id lands in the pivot primary, not the
-        // person's home unit.
+        // #1803/#2113: the fallback is `unit_id -> primaryUnit()` only. With
+        // exactly one primary enforced, primaryUnit() is deterministic — pin
+        // that a todo with no unit_id lands in the pivot primary, not in the
+        // person's HR unit.
         ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['calendar']);
         $primaryUnit = Unit::create(['name' => 'واحد اصلی', 'parent_id' => $unit->id]);
         $user->setPrimaryUnit($primaryUnit->id);
@@ -953,10 +953,11 @@ class TodoApiTest extends TestCase
     public function test_todo_with_null_unit_not_created_via_store(): void
     {
         // Regression for issue #249: even when unit_id is omitted entirely,
-        // the controller must fall back to person->u_id and never store a null-unit todo.
-        // Here the user HAS a person with a unit, so this succeeds — proving the
-        // fallback path still works. The null-bypass is covered by the show/update/
-        // delete/toggle null-unit tests above (all expect 403).
+        // the controller falls back to the user's primary membership unit and
+        // never stores a null-unit todo. Here the user HAS a primary unit, so
+        // this succeeds. A user with no primary unit gets the 403 covered by
+        // `test_person_unit_is_not_a_fallback_for_a_unitless_todo`; the
+        // null-bypass on show/update/delete/toggle is covered above (all 403).
         ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['calendar']);
         $token = $this->createApiToken($user, ['todos:read', 'todos:write']);
 
@@ -969,19 +970,41 @@ class TodoApiTest extends TestCase
             ->assertJsonPath('data.unit_id', $unit->id);
     }
 
-    public function test_user_can_create_todo_without_unit_id_using_person_unit(): void
+    public function test_user_can_create_todo_without_unit_id_using_the_primary_unit(): void
     {
         ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['calendar']);
         $token = $this->createApiToken($user, ['todos:read', 'todos:write']);
+
+        $response = $this->apiPost('/api/todos', [
+            'title' => 'Primary Unit Todo',
+            'start_at' => '2026-07-15 10:00:00',
+        ], $token);
+
+        $response->assertStatus(201);
+        $this->assertEquals($unit->id, $response->json('data')['unit_id'], 'falls back to the primary membership unit when no unit_id is provided');
+    }
+
+    public function test_person_unit_is_not_a_fallback_for_a_unitless_todo(): void
+    {
+        // #2113: a person's HR `u_id` is not a scope grant (#1830), so it is
+        // no longer a fallback. A member with no primary unit gets an explicit
+        // 403 instead of a todo parked in that unit (#249).
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['calendar']);
+        $user->units()->updateExistingPivot($unit->id, ['is_primary' => false]);
+        $token = $this->createApiToken($user, ['todos:read', 'todos:write']);
+
+        $this->assertNull($user->fresh()->primaryUnit());
+        $this->assertSame($unit->id, $user->fresh()->person?->u_id);
 
         $response = $this->apiPost('/api/todos', [
             'title' => 'Person Unit Todo',
             'start_at' => '2026-07-15 10:00:00',
         ], $token);
 
-        $response->assertStatus(201);
-        // Should have used the person's unit automatically
-        $this->assertEquals($unit->id, $response->json('data')['unit_id'], 'falls back to person.u_id when no unit_id provided');
+        $response->assertStatus(403)
+            ->assertJson(['message' => 'Unauthorized to create todo in this unit.']);
+
+        $this->assertDatabaseMissing('todos', ['title' => 'Person Unit Todo']);
     }
 
     public function test_delete_non_existent_todo_returns_404(): void
