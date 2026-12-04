@@ -36,6 +36,7 @@ beforeEach(function () {
 
     $this->user = User::factory()->create(['n_code' => $this->person->n_code]);
     $this->user->givePermissionTo('organization');
+    $this->user->units()->attach($this->unit->id, ['role' => 'staff', 'is_primary' => true]);
 
     Session::put('current_unit_id', $this->unit->id);
 });

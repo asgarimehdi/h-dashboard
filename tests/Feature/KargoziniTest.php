@@ -42,6 +42,7 @@ beforeEach(function () {
 
     $this->user = User::factory()->create(['n_code' => $this->person->n_code]);
     $this->user->givePermissionTo('kargozini');
+    $this->user->units()->attach($this->unit->id, ['role' => 'staff', 'is_primary' => true]);
 
     Session::put('current_unit_id', $this->unit->id);
 });
@@ -81,6 +82,7 @@ test('persons page allows CRUD and respects organizational scope', function () {
     ]);
     $writer = User::factory()->create(['n_code' => $writerPerson->n_code]);
     $writer->givePermissionTo(['kargozini', 'manage_personnel']);
+    $writer->units()->attach($this->unit->id, ['role' => 'staff', 'is_primary' => true]);
     Session::put('current_unit_id', $this->unit->id);
 
     $component = Livewire::actingAs($writer)

@@ -277,6 +277,7 @@ class DiseaseVisibilityScopeTest extends TestCase
         $case = $this->makeCase($this->tree['staff'], $this->tree['houseX']);
 
         $user = User::factory()->create();
+        $user->units()->attach($this->tree['staff']->id, ['role' => 'staff', 'is_primary' => true]);
         Session::put('current_unit_id', $this->tree['staff']->id);
         $this->actingAs($user);
 

@@ -2,6 +2,7 @@
 
 namespace App\Http\Middleware;
 
+use App\Services\AccessService;
 use Closure;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -19,7 +20,7 @@ class ValidateUnitContext
         $currentUnitId = session('current_unit_id');
 
         if ($currentUnitId) {
-            $hasAccess = $user->units()->where('units.id', $currentUnitId)->exists();
+            $hasAccess = AccessService::userHoldsUnit($user, (int) $currentUnitId);
 
             if ($hasAccess) {
                 return $next($request);

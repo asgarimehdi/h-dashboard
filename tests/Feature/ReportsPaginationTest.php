@@ -97,7 +97,10 @@ class ReportsPaginationTest extends TestCase
     {
         return array_values(array_filter(
             $statements,
-            fn (string $sql) => str_contains($sql, sprintf('select * from "%s"', $table)),
+            fn (string $sql) => str_contains($sql, sprintf('select * from "%s"', $table))
+                // #2105: the membership re-check runs `select exists(select *
+                // from "units" ... user_units ...)`; it is not a row query.
+                && ! str_contains($sql, 'select exists('),
         ));
     }
 

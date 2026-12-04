@@ -66,6 +66,19 @@ class MapsUnitLivewireTest extends TestCase
     }
 
     /**
+     * Park the session on a unit the acting user actually belongs to — the
+     * scope resolver re-checks `user_units` (#2105), so a fixture that sets
+     * `current_unit_id` without the matching membership is no longer valid.
+     */
+    protected function selectContextUnit(Unit $unit): void
+    {
+        auth()->user()->units()->syncWithoutDetaching([
+            $unit->id => ['role' => 'staff', 'is_primary' => false],
+        ]);
+        session(['current_unit_id' => $unit->id]);
+    }
+
+    /**
      * The `units-updated` payload of the last request. #1188 moved the
      * geometry out of the public state and into this event, so the contract
      * tests read the event instead of the component's public property.
@@ -126,7 +139,7 @@ class MapsUnitLivewireTest extends TestCase
 
         // The region toggle is scoped (#1032): it only renders when a unit in
         // the region is reachable, so put one in scope before asserting.
-        session(['current_unit_id' => $this->createUnitInRegion($region)->id]);
+        $this->selectContextUnit($this->createUnitInRegion($region));
 
         // Initially: region toggles are visible; center types only after selection
         Livewire::test('maps/unit')
@@ -146,7 +159,7 @@ class MapsUnitLivewireTest extends TestCase
         $this->actingAs($user);
 
         $region = $this->seedRegionAndTypes();
-        session(['current_unit_id' => $this->createUnitInRegion($region)->id]);
+        $this->selectContextUnit($this->createUnitInRegion($region));
 
         // #1439: unique names — the shipped type names share prefixes, which
         // would make assertSee/assertDontSee vacuous or over-strict.
@@ -186,7 +199,7 @@ class MapsUnitLivewireTest extends TestCase
             'boundary_id' => $boundaryId,
         ]);
 
-        session(['current_unit_id' => $accessibleUnit->id]);
+        $this->selectContextUnit($accessibleUnit);
 
         Livewire::test('maps/unit')
             ->set('selectedRegions', [$region->id])
@@ -471,7 +484,7 @@ class MapsUnitLivewireTest extends TestCase
         $this->actingAs($user);
 
         $accessibleRegion = $this->seedRegionAndTypes();
-        session(['current_unit_id' => $this->createUnitInRegion($accessibleRegion)->id]);
+        $this->selectContextUnit($this->createUnitInRegion($accessibleRegion));
 
         $foreignRegion = Region::create([
             'name' => 'شهرستان بیگانه',
@@ -492,7 +505,7 @@ class MapsUnitLivewireTest extends TestCase
         $this->actingAs($user);
 
         $accessibleRegion = $this->seedRegionAndTypes();
-        session(['current_unit_id' => $this->createUnitInRegion($accessibleRegion)->id]);
+        $this->selectContextUnit($this->createUnitInRegion($accessibleRegion));
 
         Region::create(['name' => 'شهرستان بیگانه', 'type' => 'county']);
 
@@ -521,7 +534,7 @@ class MapsUnitLivewireTest extends TestCase
         // Broad scope: an accessible unit in the foreign region, so its boundary
         // is returned — and written to the cache.
         $this->actingAs($broadUser);
-        session(['current_unit_id' => $foreignUnit->id]);
+        $this->selectContextUnit($foreignUnit);
 
         Livewire::test('maps/unit')
             ->set('selectedRegions', [$foreignRegion->id])
@@ -533,7 +546,7 @@ class MapsUnitLivewireTest extends TestCase
         // the scope, the boundary written above is served here and the query
         // filter never runs — the leak this test exists to prevent.
         $this->actingAs($narrowUser);
-        session(['current_unit_id' => $inScopeUnit->id]);
+        $this->selectContextUnit($inScopeUnit);
 
         Livewire::test('maps/unit')
             ->set('selectedRegions', [$foreignRegion->id])
@@ -546,7 +559,7 @@ class MapsUnitLivewireTest extends TestCase
         $this->actingAs($user);
 
         $accessibleRegion = $this->seedRegionAndTypes();
-        session(['current_unit_id' => $this->createUnitInRegion($accessibleRegion)->id]);
+        $this->selectContextUnit($this->createUnitInRegion($accessibleRegion));
 
         $foreignRegion = Region::create([
             'name' => 'شهرستان بیگانه',
@@ -611,7 +624,7 @@ class MapsUnitLivewireTest extends TestCase
         $boundaryId = $this->createBoundary();
         $region->update(['boundary_id' => $boundaryId]);
 
-        session(['current_unit_id' => $this->createUnitInRegion($region)->id]);
+        $this->selectContextUnit($this->createUnitInRegion($region));
 
         Cache::flush();
 
@@ -647,7 +660,7 @@ class MapsUnitLivewireTest extends TestCase
         $this->actingAs($user);
 
         $region = $this->seedRegionAndTypes();
-        session(['current_unit_id' => $this->createUnitInRegion($region)->id]);
+        $this->selectContextUnit($this->createUnitInRegion($region));
         $old = $region->name;
 
         Cache::flush();
@@ -669,7 +682,7 @@ class MapsUnitLivewireTest extends TestCase
 
         $region = $this->seedRegionAndTypes();
         $region->update(['boundary_id' => $this->createBoundary()]);
-        session(['current_unit_id' => $this->createUnitInRegion($region)->id]);
+        $this->selectContextUnit($this->createUnitInRegion($region));
         $old = $region->name;
 
         Cache::flush();

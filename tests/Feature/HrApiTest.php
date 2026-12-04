@@ -163,6 +163,7 @@ class HrApiTest extends TestCase
         $b = Unit::create(['name' => 'ب', 'parent_id' => $a->id]);
         $a->update(['parent_id' => $b->id]);
 
+        $this->user->units()->attach($a->id, ['role' => 'staff', 'is_primary' => false]);
         Session::put('current_unit_id', $a->id);
 
         $token = $this->createApiToken($this->user, ['hr:read']);
@@ -527,6 +528,7 @@ class HrApiTest extends TestCase
         Unit::create(['name' => 'نوه در دسترس', 'parent_id' => $child->id]);
 
         // scope = subtree(child) → parent is out of scope, child must be a root.
+        $this->user->units()->attach($child->id, ['role' => 'staff', 'is_primary' => false]);
         Session::put('current_unit_id', $child->id);
 
         $token = $this->createApiToken($this->user, ['hr:read']);
@@ -703,6 +705,7 @@ class HrApiTest extends TestCase
 
         // The requested unit must be in scope: closing the cycle severs the
         // root link, so the session unit becomes A itself.
+        $this->user->units()->attach($a->id, ['role' => 'staff', 'is_primary' => false]);
         Session::put('current_unit_id', $a->id);
 
         $token = $this->createApiToken($this->user, ['hr:read']);
@@ -726,6 +729,7 @@ class HrApiTest extends TestCase
         $s = Unit::create(['name' => 'خودارجاع']);
         $s->update(['parent_id' => $s->id]);
 
+        $this->user->units()->attach($s->id, ['role' => 'staff', 'is_primary' => false]);
         Session::put('current_unit_id', $s->id);
 
         $token = $this->createApiToken($this->user, ['hr:read']);
@@ -747,6 +751,7 @@ class HrApiTest extends TestCase
         $c = Unit::create(['name' => 'ج', 'parent_id' => $b->id]);
         $a->update(['parent_id' => $c->id]);
 
+        $this->user->units()->attach($a->id, ['role' => 'staff', 'is_primary' => false]);
         Session::put('current_unit_id', $a->id);
 
         $token = $this->createApiToken($this->user, ['hr:read']);
@@ -787,6 +792,7 @@ class HrApiTest extends TestCase
         $root = Unit::create(['name' => 'ریشهٔ در دسترس', 'parent_id' => $outOfScopeParent->id]);
         $child = Unit::create(['name' => 'فرزند ریشه', 'parent_id' => $root->id]);
 
+        $this->user->units()->attach($root->id, ['role' => 'staff', 'is_primary' => false]);
         Session::put('current_unit_id', $root->id);
 
         $token = $this->createApiToken($this->user, ['hr:read']);

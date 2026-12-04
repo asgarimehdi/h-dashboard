@@ -82,7 +82,9 @@ class MapsCountyLivewireTest extends TestCase
 
         $region = $this->seedRegionWithBoundary();
 
-        session(['current_unit_id' => $this->createUnitInRegion($region)->id]);
+        $sessionUnit = $this->createUnitInRegion($region);
+        $user->units()->attach($sessionUnit->id, ['role' => 'staff', 'is_primary' => false]);
+        session(['current_unit_id' => $sessionUnit->id]);
 
         Cache::flush();
 

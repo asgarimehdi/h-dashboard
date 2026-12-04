@@ -35,7 +35,7 @@ return new class extends Component
             return;
         }
 
-        $hasAccess = $user->units()->where('units.id', $this->selectedUnitId)->exists();
+        $hasAccess = AccessService::userHoldsUnit($user, (int) $this->selectedUnitId);
 
         if (! $hasAccess) {
             return;

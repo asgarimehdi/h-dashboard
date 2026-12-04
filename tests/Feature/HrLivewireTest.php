@@ -407,6 +407,9 @@ class HrLivewireTest extends TestCase
     {
         $countUnitQueries = function (): int {
             Cache::flush();
+            // Each page load is a new request in production; reset the scoped
+            // services (and their request memo) the test container keeps.
+            app()->forgetScopedInstances();
             $count = 0;
             DB::listen(function ($query) use (&$count) {
                 if (str_contains($query->sql, 'from "units"')) {

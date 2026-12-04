@@ -44,6 +44,7 @@ beforeEach(function () {
     $this->admin = User::factory()->create(['n_code' => $this->person->n_code]);
     $this->admin->givePermissionTo('manage_users');
     $this->admin->givePermissionTo('manage_roles');
+    $this->admin->units()->attach($this->unit->id, ['role' => 'staff', 'is_primary' => true]);
 
     Session::put('current_unit_id', $this->unit->id);
     $this->confirmedPasswordSession();
@@ -151,6 +152,7 @@ test('users management pages are protected by RBAC', function () {
 test('non-admin with manage_users cannot assign roles without manage_roles', function () {
     $operator = User::factory()->create();
     $operator->givePermissionTo('manage_users');
+    $operator->units()->attach($this->unit->id, ['role' => 'staff', 'is_primary' => true]);
 
     $targetPerson = Person::create([
         'n_code' => '1111111111',
@@ -196,6 +198,7 @@ test('non-admin with manage_users cannot edit admin user', function () {
 
     $operator = User::factory()->create();
     $operator->givePermissionTo('manage_users');
+    $operator->units()->attach($this->unit->id, ['role' => 'staff', 'is_primary' => true]);
 
     $response = Livewire::actingAs($operator)
         ->test('users.index')
@@ -504,6 +507,7 @@ test('#1171: the unit tree renders only while the modal is open', function () {
  */
 test('#1171: a 200-unit tree does not reach the closed page', function () {
     $root = Unit::create(['name' => 'ریشه سازمانی']);
+    $this->admin->units()->attach($root->id, ['role' => 'staff', 'is_primary' => false]);
     Session::put('current_unit_id', $root->id);
 
     // Baseline: the closed page with ONE unit in scope.

@@ -38,6 +38,7 @@ beforeEach(function () {
     $this->user->givePermissionTo('view_assigned_tickets');
     $this->user->givePermissionTo('create_ticket');
     $this->user->givePermissionTo('view_all_tickets');
+    $this->user->units()->attach($this->unit->id, ['role' => 'staff', 'is_primary' => true]);
 
     Session::put('current_unit_id', $this->unit->id);
 });
