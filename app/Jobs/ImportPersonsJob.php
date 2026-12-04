@@ -3,6 +3,7 @@
 namespace App\Jobs;
 
 use App\Imports\PersonImport;
+use App\Jobs\Concerns\FinishesImportRun;
 use App\Jobs\Concerns\RevalidatesImportActor;
 use App\Support\ImportStatus;
 use Illuminate\Bus\Queueable;
@@ -27,8 +28,15 @@ use Maatwebsite\Excel\Facades\Excel;
 #[Connection('redis-reports')]
 class ImportPersonsJob implements ShouldQueue
 {
-    use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
+    use Dispatchable, FinishesImportRun, InteractsWithQueue, Queueable, SerializesModels;
     use RevalidatesImportActor;
+
+    /**
+     * #2078 (owner decision): the failure toast must say whether re-uploading
+     * the same sheet is safe. Persons are matched on the unique `n_code`, so a
+     * re-upload updates the same rows instead of duplicating them.
+     */
+    private const REUPLOAD_HINT = 'آپلود دوبارهٔ همین فایل امن است؛ ردیف‌های موجود به‌روزرسانی می‌شوند و ردیف تکراری ساخته نمی‌شود.';
 
     public int $timeout = 600;
 
@@ -84,30 +92,10 @@ class ImportPersonsJob implements ShouldQueue
 
         Excel::import($import, Storage::path($this->path));
 
-        // Delete only after a successful run; a failed import keeps the stored
-        // sheet for inspection/diagnosis.
-        Storage::delete($this->path);
-
-        $results = $import->getImportResults();
-
-        // #1194: publish the outcome so the browser learns the rows exist.
-        if ($this->userId !== null) {
-            if ($this->statusToken !== null) {
-                ImportStatus::publish($this->userId, $this->statusToken, $results);
-            }
-
-            // #1981: pass the dispatch token — a null token is a deliberate
-            // no-op, so a stale job can never free a newer claim.
-            ImportStatus::release($this->userId, $this->statusToken);
-        }
-
-        Log::info('ImportPersonsJob: completed', [
-            'path' => $this->path,
-            'created' => $results['created'],
-            'updated' => $results['updated'],
-            'skipped' => $results['skipped'],
-            'errors' => count($results['errors'] ?? []),
-        ]);
+        // #2078: the rows are committed once `Excel::import()` returns. The
+        // shared helper publishes that result before any post-commit side
+        // effect, so a failed cleanup cannot be reported as a failed import.
+        $this->finishImportRun($import->getImportResults());
     }
 
     public function failed(\Throwable $exception): void
@@ -122,7 +110,12 @@ class ImportPersonsJob implements ShouldQueue
         // it failed.
         if ($this->userId !== null) {
             if ($this->statusToken !== null) {
-                ImportStatus::publishFailure($this->userId, $this->statusToken, $exception->getMessage());
+                // #2078: tell the operator whether retrying the upload is safe.
+                ImportStatus::publishFailure(
+                    $this->userId,
+                    $this->statusToken,
+                    $exception->getMessage().' '.self::REUPLOAD_HINT,
+                );
             }
 
             // #1981: pass the dispatch token — a null token is a deliberate

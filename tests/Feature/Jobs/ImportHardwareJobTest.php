@@ -499,7 +499,8 @@ class ImportHardwareJobTest extends TestCase
 
         $result = ImportStatus::read($user->id, $token);
         $this->assertSame('failed', $result['state']);
-        $this->assertSame('boom', $result['error']);
+        $this->assertStringContainsString('boom', (string) $result['error']);
+        $this->assertStringContainsString('آپلود دوباره', (string) $result['error']);
         $this->assertTrue(ImportStatus::claim($user->id, 'next-token'));
     }
 
@@ -566,6 +567,87 @@ class ImportHardwareJobTest extends TestCase
     }
 
     /**
+     * #2078: rows are committed once `Excel::import()` returns. A failure in
+     * a post-commit side effect (here, deleting the stored sheet) must keep
+     * the published success and only add a warning.
+     */
+    public function test_a_post_commit_cleanup_failure_keeps_the_committed_success(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['manage_hardware']);
+
+        $token = 'post-commit-cleanup';
+        $this->assertTrue(ImportStatus::claim($user->id, $token));
+
+        Storage::disk('local')->put(
+            'imports/post-commit-cleanup.csv',
+            $this->hardwareCsv($user->n_code, 'PC-POST-COMMIT')
+        );
+
+        $this->failStoredSheetDeletion();
+
+        Log::spy();
+
+        (new ImportHardwareJob(
+            path: 'imports/post-commit-cleanup.csv',
+            compareKey: 'pc_name',
+            selectedActions: ['row_2' => 'create'],
+            accessibleUnitIds: [$unit->id],
+            userId: $user->id,
+            statusToken: $token,
+        ))->handle();
+
+        $this->assertDatabaseHas('hardwares', ['pc_name' => 'PC-POST-COMMIT']);
+
+        $result = ImportStatus::read($user->id, $token);
+        $this->assertNotNull($result);
+        $this->assertSame('done', $result['state']);
+        $this->assertTrue($result['committed']);
+        $this->assertSame(1, $result['created']);
+        $this->assertNotEmpty($result['warnings'] ?? []);
+        $this->assertTrue(ImportStatus::claim($user->id, 'next-token'));
+
+        Log::shouldHaveReceived('warning')
+            ->once()
+            ->withArgs(fn (string $message, array $context) => str_contains($message, 'post-commit sheet cleanup failed'));
+    }
+
+    /**
+     * #2078: a failure after a committed result must not rewrite the success
+     * the browser is already polling.
+     */
+    public function test_failed_after_a_committed_result_keeps_the_success(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['manage_hardware']);
+
+        $token = 'late-failure';
+        $this->assertTrue(ImportStatus::claim($user->id, $token));
+
+        ImportStatus::publish($user->id, $token, [
+            'created' => 1,
+            'updated' => 0,
+            'skipped' => 0,
+            'errors' => [],
+        ]);
+
+        (new ImportHardwareJob(
+            path: 'imports/late.csv',
+            compareKey: 'pc_name',
+            selectedActions: ['row_2' => 'create'],
+            accessibleUnitIds: [],
+            userId: $user->id,
+            statusToken: $token,
+        ))->failed(new \RuntimeException('late side effect'));
+
+        $result = ImportStatus::read($user->id, $token);
+
+        $this->assertNotNull($result);
+        $this->assertSame('done', $result['state']);
+        $this->assertTrue($result['committed']);
+        $this->assertSame(1, $result['created']);
+        $this->assertArrayNotHasKey('error', $result);
+    }
+
+    /**
      * #1194: a failed import must also free the slot and tell the browser,
      * otherwise the user is locked out of importing for the whole TTL.
      */
@@ -591,7 +673,8 @@ class ImportHardwareJobTest extends TestCase
 
         $this->assertNotNull($result, 'Expected the failed job to publish a failure.');
         $this->assertSame('failed', $result['state']);
-        $this->assertSame('boom', $result['error']);
+        $this->assertStringContainsString('boom', (string) $result['error']);
+        $this->assertStringContainsString('آپلود دوباره', (string) $result['error']);
 
         $this->assertTrue(ImportStatus::claim($user->id, 'next-token'));
     }

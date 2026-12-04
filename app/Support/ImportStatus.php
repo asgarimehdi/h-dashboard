@@ -134,11 +134,16 @@ final class ImportStatus
             self::key($userId, $token),
             [
                 'state' => 'done',
+                // #2078: the rows are committed. The browser uses this to
+                // distinguish "nothing was written" from a post-commit
+                // side-effect warning.
+                'committed' => true,
                 'created' => (int) ($results['created'] ?? 0),
                 'updated' => (int) ($results['updated'] ?? 0),
                 'skipped' => (int) ($results['skipped'] ?? 0),
                 'errors' => count($errors),
                 'error_messages' => self::errorMessages($errors),
+                'warnings' => [],
             ],
             self::TTL_SECONDS
         );
@@ -176,17 +181,55 @@ final class ImportStatus
 
     /**
      * Publish a failure so the user is not left watching a spinner forever.
+     *
+     * #2078 (owner decision): a committed run already published `done`.
+     * `failed()` can run after the commit — for a post-commit side effect or
+     * a worker that died late — and must never rewrite that success into a
+     * failure. The rows exist; the browser has to keep saying so.
      */
     public static function publishFailure(int $userId, string $token, string $message): void
     {
+        $current = self::read($userId, $token);
+
+        if (($current['state'] ?? null) === 'done') {
+            return;
+        }
+
         Cache::put(
             self::key($userId, $token),
             [
                 'state' => 'failed',
+                'committed' => false,
                 'error' => $message,
             ],
             self::TTL_SECONDS
         );
+    }
+
+    /**
+     * #2078: attach post-commit warnings to an already-published success.
+     *
+     * The result is published before the side effects (sheet cleanup, claim
+     * release) run, so a failure there can only be reported by updating the
+     * `done` entry. A failure result is left untouched: a warning never
+     * converts a failed import into a success.
+     *
+     * @param  array<int, string>  $warnings
+     */
+    public static function publishWarnings(int $userId, string $token, array $warnings): void
+    {
+        $current = self::read($userId, $token);
+
+        if (($current['state'] ?? null) !== 'done' || $warnings === []) {
+            return;
+        }
+
+        $existing = $current['warnings'] ?? [];
+        $existing = is_array($existing) ? $existing : [];
+
+        $current['warnings'] = array_values(array_unique(array_merge($existing, $warnings)));
+
+        Cache::put(self::key($userId, $token), $current, self::TTL_SECONDS);
     }
 
     /**

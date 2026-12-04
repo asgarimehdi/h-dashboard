@@ -7,6 +7,7 @@ use App\Jobs\ImportUnitsJob;
 use App\Models\Person;
 use App\Models\Unit;
 use App\Models\User;
+use App\Support\ImportStatus;
 use Database\Seeders\PermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
@@ -642,6 +643,48 @@ class UnitsImportTest extends TestCase
 
         $this->assertSame(1, Unit::query()->where('name', 'دانشگاه علوم پزشکی')->count());
         $this->assertFalse(Storage::disk()->exists($path), 'a successful run deletes the stored sheet');
+    }
+
+    /**
+     * #2078: the units importer shares the same commit boundary as the other
+     * two wizards. A failing post-commit cleanup must keep the published
+     * success and only add a warning.
+     */
+    public function test_a_post_commit_cleanup_failure_keeps_the_committed_success(): void
+    {
+        Storage::fake('local');
+
+        $user = $this->adminUser();
+
+        $csv = implode("\t", self::HEADERS)."\n"
+            ."وزارت بهداشت > دانشگاه علوم پزشکی\tدانشگاه علوم پزشکی\tدانشگاه علوم پزشکی\t\t\tوزارت بهداشت\t1\tفعال\t0\t\t\t\n";
+
+        $path = 'imports/units-post-commit.csv';
+        Storage::disk('local')->put($path, $csv);
+
+        $token = 'units-post-commit';
+        $this->assertTrue(ImportStatus::claim($user->id, $token));
+
+        $this->failStoredSheetDeletion();
+
+        (new ImportUnitsJob(
+            path: $path,
+            compareKey: 'full_path',
+            selectedActions: ['row_2' => 'create'],
+            accessibleUnitIds: [1],
+            userId: $user->id,
+            statusToken: $token,
+        ))->handle();
+
+        $this->assertSame(1, Unit::query()->where('name', 'دانشگاه علوم پزشکی')->count());
+
+        $result = ImportStatus::read($user->id, $token);
+        $this->assertNotNull($result);
+        $this->assertSame('done', $result['state']);
+        $this->assertTrue($result['committed']);
+        $this->assertSame(1, $result['created']);
+        $this->assertNotEmpty($result['warnings'] ?? []);
+        $this->assertTrue(ImportStatus::claim($user->id, 'next-token'));
     }
 
     // ------------------------------------------------------------------
