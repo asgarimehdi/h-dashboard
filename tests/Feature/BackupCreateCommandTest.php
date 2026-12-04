@@ -4,12 +4,14 @@ use App\Console\Commands\CreateBackup;
 use App\Models\BackupRun;
 use App\Models\User;
 use App\Services\Backup\BackupService;
+use App\Support\Backup\TableRegistry;
 use Database\Seeders\PermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 use Tests\Support\Concerns\InteractsWithBackupFiles;
 use Tests\Support\Concerns\InteractsWithTestSetup;
 use Tests\TestCase;
@@ -123,6 +125,51 @@ test('the retention window keeps the fourteen newest scheduled archives', functi
 
     expect(file_exists($oldest))->toBeFalse();
     expect(scheduledBackupFiles())->toHaveCount(14);
+});
+
+test('a prune failure after a successful export keeps the success row and exits zero', function () {
+    Log::spy();
+
+    $backups = new class(app(TableRegistry::class)) extends BackupService
+    {
+        public function pruneScheduledArchives(int $keep = self::SCHEDULED_RETENTION, bool $dryRun = false): array
+        {
+            throw new RuntimeException('prune exploded');
+        }
+    };
+
+    $this->app->instance(BackupService::class, $backups);
+
+    $this->artisan('backup:create')->assertExitCode(0);
+
+    expect(scheduledBackupFiles())->toHaveCount(1);
+
+    $run = BackupRun::query()->latest('id')->first();
+
+    expect($run->status)->toBe(BackupRun::STATUS_SUCCESS);
+    expect($run->archive)->toContain('backup-full-');
+    expect(BackupRun::query()->where('status', BackupRun::STATUS_FAILURE)->count())->toBe(0);
+
+    Log::shouldHaveReceived('error')
+        ->with(Mockery::pattern('/prune failed/'))
+        ->once();
+});
+
+test('a success-row write failure keeps the archive and exits zero', function () {
+    Log::spy();
+
+    // `backup_runs` is deliberately outside the TableRegistry, so the export
+    // still succeeds; only the bookkeeping insert fails.
+    Schema::drop('backup_runs');
+
+    $this->artisan('backup:create')->assertExitCode(0);
+
+    expect(scheduledBackupFiles())->toHaveCount(1);
+
+    Log::shouldHaveReceived('error')
+        ->with(Mockery::pattern('/could not record the successful run/'))
+        ->once();
+    Log::shouldNotHaveReceived('error', [Mockery::pattern('/backup:create failed/')]);
 });
 
 test('a second consecutive failure records the error and announces it once', function () {
