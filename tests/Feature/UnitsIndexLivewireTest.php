@@ -21,6 +21,7 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
+use Livewire\Features\SupportLockedProperties\CannotUpdateLockedPropertyException;
 use Livewire\Features\SupportTesting\Testable;
 use Livewire\Livewire;
 use Spatie\Permission\Models\Role;
@@ -903,6 +904,75 @@ class UnitsIndexLivewireTest extends TestCase
         Livewire::test('units.index')
             ->assertSet('userUnitLevel', 'county')
             ->assertSet('fixedRegionId', 2);
+    }
+
+    // ==================== #2100: authority-scoped props are #[Locked] ====================
+
+    /**
+     * #2100: the five authority-scoped props are written only by
+     * determineUserLevel() on the server. A `$wire.set` on any of them is a
+     * tamper attempt and must not reach the scope filters.
+     */
+    public function test_authority_scoped_props_reject_client_updates(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['organization']);
+        $this->actingAs($user);
+
+        $tamper = [
+            'userUnitLevel' => 'ministry',
+            'userRegionId' => 3,
+            'fixedRegionId' => 3,
+            'userUnitTypeId' => 2,
+            'userUnitId' => 99,
+        ];
+
+        foreach ($tamper as $property => $value) {
+            $component = Livewire::test('units.index');
+
+            try {
+                $component->set($property, $value);
+                $this->fail("{$property} accepted a client update");
+            } catch (CannotUpdateLockedPropertyException) {
+                // expected — 419 in production (owner decision on #2100)
+                $this->assertTrue(true, "{$property} is locked");
+            }
+        }
+    }
+
+    /**
+     * #2100: a county-level caller keeps its own region even after a tamper
+     * attempt, so a saved unit can never be misattributed to another county.
+     */
+    public function test_county_region_survives_a_tamper_attempt_on_save(): void
+    {
+        ['user' => $user, 'unit' => $parent] = $this->createUserWithUnit(['organization']);
+        $parent->update(['unit_type_id' => 3, 'region_id' => 2]); // county
+        $this->actingAs($user);
+
+        $component = Livewire::test('units.index')
+            ->assertSet('userUnitLevel', 'county')
+            ->assertSet('fixedRegionId', 2);
+
+        try {
+            $component->set('fixedRegionId', 3);
+            $this->fail('fixedRegionId accepted a client update');
+        } catch (CannotUpdateLockedPropertyException) {
+            // expected
+        }
+
+        $component
+            ->assertSet('fixedRegionId', 2)
+            ->call('openModalForCreate')
+            ->set('name', 'واحد منطقه دستکاری‌شده')
+            ->set('unit_type_id', 4) // network — allowed child of deputy (type 3)
+            ->set('region_id', 3)    // payload points at the other county
+            ->set('parent_id', $parent->id)
+            ->call('saveUnit');
+
+        $this->assertDatabaseHas('units', [
+            'name' => 'واحد منطقه دستکاری‌شده',
+            'region_id' => 2,
+        ]);
     }
 
     // ==================== Toggle ticket capability ====================

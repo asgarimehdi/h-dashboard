@@ -69,14 +69,19 @@ return new class extends Component
     // The `*_name` entries are the `withAggregate` aliases loaded in units().
     private const SORTABLE_COLUMNS = ['id', 'name', 'description', 'unit_type_name', 'region_name', 'parent_name', 'can_receive_tickets', 'is_active'];
 
+    #[Locked]
     public $userUnitLevel;
 
+    #[Locked]
     public $userRegionId;
 
+    #[Locked]
     public $fixedRegionId;
 
+    #[Locked]
     public $userUnitTypeId;
 
+    #[Locked]
     public $userUnitId;
 
     public function mount(): void
