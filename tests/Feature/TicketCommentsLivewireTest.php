@@ -15,6 +15,7 @@ use Illuminate\Support\Facades\Session;
 use Livewire\Livewire;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Spatie\Permission\PermissionRegistrar;
+use Tests\Support\Concerns\InteractsWithAtomicToggles;
 use Tests\Support\Concerns\InteractsWithTestSetup;
 use Tests\TestCase;
 
@@ -22,6 +23,7 @@ covers(TicketComment::class);
 
 class TicketCommentsLivewireTest extends TestCase
 {
+    use InteractsWithAtomicToggles;
     use InteractsWithTestSetup;
     use RefreshDatabase;
 
@@ -586,6 +588,74 @@ class TicketCommentsLivewireTest extends TestCase
             ->assertSee('پاسخ-پرمشغله-11')
             ->assertSee('پاسخ-پرمشغله-12')
             ->assertDontSee('نمایش پاسخ‌های بیشتر');
+    }
+
+    // #2107: a reply posted to a parent already at the cap must be visible in
+    // the same round-trip. The parent has MORE than replyLimit + REPLY_CAP
+    // replies (25 + 1), so only widening the window to the parent's full
+    // children_count can reveal the new reply — `replyLimit += REPLY_CAP`
+    // would stop at 20 and leave reply #26 hidden.
+    public function test_reply_posted_to_a_parent_at_the_cap_is_visible_immediately(): void
+    {
+        $parent = $this->makeComment('والد-پرسابقه');
+        for ($i = 1; $i <= 25; $i++) {
+            $this->makeComment(sprintf('پاسخ-قبلی-%02d', $i), $parent->id);
+        }
+
+        $component = Livewire::test('tickets.ticket-comments')
+            ->call('openForTicket', $this->ticket->id)
+            ->assertSee('پاسخ-قبلی-10')
+            ->assertDontSee('پاسخ-قبلی-11');
+
+        $component->call('startReply', $parent->id)
+            ->set('replyBody', 'پاسخ-تازه-در-سقف')
+            ->call('addReply', $parent->id);
+
+        $this->assertDatabaseHas('ticket_comments', [
+            'ticket_id' => $this->ticket->id,
+            'parent_id' => $parent->id,
+            'body' => 'پاسخ-تازه-در-سقف',
+        ]);
+
+        $component->assertSee('پاسخ-تازه-در-سقف')
+            ->assertDontSee('نمایش پاسخ‌های بیشتر');
+        $this->assertSame(26, $component->get('replyLimit'));
+    }
+
+    // #2107 edge: replying to a parent below the cap must not shrink the
+    // window the viewer already has open.
+    public function test_replying_below_the_cap_keeps_the_existing_reply_window(): void
+    {
+        $parent = $this->makeComment('والد-کم‌پاسخ');
+        $this->makeComment('پاسخ-تنها', $parent->id);
+
+        $component = Livewire::test('tickets.ticket-comments')
+            ->call('openForTicket', $this->ticket->id);
+
+        $this->assertSame(10, $component->get('replyLimit'));
+
+        $component->call('startReply', $parent->id)
+            ->set('replyBody', 'پاسخ-تازه-کم‌پاسخ')
+            ->call('addReply', $parent->id)
+            ->assertSee('پاسخ-تازه-کم‌پاسخ');
+
+        $this->assertSame(10, $component->get('replyLimit'));
+    }
+
+    // #2107: the owner asked for a cheap success toast in the same PR so the
+    // author gets confirmation even before reading the thread.
+    public function test_adding_a_reply_shows_a_success_toast(): void
+    {
+        $parent = $this->makeComment('والد-توست');
+
+        $component = Livewire::test('tickets.ticket-comments')
+            ->call('openForTicket', $this->ticket->id)
+            ->call('startReply', $parent->id)
+            ->set('replyBody', 'پاسخ-با-توست')
+            ->call('addReply', $parent->id);
+
+        $this->assertSame('success', $this->toastType($component));
+        $this->assertSame('پاسخ با موفقیت ثبت شد', $this->toastTitle($component));
     }
 
     public function test_body_html_is_never_hydrated(): void

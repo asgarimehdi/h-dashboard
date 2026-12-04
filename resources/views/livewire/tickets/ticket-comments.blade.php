@@ -14,6 +14,8 @@ return new class extends Component
 {
     use WithPagination;
 
+    use \Mary\Traits\Toast;
+
     /**
      * #2072: roots are paginated 20 per page (API parity,
      * Api\TicketCommentController::index default per_page) and every reply
@@ -45,7 +47,9 @@ return new class extends Component
 
     /**
      * #2072: how many replies each parent currently exposes. Starts at
-     * REPLY_CAP and grows by that step on "نمایش پاسخ‌های بیشتر".
+     * REPLY_CAP, grows by that step on "نمایش پاسخ‌های بیشتر", and is
+     * widened to the target parent's reply count by addReply() (#2107) so a
+     * freshly posted reply is never left outside the visible window.
      */
     public int $replyLimit = self::REPLY_CAP;
 
@@ -238,8 +242,10 @@ return new class extends Component
 
     /**
      * #2072: reveal the next REPLY_CAP replies per parent. The cap is a
-     * per-parent `limit()` (groupLimit), so raising it never uncaps the whole
-     * thread — it only lets truncated parents render more.
+     * per-parent `limit()` (groupLimit), so raising it only lets truncated
+     * parents render more. #2107 may set the same window higher (to a busy
+     * parent's reply count) so a freshly posted reply stays visible — the
+     * owner accepted that global widening over hiding the new reply.
      */
     public function loadMoreReplies(): void
     {
@@ -281,9 +287,18 @@ return new class extends Component
             'body' => $this->replyBody,
         ]);
 
+        // #2107: replies render oldest-first and are capped at `replyLimit`
+        // per parent, so a reply appended to a parent already at the cap lands
+        // past the visible window. Widen the window to this parent's full
+        // reply count (never shrink it) so the new reply is visible in the
+        // same round-trip instead of looking like a failed post.
+        $this->replyLimit = max($this->replyLimit, $parent->children()->count());
+
         $this->replyBody = '';
         $this->replyToId = null;
         $this->refreshComments();
+
+        $this->success('پاسخ با موفقیت ثبت شد', position: 'toast-bottom');
     }
 
     public function startReply(int $commentId): void
