@@ -23,6 +23,7 @@
         "globals": "^17.14.0",
         "highcharts": "12.6.2",
         "laravel-vite-plugin": "^3.2",
+        "leaflet": "1.9.4",
         "prettier": "^3.10.1",
         "tailwindcss": "^4.0.14",
         "temporal-polyfill": "1.0.9",

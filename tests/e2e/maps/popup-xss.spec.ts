@@ -37,9 +37,14 @@ test.afterAll(() => {
 });
 
 /**
- * Popup content is a string only when it was bound as HTML (`bindPopup(str)`);
- * a callback-bound popup resolves later and is not part of this contract.
+ * Popup content is a string when bound as HTML (`bindPopup(str)`); a
+ * callback-bound popup resolves later, so the string walk cannot see it.
  * `/maps/point` nests markers inside an `L.layerGroup`, so the walk recurses.
+ *
+ * Callback-bound popups are covered separately below (#2125): /map's
+ * map-dashboard binds `bindPopup(() => this.createPopup(type, props))`, and
+ * the static PHP guard resolves that builder — this spec proves the same
+ * escaping end-to-end in a real Leaflet popup.
  */
 function collectPopups(): string[] {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -108,6 +113,105 @@ async function assertEscaped(page: Page, url: string): Promise<void> {
   expect(await page.locator('.leaflet-popup-content img, .leaflet-popup-content script').count()).toBe(0);
   expect(await page.evaluate(() => (window as unknown as { __xss?: number }).__xss)).toBeUndefined();
 }
+
+const TILE_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  'base64',
+);
+
+async function stubTiles(page: Page): Promise<void> {
+  await page.route(/tile\.openstreetmap\.org/, (route) =>
+    route.fulfill({ status: 200, contentType: 'image/png', body: TILE_PNG }),
+  );
+}
+
+async function waitForMap(page: Page): Promise<void> {
+  await page.locator('#map').waitFor({ state: 'visible', timeout: 15000 });
+
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() => {
+          const w = window as unknown as {
+            Alpine?: { store: (name: string) => { get: () => { getContainer(): HTMLElement } | null } };
+          };
+          const map = w.Alpine?.store('map')?.get() ?? null;
+          return !!map && map.getContainer() === document.querySelector('#map');
+        }),
+      { timeout: 15000, message: 'the store must hand out a map bound to the live #map container' },
+    )
+    .toBe(true);
+
+  await page.waitForTimeout(750);
+}
+
+/**
+ * /map's map-dashboard binds popups as callbacks
+ * (`bindPopup(() => this.createPopup(type, props))`). The units payload is
+ * mocked so the marker is deterministic and independent of seeded geography;
+ * the callback itself is the code under test.
+ */
+const CALLBACK_UNIT = {
+  type: 'FeatureCollection',
+  features: [
+    {
+      type: 'Feature',
+      properties: { id: 1, name: PAYLOAD, unit_type_id: 19, lat: 36.6, lng: 48.5 },
+      geometry: { type: 'Point', coordinates: [48.5, 36.6] },
+    },
+  ],
+};
+
+test('dashboard callback-bound popup escapes unit name', async ({ page }) => {
+  await stubTiles(page);
+  await login(page);
+  await page.route('**/api/gis/units**', (route) =>
+    route.fulfill({ contentType: 'application/json', body: JSON.stringify(CALLBACK_UNIT) }),
+  );
+
+  await page.goto('/map');
+  await waitForMap(page);
+  await expect(page.locator('#map svg path.unit-marker')).toHaveCount(1, { timeout: 15000 });
+
+  const content = await page.evaluate((token) => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const map = (window as any).Alpine.store('map').get();
+    let found: string | null = null;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const walk = (layer: any): void => {
+      const raw = layer.getPopup?.()?.getContent?.();
+      const html = typeof raw === 'function' ? raw() : raw;
+      if (typeof html === 'string' && html.includes(token)) found = html;
+      layer.eachLayer?.(walk);
+    };
+    map.eachLayer(walk);
+
+    return found as string | null;
+  }, TOKEN);
+
+  expect(content, 'the callback popup must build the unit name').toBeTruthy();
+  expect(content).toContain('&lt;img');
+  expect(content).not.toContain('<img');
+  expect(content).not.toContain('<script');
+
+  await page.evaluate((token) => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const map = (window as any).Alpine.store('map').get();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const walk = (layer: any): void => {
+      const raw = layer.getPopup?.()?.getContent?.();
+      const html = typeof raw === 'function' ? raw() : raw;
+      if (typeof html === 'string' && html.includes(token)) layer.openPopup();
+      layer.eachLayer?.(walk);
+    };
+    map.eachLayer(walk);
+  }, TOKEN);
+
+  const popup = page.locator('.leaflet-popup-content').first();
+  await expect(popup).toContainText(PAYLOAD);
+  expect(await page.locator('.leaflet-popup-content img, .leaflet-popup-content script').count()).toBe(0);
+  expect(await page.evaluate(() => (window as unknown as { __xss?: number }).__xss)).toBeUndefined();
+});
 
 test('point popup escapes unit name', async ({ page }) => {
   await assertEscaped(page, '/maps/point');
