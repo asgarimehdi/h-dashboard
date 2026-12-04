@@ -4,6 +4,7 @@ use App\Http\Middleware\NoStoreApiResponses;
 use App\Http\Middleware\NoStoreAuthenticatedResponses;
 use App\Http\Middleware\RequestId;
 use App\Http\Middleware\SecurityHeaders;
+use App\Http\Middleware\ValidateSessionEpoch;
 use App\Http\Middleware\ValidateUnitContext;
 use App\Jobs\SyncZabbixJob;
 use App\Support\CacheHeaders;
@@ -122,6 +123,10 @@ return Application::configure(basePath: dirname(__DIR__))
             // devices' cookies die after a password change. Without it the
             // call in changePassword() is a no-op.
             AuthenticateSession::class,
+            // #2112: a membership removal bumps the user's session epoch, so
+            // this rejects every session that signed in before it — on pages
+            // and on `/livewire/update`, which shares this group.
+            ValidateSessionEpoch::class,
             SecurityHeaders::class,
             RequestId::class,
             // #2074: authenticated web responses may carry PII in their HTML,
@@ -136,6 +141,11 @@ return Application::configure(basePath: dirname(__DIR__))
         // 401/403 envelopes should be quotable too), so the correlation id
         // belongs here as well.
         $middleware->api(append: [
+            // #2112: a same-origin session-cookie API request runs
+            // `EnsureFrontendRequestsAreStateful` (StartSession +
+            // AuthenticateSession) before this, so the epoch check covers the
+            // stateful path too. Bearer requests have no session and pass.
+            ValidateSessionEpoch::class,
             RequestId::class,
             // #2046: every API payload is PII-bearing, so no client or shared
             // workstation may keep a copy past the scope that allowed it.

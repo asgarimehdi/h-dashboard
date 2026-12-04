@@ -24,6 +24,7 @@ use Spatie\Permission\Traits\HasRoles;
  * @property Carbon|null $email_verified_at
  * @property array<string, mixed> $settings
  * @property string|null $remember_token
+ * @property int $session_epoch
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
  * @property Carbon|null $deleted_at
@@ -189,7 +190,7 @@ class User extends Authenticatable
     }
 
     protected $hidden = ['password',
-        'settings', 'remember_token'];
+        'settings', 'remember_token', 'session_epoch'];
 
     /**
      * Derive API token abilities from the user's Spatie permissions.
