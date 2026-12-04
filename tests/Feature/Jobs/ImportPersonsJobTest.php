@@ -10,6 +10,7 @@ use Database\Seeders\PermissionSeeder;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Queue\MaxAttemptsExceededException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -493,6 +494,129 @@ class ImportPersonsJobTest extends TestCase
         Log::shouldHaveReceived('warning')
             ->once()
             ->withArgs(fn (string $message, array $context) => str_contains($message, 'post-commit sheet cleanup failed'));
+    }
+
+    /**
+     * #2108: the durable run row is written inside the sheet transaction, so
+     * its existence is proof that the rows committed.
+     */
+    public function test_a_committed_run_is_recorded_inside_the_sheet_transaction(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['manage_personnel']);
+
+        $token = 'run-row-token';
+        $this->assertTrue(ImportStatus::claim($user->id, $token));
+
+        Storage::disk('local')->put('imports/run-row.csv', $this->personsCsv('9000000150', $unit->id));
+
+        (new ImportPersonsJob(
+            path: 'imports/run-row.csv',
+            compareKey: 'n_code',
+            selectedActions: ['row_2' => 'create'],
+            accessibleUnitIds: [$unit->id],
+            userId: $user->id,
+            statusToken: $token,
+        ))->handle();
+
+        $run = DB::table('import_runs')->where('token', $token)->first();
+
+        $this->assertNotNull($run, 'a committed import must leave a durable run row');
+        $this->assertSame($user->id, (int) $run->user_id);
+        $this->assertSame('persons', $run->entity);
+        $this->assertSame('imports/run-row.csv', $run->path);
+        $this->assertSame(1, (int) $run->created);
+        $this->assertNotNull($run->committed_at);
+        $this->assertNotNull($run->published_at);
+    }
+
+    /**
+     * #2108: a worker can die after the sheet commits but before the result is
+     * published. `failed()` must read the durable run row and report the stored
+     * success instead of the queue's "attempted too many times" failure.
+     */
+    public function test_a_worker_that_died_before_publishing_reports_the_stored_success(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['manage_personnel']);
+
+        $token = 'worker-death-token';
+        $this->assertTrue(ImportStatus::claim($user->id, $token));
+
+        Storage::disk('local')->put(
+            'imports/worker-death.csv',
+            $this->personsCsv('9000000151', $unit->id)
+        );
+
+        $job = new ImportPersonsJob(
+            path: 'imports/worker-death.csv',
+            compareKey: 'n_code',
+            selectedActions: ['row_2' => 'create'],
+            accessibleUnitIds: [$unit->id],
+            userId: $user->id,
+            statusToken: $token,
+        );
+
+        $job->handle();
+
+        // Simulate the worker dying between the sheet commit and the publish:
+        // the run row exists, but the volatile result and its publish stamp do not.
+        Cache::forget(ImportStatus::key($user->id, $token));
+        DB::table('import_runs')->where('token', $token)->update(['published_at' => null]);
+
+        $job->failed(new MaxAttemptsExceededException('ImportPersonsJob has been attempted too many times.'));
+
+        $result = ImportStatus::read($user->id, $token);
+
+        $this->assertNotNull($result, 'the durable run must be republished');
+        $this->assertSame('done', $result['state']);
+        $this->assertTrue($result['committed']);
+        $this->assertSame(1, $result['created']);
+        $this->assertArrayNotHasKey('error', $result);
+        $this->assertNotNull(
+            DB::table('import_runs')->where('token', $token)->value('published_at'),
+            'republishing must stamp published_at'
+        );
+    }
+
+    /**
+     * #2108: the Person counterpart of the hardware atomicity guard. A rolled
+     * back sheet must leave no "committed" run row behind.
+     */
+    public function test_a_rolled_back_sheet_leaves_no_run_row(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['manage_personnel']);
+
+        $token = 'rolled-back-token';
+        $this->assertTrue(ImportStatus::claim($user->id, $token));
+
+        Storage::disk('local')->put(
+            'imports/rolled-back.csv',
+            $this->personsCsv('9000000152', $unit->id)
+        );
+
+        DB::connection()->beforeExecuting(function (string $query): void {
+            if (preg_match('/^insert\s+into\s+"?persons"?/i', $query)) {
+                throw new \RuntimeException('forced person insert failure');
+            }
+        });
+
+        $job = new ImportPersonsJob(
+            path: 'imports/rolled-back.csv',
+            compareKey: 'n_code',
+            selectedActions: ['row_2' => 'create'],
+            accessibleUnitIds: [$unit->id],
+            userId: $user->id,
+            statusToken: $token,
+        );
+
+        try {
+            $job->handle();
+            $this->fail('the forced person insert failure must surface');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame('forced person insert failure', $exception->getMessage());
+        }
+
+        $this->assertDatabaseMissing('persons', ['n_code' => '9000000152']);
+        $this->assertDatabaseMissing('import_runs', ['token' => $token]);
     }
 
     /**

@@ -5,7 +5,6 @@ namespace App\Jobs;
 use App\Imports\HardwareImport;
 use App\Jobs\Concerns\FinishesImportRun;
 use App\Jobs\Concerns\RevalidatesImportActor;
-use App\Support\ImportStatus;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -109,6 +108,7 @@ class ImportHardwareJob implements ShouldQueue
         $import->setAccessibleUnitIds($scope);
         $import->setSelectedActions($this->selectedActions);
         $import->setAuditContext($this->userId, $this->source ?? 'import', $this->ip, $this->userAgent);
+        $import->setRunContext($this->statusToken, $this->userId, 'hardware', $this->path);
 
         Excel::import($import, Storage::path($this->path));
 
@@ -126,22 +126,9 @@ class ImportHardwareJob implements ShouldQueue
         // lives. The pre-#1759 delete was a review-note add-on, not a decision:
         // nothing ever retried a sheet.
         //
-        // The browser was told the import is running, so it has to learn that
-        // it failed — otherwise the table silently keeps the old rows.
-        if ($this->userId !== null) {
-            if ($this->statusToken !== null) {
-                // #2078: tell the operator whether retrying the upload is safe.
-                ImportStatus::publishFailure(
-                    $this->userId,
-                    $this->statusToken,
-                    $exception->getMessage().' '.self::REUPLOAD_HINT,
-                );
-            }
-
-            // #1981: pass the dispatch token — a null token is a deliberate
-            // no-op, so a stale job can never free a newer claim.
-            ImportStatus::release($this->userId, $this->statusToken);
-        }
+        // #2108: a committed run is republished from its durable row, so a
+        // worker that died before publishing is not reported as a failure.
+        $this->failImportRun($exception, self::REUPLOAD_HINT);
 
         Log::error('ImportHardwareJob failed', [
             'path' => $this->path,

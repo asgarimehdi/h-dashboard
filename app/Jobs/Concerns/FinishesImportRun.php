@@ -2,6 +2,7 @@
 
 namespace App\Jobs\Concerns;
 
+use App\Models\ImportRun;
 use App\Support\ImportStatus;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
@@ -35,6 +36,18 @@ trait FinishesImportRun
         // overwrite a `done` result — see {@see ImportStatus::publishFailure()}).
         if ($this->userId !== null && $this->statusToken !== null) {
             ImportStatus::publish($this->userId, $this->statusToken, $results);
+
+            // #2108: the durable run row is the fallback `failed()` reads if
+            // the worker dies before the volatile publish reaches the browser.
+            try {
+                ImportRun::markPublished($this->statusToken);
+            } catch (\Throwable $exception) {
+                Log::warning(static::class.': import run publish stamp failed', [
+                    'path' => $this->path,
+                    'user_id' => $this->userId,
+                    'error' => $exception->getMessage(),
+                ]);
+            }
         }
 
         try {
@@ -90,5 +103,48 @@ trait FinishesImportRun
         } catch (\Throwable) {
             // Logging is a side effect too: never let it flip a committed run.
         }
+    }
+
+    /**
+     * #2108: report a queue-level failure without lying about a committed run.
+     *
+     * A worker killed after the sheet commit (SIGKILL, OOM, host restart) never
+     * reaches `finishImportRun()`. The queue retries the one-attempt job and
+     * then calls `failed()`; the durable `import_runs` row is the only proof
+     * the rows exist. When it does, republish its stored result instead of the
+     * queue's "attempted too many times" failure.
+     */
+    private function failImportRun(\Throwable $exception, string $reuploadHint): void
+    {
+        if ($this->userId === null) {
+            return;
+        }
+
+        if ($this->statusToken !== null) {
+            $run = ImportRun::committedFor($this->statusToken);
+
+            if ($run !== null) {
+                // Keep an already-published result (it may carry post-commit
+                // warnings) and only fill the gap when the worker died before
+                // publishing.
+                $current = ImportStatus::read($this->userId, $this->statusToken);
+
+                if (($current['state'] ?? null) !== 'done') {
+                    ImportStatus::publish($this->userId, $this->statusToken, $run->results());
+                }
+
+                ImportRun::markPublished($this->statusToken);
+            } else {
+                ImportStatus::publishFailure(
+                    $this->userId,
+                    $this->statusToken,
+                    $exception->getMessage().' '.$reuploadHint,
+                );
+            }
+        }
+
+        // #1981: pass the dispatch token — a null token is a deliberate no-op,
+        // so a stale job can never free a newer claim.
+        ImportStatus::release($this->userId, $this->statusToken);
     }
 }
