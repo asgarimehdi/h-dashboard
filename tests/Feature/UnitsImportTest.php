@@ -594,30 +594,131 @@ class UnitsImportTest extends TestCase
         $this->assertFalse((bool) $unit->is_active);
     }
 
-    public function test_a_child_of_a_rejected_parent_rolls_back_the_whole_sheet(): void
+    /**
+     * #2121: a child of a parent row the preview rejects can never be written.
+     * The preview must say so (not offer a green `create`) and the confirm
+     * pass must skip it with its own error instead of throwing at flush time
+     * and rolling the whole sheet back.
+     */
+    public function test_a_child_of_a_rejected_parent_is_rejected_without_failing_the_sheet(): void
     {
         $this->adminUser();
 
         $rows = [
             // The parent is rejected for an unknown province; its type is
-            // otherwise valid, so the child's type check passes in preview.
+            // otherwise valid, so the child's own checks pass.
             ['وزارت بهداشت > دانشگاه علوم پزشکی', 'دانشگاه علوم پزشکی', 'دانشگاه علوم پزشکی', 'استان ناموجود', '', 'وزارت بهداشت', 1, 'فعال', '0', '', '', ''],
             ['وزارت بهداشت > دانشگاه علوم پزشکی > معاونت بهداشت', 'معاونت بهداشت', 'معاونت بهداشت', '', '', 'دانشگاه علوم پزشکی', 2, 'فعال', '0', '', '', ''],
         ];
 
         $preview = $this->importSheet($rows);
 
-        $this->assertSame(1, $preview['created'], 'only the child previews as a create');
-        $this->assertCount(1, $preview['errors']);
+        $this->assertSame(0, $preview['created'], 'the child cannot be written, so it must not preview as a create');
+        $this->assertSame('error', $preview['preview'][1]['status']);
+        $this->assertCount(2, $preview['errors']);
+        $this->assertSame(3, $preview['errors'][1]['row']);
+        $this->assertStringContainsString('والد', $preview['errors'][1]['error']);
+        $this->assertStringContainsString('دانشگاه علوم پزشکی', $preview['errors'][1]['error']);
 
-        try {
-            $this->importSheet($rows, self::HEADERS, [1], $this->confirmActions($preview));
-            $this->fail('confirming a child of a rejected parent must fail the sheet');
-        } catch (\RuntimeException $exception) {
-            $this->assertStringContainsString('والد', $exception->getMessage());
-        }
+        // Confirming must not throw: the child is skipped, not the whole sheet.
+        $results = $this->importSheet($rows, self::HEADERS, [1], $this->confirmActions($preview));
 
-        // The whole sheet is one transaction: the child was never committed.
+        $this->assertSame(0, $results['created']);
+        $this->assertSame(2, $results['skipped']);
+        $this->assertCount(2, $results['errors']);
+        $this->assertSame(0, Unit::query()->whereIn('name', ['دانشگاه علوم پزشکی', 'معاونت بهداشت'])->count());
+    }
+
+    /**
+     * #2121: skipping the parent row in the preview leaves the child without a
+     * parent, so the child is skipped with its own error while the rest of the
+     * sheet is written.
+     */
+    public function test_skipping_a_parent_row_skips_its_child_and_keeps_the_rest_of_the_sheet(): void
+    {
+        $this->adminUser();
+
+        $rows = [
+            ['وزارت بهداشت > دانشگاه علوم پزشکی', 'دانشگاه علوم پزشکی', 'دانشگاه علوم پزشکی', '', '', 'وزارت بهداشت', 1, 'فعال', '0', '', '', ''],
+            ['وزارت بهداشت > دانشگاه علوم پزشکی > معاونت بهداشت', 'معاونت بهداشت', 'معاونت بهداشت', '', '', 'دانشگاه علوم پزشکی', 2, 'فعال', '0', '', '', ''],
+            ['وزارت بهداشت > دانشگاه علوم پزشکی تبریز', 'دانشگاه علوم پزشکی تبریز', 'دانشگاه علوم پزشکی', '', '', 'وزارت بهداشت', 1, 'فعال', '0', '', '', ''],
+        ];
+
+        $preview = $this->importSheet($rows);
+        $this->assertSame(3, $preview['created']);
+
+        $actions = $this->confirmActions($preview);
+        $actions['row_2'] = 'skip';
+
+        $results = $this->importSheet($rows, self::HEADERS, [1], $actions);
+
+        $this->assertSame(1, $results['created'], 'the unrelated row must still be created');
+        $this->assertSame(2, $results['skipped']);
+        $this->assertCount(1, $results['errors']);
+        $this->assertSame(3, $results['errors'][0]['row']);
+        $this->assertStringContainsString('والد', $results['errors'][0]['error']);
+        $this->assertStringContainsString('دانشگاه علوم پزشکی', $results['errors'][0]['error']);
+
+        $this->assertSame(1, Unit::query()->where('name', 'دانشگاه علوم پزشکی تبریز')->count());
+        $this->assertSame(0, Unit::query()->whereIn('name', ['دانشگاه علوم پزشکی', 'معاونت بهداشت'])->count());
+    }
+
+    /**
+     * #2121: the writability check is a transitive closure over the sheet's
+     * parent graph — a grandchild of a skipped ancestor must be skipped too,
+     * each descendant with its own error.
+     */
+    public function test_skipping_an_ancestor_skips_every_descendant_in_the_chain(): void
+    {
+        $this->adminUser();
+
+        $rows = [
+            ['وزارت بهداشت > دانشگاه علوم پزشکی', 'دانشگاه علوم پزشکی', 'دانشگاه علوم پزشکی', '', '', 'وزارت بهداشت', 1, 'فعال', '0', '', '', ''],
+            ['وزارت بهداشت > دانشگاه علوم پزشکی > معاونت بهداشت', 'معاونت بهداشت', 'معاونت بهداشت', '', '', 'دانشگاه علوم پزشکی', 2, 'فعال', '0', '', '', ''],
+            ['وزارت بهداشت > دانشگاه علوم پزشکی > معاونت بهداشت > شبکه بهداشت', 'شبکه بهداشت', 'شبکه بهداشت', '', '', 'معاونت بهداشت', 3, 'فعال', '0', '', '', ''],
+            ['وزارت بهداشت > دانشگاه علوم پزشکی تبریز', 'دانشگاه علوم پزشکی تبریز', 'دانشگاه علوم پزشکی', '', '', 'وزارت بهداشت', 1, 'فعال', '0', '', '', ''],
+        ];
+
+        $preview = $this->importSheet($rows);
+        $this->assertSame(4, $preview['created']);
+
+        $actions = $this->confirmActions($preview);
+        $actions['row_2'] = 'skip';
+
+        $results = $this->importSheet($rows, self::HEADERS, [1], $actions);
+
+        $this->assertSame(1, $results['created']);
+        $this->assertSame(3, $results['skipped']);
+        $this->assertSame([3, 4], array_column($results['errors'], 'row'));
+        $this->assertSame(0, Unit::query()->whereIn('name', ['دانشگاه علوم پزشکی', 'معاونت بهداشت', 'شبکه بهداشت'])->count());
+        $this->assertSame(1, Unit::query()->where('name', 'دانشگاه علوم پزشکی تبریز')->count());
+    }
+
+    /**
+     * #2121: the wizard accepts `update` for any row, including one the preview
+     * calls `create`. That row is not written either, so its child is skipped
+     * with the same clear error.
+     */
+    public function test_choosing_update_for_a_parent_row_that_is_created_skips_its_child(): void
+    {
+        $this->adminUser();
+
+        $rows = [
+            ['وزارت بهداشت > دانشگاه علوم پزشکی', 'دانشگاه علوم پزشکی', 'دانشگاه علوم پزشکی', '', '', 'وزارت بهداشت', 1, 'فعال', '0', '', '', ''],
+            ['وزارت بهداشت > دانشگاه علوم پزشکی > معاونت بهداشت', 'معاونت بهداشت', 'معاونت بهداشت', '', '', 'دانشگاه علوم پزشکی', 2, 'فعال', '0', '', '', ''],
+        ];
+
+        $preview = $this->importSheet($rows);
+
+        $actions = $this->confirmActions($preview);
+        $actions['row_2'] = 'update';
+
+        $results = $this->importSheet($rows, self::HEADERS, [1], $actions);
+
+        $this->assertSame(0, $results['created']);
+        $this->assertSame(2, $results['skipped']);
+        $this->assertCount(1, $results['errors']);
+        $this->assertSame(3, $results['errors'][0]['row']);
         $this->assertSame(0, Unit::query()->whereIn('name', ['دانشگاه علوم پزشکی', 'معاونت بهداشت'])->count());
     }
 
