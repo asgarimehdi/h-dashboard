@@ -34,7 +34,9 @@
          libraries (~85% of the global JS payload) on top of ~167 KB for Leaflet
          core + jalalidatepicker — on every page, including the ones that never
          touch a map or a Persian date field. Each page now loads what it needs
-         with `@assets` (also from #1182 — see below):
+         with `@assets` (also from #1182 — see below). FullCalendar v7 is the
+         one exception: it is a Vite dynamic chunk imported from the eager
+         module instead (#2081 — v7 ships ESM only):
            maps/route, maps/route2  -> leaflet core + routing-machine
            units/map                -> leaflet core + leaflet.draw
            map/map-dashboard, maps/county, maps/unit, maps/point,
@@ -53,6 +55,9 @@
             <body>, and on navigate Livewire morphs the body and runs Alpine
             BEFORE evaluating those scripts — measured as `L is not defined` and
             a blank map on /dashboard -> /maps/county (#028, #1182).
+            FullCalendar's v7 chunk is the one other allowed shape: a dynamic
+            `import()` from `todo-calendar.js` (#2081), which keeps its ~313 KB
+            off the eager bundle.
          The CSS half (#1018) is untouched by #1182: `leaflet.css` and
          `jalalidatepicker.min.css` stay linked here, and LeafletCssScopingTest
          pins them to this <head>.

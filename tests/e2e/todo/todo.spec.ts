@@ -1,3 +1,4 @@
+import type { Page } from '@playwright/test';
 import { test, expect, login, waitForLivewire, waitForToast } from '../shared/fixtures';
 
 /**
@@ -12,6 +13,20 @@ test.describe('todo calendar', () => {
     await page.waitForLoadState('networkidle');
   });
 
+  /**
+   * #2081: FullCalendar v7 renders every event as `role="button"` (with the
+   * event title as its accessible name). A title that happens to contain a
+   * label like «ذخیره» therefore collides with
+   * `getByRole('button', { name: 'ذخیره' })`, whose string match is
+   * substring-based: the seeded «تنظیم نرخ ذخیره‌سازی لاگ‌ها» event made two of
+   * these tests fail non-deterministically. Scope modal controls to the open
+   * `<dialog>` — the events live outside it.
+   */
+  const openModal = (page: Page) =>
+    page
+      .locator('dialog[open]')
+      .filter({ has: page.locator('input[wire\\:model="title"]') });
+
   test('todo page loads with calendar', async ({ page }) => {
     // Page header should show the title
     await expect(page.locator('text=تقویم سازمانی')).toBeVisible();
@@ -21,14 +36,91 @@ test.describe('todo calendar', () => {
     await expect(page.getByRole('button', { name: 'تسک جدید' })).toBeVisible();
   });
 
+  /**
+   * #2081: this page used to load the vendored 6.x `.global.min.js`; v7 is an
+   * npm dependency rendered as a dynamic Vite chunk. A visible `#calendar`
+   * proves only that the container exists — these assertions prove the v7
+   * calendar actually mounted, in Persian, with an RTL month grid.
+   */
+  test('renders the v7 month grid in Persian', async ({ page }) => {
+    await page.waitForFunction(
+      () => !!(window as unknown as Record<string, unknown>).calendarInstance,
+    );
+
+    const calendar = page.locator('#calendar');
+    const table = calendar.getByRole('table');
+    await expect(table).toBeVisible();
+
+    // v7's `dayGridMonth` is `fixedWeekCount: true` → six rows of seven cells.
+    await expect(table.getByRole('cell')).toHaveCount(42);
+
+    // The `fa` locale drives the weekday headers, and `direction: 'rtl'` the
+    // document direction.
+    await expect(table.getByRole('columnheader').first()).toContainText('شنبه');
+    await expect(page.locator('html')).toHaveAttribute('dir', 'rtl');
+
+    // v7's toolbar view switchers are tabs; the page's own labels survive as
+    // the `monthText`/`weekTextLong`/`dayText` overrides.
+    await expect(calendar.getByRole('tab', { name: /ماهانه/ })).toBeVisible();
+    await expect(calendar.getByRole('tab', { name: /هفتگی/ })).toBeVisible();
+    await expect(calendar.getByRole('tab', { name: /روزانه/ })).toBeVisible();
+
+    // Week/day views share the same instance and grid machinery.
+    await calendar.getByRole('tab', { name: /هفتگی/ }).click();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (window as unknown as Record<string, { view: { type: string } }>)
+              .calendarInstance?.view.type,
+        ),
+      )
+      .toBe('timeGridWeek');
+  });
+
+  /**
+   * #2081: the whole point of the dynamic `import()` is that the ~313 KB v7
+   * chunk (plus its 17 KB CSS) never rides the eager bundle. A fresh browser
+   * context (empty HTTP cache) guarantees the chunk request has to hit the
+   * network, so the assertion cannot pass because of a cached response.
+   */
+  test('loads the v7 chunk on /todo only', async ({ browser }) => {
+    const context = await browser.newContext();
+    const fresh = await context.newPage();
+    const chunkRequests: string[] = [];
+    fresh.on('request', (request) => {
+      if (request.url().includes('todo-calendar-fullcalendar')) {
+        chunkRequests.push(request.url());
+      }
+    });
+
+    try {
+      await login(fresh);
+      expect(chunkRequests).toHaveLength(0);
+
+      await fresh.goto('/dashboard');
+      await fresh.waitForLoadState('networkidle');
+      expect(chunkRequests).toHaveLength(0);
+
+      await fresh.goto('/todo');
+      await fresh.waitForFunction(
+        () => !!(window as unknown as Record<string, unknown>).calendarInstance,
+      );
+      expect(chunkRequests.some((url) => url.endsWith('.js'))).toBe(true);
+    } finally {
+      await context.close();
+    }
+  });
+
   test('can open create modal', async ({ page }) => {
     await page.getByRole('button', { name: 'تسک جدید' }).click();
+    const modal = openModal(page);
     // Modal should appear with title input
-    await expect(page.locator('input[wire\\:model="title"]')).toBeVisible();
+    await expect(modal.locator('input[wire\\:model="title"]')).toBeVisible();
     // Save button should be visible
-    await expect(page.getByRole('button', { name: 'ذخیره' })).toBeVisible();
+    await expect(modal.getByRole('button', { name: 'ذخیره', exact: true })).toBeVisible();
     // Cancel button should be visible
-    await expect(page.getByRole('button', { name: 'لغو' })).toBeVisible();
+    await expect(modal.getByRole('button', { name: 'لغو', exact: true })).toBeVisible();
   });
 
   test('can create a todo via modal', async ({ page }) => {
@@ -61,7 +153,7 @@ test.describe('todo calendar', () => {
 
     // Submit
     const save = waitForLivewire(page);
-    await page.getByRole('button', { name: 'ذخیره' }).click();
+    await openModal(page).getByRole('button', { name: 'ذخیره', exact: true }).click();
 
     // Wait for Livewire to complete and toast to appear
     await save;
@@ -70,10 +162,11 @@ test.describe('todo calendar', () => {
 
   test('can open and close modal', async ({ page }) => {
     await page.getByRole('button', { name: 'تسک جدید' }).click();
-    await expect(page.locator('input[wire\\:model="title"]')).toBeVisible();
+    const modal = openModal(page);
+    await expect(modal.locator('input[wire\\:model="title"]')).toBeVisible();
 
     // Close via cancel button
-    await page.getByRole('button', { name: 'لغو' }).click();
+    await modal.getByRole('button', { name: 'لغو', exact: true }).click();
     await page.waitForTimeout(500);
 
     // Modal should be hidden
