@@ -85,9 +85,11 @@ class TodoController extends Controller
 
         $user = $request->user();
 
-        // Explicit unit_id wins; fall back to the user's primary unit (pivot is_primary),
-        // then to the person's unit — never silently null (#431)
-        $unitId = $validated['unit_id'] ?? $user->primaryUnit()?->id ?? $user->person?->u_id;
+        // Explicit unit_id wins; otherwise the user's primary unit (pivot
+        // `is_primary`) — never a person's HR unit, which is not a scope grant
+        // (#1830/#2113). With neither, the request is refused below (403)
+        // rather than storing a null-unit todo (#249).
+        $unitId = $validated['unit_id'] ?? $user->primaryUnit()?->id;
 
         if (! $unitId || ! in_array($unitId, $request->accessibleIds())) {
             return response()->json(['message' => 'Unauthorized to create todo in this unit.'], 403);

@@ -234,7 +234,13 @@ new class extends Component
                         'start_at' => now(),
                         'end_at' => now()->addWeek(),
                         'is_completed' => false,
-                        'unit_id' => $destinationInScope ? $this->unit_id : session('current_unit_id', auth()->user()->person?->u_id),
+                        // #2113: no implicit unit fallback. The destination is
+                        // eligibility-checked, not accessibility-checked
+                        // (TicketTargetUnit), so an out-of-scope destination
+                        // leaves the auto-created todo unit-less — creator-owned
+                        // per #838 — instead of parking it in a session/HR unit
+                        // the creator may not hold.
+                        'unit_id' => $destinationInScope ? $this->unit_id : null,
                         'user_id' => auth()->id(),
                     ]);
                     $ticket->update(['task_id' => $todo->id]);

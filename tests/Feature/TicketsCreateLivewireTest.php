@@ -370,16 +370,15 @@ class TicketsCreateLivewireTest extends TestCase
         $todo = Todo::where('title', 'تیکت با تولید خودکار وظیفه')->firstOrFail();
         $this->assertFalse((bool) $todo->is_completed);
 
-        // #847 (تصمیم محصول، گزینهٔ ج): the auto-created todo must sit in the
-        // creator's scope. The destination here is an unrelated unit outside
-        // it, so the todo lands in the creator's own unit — the previous
-        // assertion (`$target->id`) encoded exactly the placement this issue
-        // removes, which put the fresh link out of every reader's reach.
-        $this->assertEquals($unit->id, $todo->unit_id);
+        // #847 (تصمیم محصول، گزینهٔ ج) required the auto-created todo to stay
+        // reachable by the creator. #2113 supersedes the *placement* half: the
+        // destination is outside the creator's scope and no unit is a safe
+        // implicit default, so the todo is unit-less and creator-owned (#838)
+        // — still readable by the creator, and by nobody else.
+        $this->assertNull($todo->unit_id);
 
         // #1682: the auto-created todo must be owned by the ticket creator.
-        // Without this the row is ownerless and, when the unit fallback is
-        // also null, matches no reader at all.
+        // Without this the row is ownerless and matches no reader at all.
         $this->assertSame($user->id, $todo->user_id);
 
         // Ticket must reference the new todo via task_id.
@@ -424,6 +423,35 @@ class TicketsCreateLivewireTest extends TestCase
         $this->assertFalse(
             Todo::accessibleTo([$target->id], User::factory()->create()->id)->whereKey($todo->id)->exists()
         );
+    }
+
+    public function test_auto_created_todo_ignores_the_person_unit_when_the_session_unit_is_gone(): void
+    {
+        // #2113: after #2105 the session unit can be forgotten mid-session
+        // (membership revoked). The auto-created todo must then be unit-less
+        // and creator-owned (#838), not parked in the creator's HR unit —
+        // which may no longer be a unit he holds.
+        $user = User::factory()->create();
+        $user->givePermissionTo('create_ticket');
+        // `UserFactory` seeds a Person with a `u_id`; keep it, so the removed
+        // fallback would have written the todo into that unit.
+        $this->assertNotNull($user->person?->u_id);
+        Session::forget('current_unit_id');
+
+        $target = $this->createTargetUnit('واحد مقصد بدون اسکوپ');
+
+        Livewire::actingAs($user)
+            ->test('tickets.create')
+            ->set('unit_id', $target->id)
+            ->set('subject', 'تیکت بدون واحدِ نشست')
+            ->set('content', 'محتوای تستی برای حذف fallback واحد شخص')
+            ->call('saveTicket')
+            ->assertHasNoErrors();
+
+        $todo = Todo::where('title', 'تیکت بدون واحدِ نشست')->firstOrFail();
+
+        $this->assertSame($user->id, $todo->user_id);
+        $this->assertNull($todo->unit_id);
     }
 
     public function test_links_existing_todo_when_task_id_provided(): void
@@ -717,9 +745,9 @@ class TicketsCreateLivewireTest extends TestCase
         Session::put('current_unit_id', $unit->id);
 
         // The destination is a plain, unrelated, ticket-receiving unit, so it
-        // is outside the creator's scope. The todo must land in the creator's
-        // own unit instead — otherwise the freshly linked task is itself
-        // invisible on every read surface.
+        // is outside the creator's scope. #2113: no unit is a safe implicit
+        // default for the linked todo, so it is unit-less and creator-owned
+        // (#838) — still readable by the creator, never by the destination.
         $target = $this->createTargetUnit('واحد مقصد بیرون از اسکوپ');
 
         Livewire::actingAs($user)
@@ -732,7 +760,14 @@ class TicketsCreateLivewireTest extends TestCase
 
         $todo = Todo::where('title', 'تیکت با خودکارسازی')->firstOrFail();
 
-        $this->assertSame($unit->id, $todo->unit_id);
+        $this->assertNull($todo->unit_id);
+        $this->assertSame($user->id, $todo->user_id);
+        $this->assertTrue(
+            Todo::accessibleTo([$unit->id], $user->id)->whereKey($todo->id)->exists()
+        );
+        $this->assertFalse(
+            Todo::accessibleTo([$target->id], User::factory()->create()->id)->whereKey($todo->id)->exists()
+        );
     }
 
     public function test_attachments_are_persisted(): void
