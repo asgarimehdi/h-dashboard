@@ -65,7 +65,7 @@ class TicketController extends Controller
     public function index(UnitScopedRequest $request): AnonymousResourceCollection
     {
         $request->validate([
-            'status' => 'sometimes|in:created,forwarded,accepted,completed,rejected',
+            'status' => ['sometimes', Rule::in(Ticket::STATUSES)],
             'priority' => ['sometimes', Rule::in(Ticket::PRIORITIES)],
         ]);
 

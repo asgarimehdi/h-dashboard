@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Http\Controllers\Api\GisController;
+use App\Http\Requests\GisRequest;
 use App\Http\Requests\UnitScopedRequest;
 use App\Models\Hardware;
 use App\Models\Person;
@@ -238,6 +239,102 @@ class GisApiTest extends TestCase
         // so `desktop` matches the stored `desktop` row verbatim.
         $this->assertCount(1, $response->json('features'));
         $this->assertEquals('desktop', $response->json('features.0.properties.type'));
+    }
+
+    // === Issue #2109: bounded, canonical filter values in the cache key ===
+
+    /**
+     * `type` is free text, so it is capped at the column's own width (255).
+     * A longer value used to be accepted and written under its own cache key;
+     * it must be a 422 that never reaches the cache, like every other bad
+     * parameter (#1721).
+     *
+     * @test
+     */
+    public function test_gis_hardware_type_is_bounded_to_the_column_length(): void
+    {
+        ['user' => $user] = $this->createBBoxUserWith(['map', 'manage_hardware']);
+        $token = $this->createApiToken($user, ['gis:read']);
+
+        $this->apiGet('/api/gis/hardware?bbox=48,36,49,37&type='.str_repeat('a', 255), $token)
+            ->assertOk();
+
+        Cache::spy();
+        Cache::shouldReceive('remember')->never();
+
+        $this->apiGet('/api/gis/hardware?bbox=48,36,49,37&type='.str_repeat('a', 256), $token)
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('type');
+    }
+
+    /**
+     * The key must carry the same canonical `type` the `LIKE` uses. Today the
+     * query normalises and the key does not, so `desktop  pc` and `desktop pc`
+     * are two cache entries for one SQL query (#2109). Surrounding whitespace
+     * never gets this far (TrimStrings), but the normaliser also collapses
+     * internal runs — and that divergence is reachable.
+     *
+     * @test
+     */
+    public function test_gis_hardware_type_cache_key_uses_the_normalised_value(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createBBoxUserWith(['map', 'manage_hardware']);
+        $person = Person::where('u_id', $unit->id)->firstOrFail();
+
+        Hardware::create([
+            'n_code' => $person->n_code,
+            'pc_name' => 'PC-001',
+            'type' => 'desktop pc',
+        ]);
+
+        $token = $this->createApiToken($user, ['gis:read']);
+        Cache::flush();
+
+        $this->apiGet('/api/gis/hardware?bbox=48,36,49,37&type=desktop%20pc', $token)
+            ->assertOk()
+            ->assertJsonCount(1, 'features');
+
+        DB::enableQueryLog();
+        DB::flushQueryLog();
+
+        $this->apiGet('/api/gis/hardware?bbox=48,36,49,37&type=desktop%20%20pc', $token)
+            ->assertOk()
+            ->assertJsonCount(1, 'features');
+
+        $sqls = array_column(DB::getQueryLog(), 'query');
+        DB::disableQueryLog();
+
+        $this->assertFalse(
+            collect($sqls)->contains(fn (string $sql) => str_contains($sql, 'from "hardwares"')),
+            'A differently-spaced type rebuilt the hardware query instead of reusing the canonical cache entry.'
+        );
+    }
+
+    /**
+     * `priority` and `status` now share the ticket vocabulary with
+     * `/api/tickets` instead of accepting any string and caching an empty
+     * collection (#2109).
+     *
+     * @return array<string, array{string, string}>
+     */
+    public static function invalidTicketFilterSamples(): array
+    {
+        return [
+            'priority outside the app vocabulary' => ['priority', 'high'],
+            'unknown status' => ['status', 'bogus'],
+        ];
+    }
+
+    /** @test */
+    #[DataProvider('invalidTicketFilterSamples')]
+    public function test_gis_tickets_rejects_values_outside_the_ticket_vocabulary(string $param, string $value): void
+    {
+        ['user' => $user] = $this->createBBoxUserWith(['map', 'view_all_tickets']);
+        $token = $this->createApiToken($user, ['gis:read']);
+
+        $this->apiGet("/api/gis/tickets?bbox=48,36,49,37&{$param}={$value}", $token)
+            ->assertStatus(422)
+            ->assertJsonValidationErrors($param);
     }
 
     // === Issue #2080: shutdown/mark are validated and filtered ===
@@ -1026,5 +1123,30 @@ class GisApiTest extends TestCase
 
         $this->assertSame('48.4716,36.6693,49,37', $method->invoke($controller, $withBbox));
         $this->assertSame('all', $method->invoke($controller, $withoutBbox));
+    }
+
+    /**
+     * #2109: the cache-key segments are built from the exact values the
+     * queries use — the normalised `type`, and the validated ticket
+     * vocabulary — so no two spellings of one filter can mint two entries.
+     *
+     * @test
+     */
+    public function test_gis_filter_key_segments_are_canonical(): void
+    {
+        $hardware = GisRequest::create('/api/gis/hardware', 'GET', [
+            'type' => '  desktop  ',
+            'shutdown' => 'true',
+        ]);
+        $tickets = GisRequest::create('/api/gis/tickets', 'GET', [
+            'priority' => 'urgent',
+            'status' => 'completed',
+        ]);
+        $empty = GisRequest::create('/api/gis/hardware', 'GET');
+
+        $this->assertSame(['type' => 'desktop', 'shutdown' => true], $hardware->hardwareKeySegment());
+        $this->assertSame(['priority' => 'urgent', 'status' => 'completed'], $tickets->ticketsKeySegment());
+        $this->assertSame([], $empty->hardwareKeySegment());
+        $this->assertSame([], $empty->ticketsKeySegment());
     }
 }
