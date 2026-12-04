@@ -48,6 +48,7 @@ class ImportPublicApiTest extends TestCase
             'setAccessibleUnitIds',
             'setAuditContext',
             'setCompareKey',
+            'setRunContext',
             'setSelectedActions',
         ], $this->publicMethods(HardwareImport::class));
 
@@ -73,6 +74,7 @@ class ImportPublicApiTest extends TestCase
             'normalizeForQuery',
             'normalizeForSearch',
             'setAccessibleUnitIds',
+            'setRunContext',
             'setSelectedActions',
         ], $this->publicMethods(PersonImport::class));
 
