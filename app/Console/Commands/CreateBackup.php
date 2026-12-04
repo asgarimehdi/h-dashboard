@@ -6,6 +6,7 @@ use App\Models\BackupRun;
 use App\Models\User;
 use App\Services\Backup\BackupService;
 use App\Services\NotificationService;
+use App\Support\Backup\BackupArchive;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
@@ -64,13 +65,27 @@ class CreateBackup extends Command
         }
 
         try {
-            $archive = $backups->exportAll($directory);
-            $removed = $backups->pruneScheduledArchives(BackupService::SCHEDULED_RETENTION);
+            // Only the export itself can turn this run into a failure. Once
+            // the archive is on disk, a fault in the bookkeeping (the
+            // success-row insert, the retention prune) must never reclassify
+            // a good backup as failed and advance the failure streak.
+            try {
+                $archive = $backups->exportAll($directory);
+            } catch (Throwable $exception) {
+                $this->recordFailure($exception);
+                $this->error('بک‌آپ ساخته نشد: '.$exception->getMessage());
 
-            BackupRun::create([
-                'status' => BackupRun::STATUS_SUCCESS,
-                'archive' => $archive->filename,
-            ]);
+                return self::FAILURE;
+            }
+
+            $this->recordSuccess($archive);
+
+            try {
+                $removed = $backups->pruneScheduledArchives(BackupService::SCHEDULED_RETENTION);
+            } catch (Throwable $pruneError) {
+                Log::error('backup:create: prune failed: '.$pruneError->getMessage());
+                $removed = [];
+            }
 
             $this->info(sprintf(
                 'آرشیو «%s» ساخته شد؛ %d فایل قدیمی حذف شد.',
@@ -79,13 +94,26 @@ class CreateBackup extends Command
             ));
 
             return self::SUCCESS;
-        } catch (Throwable $exception) {
-            $this->recordFailure($exception);
-            $this->error('بک‌آپ ساخته نشد: '.$exception->getMessage());
-
-            return self::FAILURE;
         } finally {
             $lock->release();
+        }
+    }
+
+    /**
+     * Record the successful attempt, isolated like `recordFailure()`.
+     *
+     * The archive exists, so losing the bookkeeping row must not turn the run
+     * into a failure: log it loudly and let the command report success.
+     */
+    private function recordSuccess(BackupArchive $archive): void
+    {
+        try {
+            BackupRun::create([
+                'status' => BackupRun::STATUS_SUCCESS,
+                'archive' => $archive->filename,
+            ]);
+        } catch (Throwable $recordError) {
+            Log::error('backup:create: could not record the successful run: '.$recordError->getMessage());
         }
     }
 
