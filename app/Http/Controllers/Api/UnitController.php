@@ -10,6 +10,7 @@ use App\Models\UnitTypeRelationship;
 use App\Rules\PerPage;
 use App\Services\AccessService;
 use App\Services\UnitDeletionService;
+use App\Support\RegionScope;
 use App\Support\RootUnitPrivilege;
 use Illuminate\Http\JsonResponse;
 
@@ -99,11 +100,24 @@ class UnitController extends Controller
             'lng' => 'nullable|numeric|between:-180,180',
         ]);
 
-        // Check organizational scope for parent_id and region_id
+        // Check organizational scope for parent_id and region_id. The region
+        // half used to be missing here while this comment claimed it ran
+        // (#2111).
         $accessibleIds = $request->accessibleIds();
 
         if (! empty($validated['parent_id']) && ! in_array($validated['parent_id'], $accessibleIds)) {
             return response()->json(['message' => 'Parent unit not accessible.'], 403);
+        }
+
+        // Issue #2111: `units.region_id` is an authorization boundary, not just
+        // an FK — the disease aggregates and the exported county column group by
+        // it, so a unit must not be filed into a region the caller cannot see.
+        // `RegionScope` is the same predicate the Livewire form uses, and `null`
+        // ("no region") is always allowed.
+        if (! RegionScope::for($request->user())->allows(
+            isset($validated['region_id']) ? (int) $validated['region_id'] : null,
+        )) {
+            return response()->json(['message' => 'Region not accessible.'], 403);
         }
 
         // Issue #1649: enforce the allowed-parent-type rule (web/API parity).
@@ -172,11 +186,25 @@ class UnitController extends Controller
             'lng' => 'nullable|numeric|between:-180,180',
         ]);
 
-        // Check organizational scope for parent_id
+        // Check organizational scope for parent_id and region_id (#2111: the
+        // region half was missing while this comment claimed it ran).
         $accessibleIds = $request->accessibleIds();
 
         if (! empty($validated['parent_id']) && ! in_array($validated['parent_id'], $accessibleIds)) {
             return response()->json(['message' => 'Parent unit not accessible.'], 403);
+        }
+
+        // Issue #2111: same region-scope rule as store(). A re-submitted STORED
+        // region is exempt so a legacy row outside the caller's region stays
+        // editable (name/data repair) — the #1864 `$alreadyRoot` precedent.
+        if (array_key_exists('region_id', $validated)) {
+            $submittedRegionId = $validated['region_id'] === null ? null : (int) $validated['region_id'];
+            $regionUnchanged = $submittedRegionId !== null
+                && $submittedRegionId === (int) $unit->region_id;
+
+            if (! RegionScope::for($request->user())->allows($submittedRegionId) && ! $regionUnchanged) {
+                return response()->json(['message' => 'Region not accessible.'], 403);
+            }
         }
 
         // Issue #1649: enforce the allowed-parent-type rule on the FINAL

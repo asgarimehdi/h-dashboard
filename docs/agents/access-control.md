@@ -155,6 +155,40 @@ exactly `manage_roles`. Pinned by the `#1607` blocks in `tests/Feature/UsersMana
 
 **AccessService** provides `accessibleUnitIds()` → unit IDs the current user can access (unit + descendants via recursive CTE). Results are cached and version-invalidated. It also provides `allUnitIds()` → every unit id, with **no actor and no session**, deliberately uncached (#836) — use it in scheduler/worker paths, where `accessibleUnitIds()` is always `[]`.
 
+### Region scope on unit write (issue #2111)
+
+`units.region_id` is an **authorization boundary**, not just an FK: the disease aggregates
+(`DiseaseAggregationService`, `DiseaseMapService`) and the exported county column group by it, so a
+unit written into a region the caller cannot see pollutes org-wide numbers. `region_id`/`province_id`
+are client-settable Livewire props, and the stored value comes from
+`units.index::determineRegionId()` — an `exists:regions,id` rule is not a scope check.
+
+`App\Support\RegionScope` is the ONE definition, shared by `units.index::saveUnit()` and
+`Api\UnitController::store()/update()` (the Livewire component calls it by FQCN — a `use` import
+there shifts the anonymous class and breaks its line-keyed PHPStan baseline):
+
+- The allowed set is **data-derived** — the regions the caller's accessible units already sit in
+  (owner decision 1). The level-based alternative ("anchor province ∪ its counties") needs a level
+  concept the API does not have.
+- `regionIds() === []` means "no region", never "no filter": the final test is a plain
+  `in_array(..., true)`, so an empty set rejects every non-null region. Never wrap it in
+  `when()`/`! empty()`.
+- A **null** region is "no region", not a foreign attribution, and stays writable — otherwise every
+  region-less legacy row would become uneditable.
+- **Org-wide scope is exempt**: when the root unit is in `accessibleUnitIds()`, the caller sees the
+  whole organization. (`UnitType::ROOT_ID` is the ministry HQ's unit id — the same fact
+  `determineUserLevel()` encodes with `$unit->id === 1`.)
+- **Update exemption**: re-submitting the STORED region of a row is not an attribution change, so a
+  legacy row stays editable (the #1864 `$alreadyRoot` precedent).
+- Ministry writes additionally require `province_id` to be a real **province** (not just any region)
+  and the attributed region to be that province or one of its counties (owner decision 5).
+- Error surface (owner decision 6): **UI toast**, **API 403** — "not allowed", not "bad input".
+  The province-type check is the one validation error, because it is bad input.
+
+Pinned by the `#2111` blocks in `tests/Feature/UnitsIndexLivewireTest.php` (foreign province fixture
+added per-test — the shared `provinces()` list is pinned elsewhere) and `tests/Feature/UnitApiTest.php`.
+
+
 **Key permissions:** `manage_users`, `organization`, `kargozini`, `map`, `manage_zabbix`, `calendar`, `view_all_tickets`, `create_ticket`, `view_assigned_tickets`, `manage_roles`, `op-cache`, `manage_hardware`, `bw`, `view_hr_dashboard`, `manage_personnel`, `manage_unit_tickets`, `manage_org_chart`, `manage_diseases`.
 
 ### Sidebar ↔ route permission contract
