@@ -659,6 +659,13 @@ test('a case is visible to its recorder unit and its subject unit, but not to an
         'subject_unit_id' => $subjectUnit->id,
     ]);
 
+    // The switcher can only park the session on a unit the user belongs to,
+    // so grant each inspected unit as a membership before switching.
+    $this->actor->units()->syncWithoutDetaching([
+        $subjectUnit->id => ['role' => 'staff', 'is_primary' => false],
+        $siblingUnit->id => ['role' => 'staff', 'is_primary' => false],
+    ]);
+
     expect(dc_listed($this->actorUnit))->toBe([$case->id])
         ->and(dc_listed($subjectUnit))->toBe([$case->id])
         ->and(dc_listed($siblingUnit))->toBe([]);

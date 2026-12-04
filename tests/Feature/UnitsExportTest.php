@@ -515,7 +515,8 @@ class UnitsExportTest extends TestCase
 
         $this->actingAs($user);
 
-        $this->assertNoNPlusOne(fn () => $this->rowsFromRoute(), 7);
+        // #2105 adds one constant `user_units` membership check per request.
+        $this->assertNoNPlusOne(fn () => $this->rowsFromRoute(), 8);
     }
 
     public function test_export_paths_for_self_parent_and_cycle_are_exact(): void

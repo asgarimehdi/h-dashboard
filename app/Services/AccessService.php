@@ -65,8 +65,28 @@ class AccessService
 
         $currentUnitId = session('current_unit_id');
 
+        // #2105: the session unit is a *preference*, never a grant. It survives
+        // a membership edit until the next full page load, while the Livewire
+        // update route and same-origin session-cookie API calls never run
+        // `ValidateUnitContext`. Re-check membership here — the one scope path
+        // every surface shares — before using it as the base. Only the current
+        // user's session may be mutated: policies call this method for others.
+        if ($currentUnitId && ($user->is(auth()->user()) || $user->is(request()->user())) && ! self::userHoldsUnit($user, (int) $currentUnitId)) {
+            session()->forget(['current_unit_id', 'current_unit_name']);
+            $currentUnitId = null;
+        }
+
+        // Recompute AFTER the re-check: the memo and `accessible_units:` keys
+        // must describe the scope actually used, never the revoked unit.
+        $sessionUnitId = $currentUnitId ?? 'none';
+        $memoKey = $user->id.':'.$sessionUnitId.':'.$version;
+
+        if (array_key_exists($memoKey, $this->memo)) {
+            return $this->memo[$memoKey];
+        }
+
         if ($currentUnitId) {
-            $baseUnitIds = [$currentUnitId];
+            $baseUnitIds = [(int) $currentUnitId];
         } else {
             $baseUnitIds = $this->baseUnitIds($user);
         }
@@ -86,6 +106,20 @@ class AccessService
         );
 
         return $this->memo[$memoKey] = $ids;
+    }
+
+    /**
+     * Does the user still hold the given unit through `user_units`?
+     *
+     * The single implementation of the membership predicate (#2105): the
+     * page-load middleware, the context picker and the scope resolver all ask
+     * this method, so a revocation cannot be honoured on one surface and
+     * missed on another. Membership (`user_units`) is the sole source of
+     * scope; a person's HR `u_id` is never consulted here (#1830).
+     */
+    public static function userHoldsUnit(User $user, int $unitId): bool
+    {
+        return $user->units()->where('units.id', $unitId)->exists();
     }
 
     /**

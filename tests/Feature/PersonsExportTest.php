@@ -844,7 +844,8 @@ class PersonsExportTest extends TestCase
 
         $this->actingAs($user);
 
-        $this->assertNoNPlusOne(fn () => $this->rowsFromRoute(), 10);
+        // #2105 adds one constant `user_units` membership check per request.
+        $this->assertNoNPlusOne(fn () => $this->rowsFromRoute(), 11);
     }
 
     /**
