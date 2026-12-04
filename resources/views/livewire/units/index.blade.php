@@ -480,7 +480,14 @@ return new class extends Component
         ];
 
         if ($this->userUnitLevel === 'ministry') {
-            $rules['province_id'] = 'required|exists:regions,id';
+            // #2111: the province picker must resolve to a province, not just
+            // any region — `exists:regions,id` alone let a ministry write file
+            // a county id under «استان», which empties the county dropdown and
+            // leaves `determineRegionId()` sitting on a county id.
+            $rules['province_id'] = [
+                'required',
+                \Illuminate\Validation\Rule::exists('regions', 'id')->where('type', 'province'),
+            ];
         }
 
         $this->validate($rules);
@@ -511,6 +518,46 @@ return new class extends Component
             $this->error('ایجاد یا انتقال واحد به سطح ریشه فقط توسط مدیر سیستم مجاز است.', position: 'toast-bottom');
 
             return;
+        }
+
+        // Issue #2111: `region_id`/`province_id` are client-settable and the
+        // value that actually lands comes from `determineRegionId()`, so the
+        // region is an authorization boundary, not just an `exists` rule — a
+        // unit filed into a region the caller cannot see pollutes the disease
+        // aggregates and the exported county column. `RegionScope` is the ONE
+        // definition, shared with Api\UnitController (FQCN on purpose: a `use`
+        // import would shift this anonymous class and break its line-keyed
+        // PHPStan baseline).
+        $targetRegionId = $this->determineRegionId();
+        $regionUnchanged = $editingUnit !== null
+            && $targetRegionId !== null
+            && (int) $targetRegionId === (int) $editingUnit->region_id;
+
+        // #1864 precedent (`$alreadyRoot`): re-submitting the STORED region of
+        // a legacy row must stay editable by whoever has that unit in scope —
+        // name/data-repair edits are not an attribution change.
+        if (! \App\Support\RegionScope::for(auth()->user())->allows($targetRegionId) && ! $regionUnchanged) {
+            $this->error('منطقه انتخاب‌شده خارج از محدوده دسترسی شماست.', position: 'toast-bottom');
+
+            return;
+        }
+
+        // Issue #2111 (owner decision 5): a ministry write carries BOTH a
+        // province and a region, and `determineRegionId()` reads `region_id`
+        // first — so without this a unit could be filed under a county of a
+        // DIFFERENT province. Same data-integrity class as the scope gap.
+        if ($this->userUnitLevel === 'ministry') {
+            $provinceId = (int) $this->province_id;
+            $targetRegion = Region::query()->whereKey($targetRegionId)->first(['id', 'parent_id']);
+
+            $regionInProvince = $targetRegion !== null
+                && ((int) $targetRegion->id === $provinceId || (int) $targetRegion->parent_id === $provinceId);
+
+            if ($targetRegionId !== null && ! $regionInProvince) {
+                $this->error('منطقه انتخاب‌شده با استان انتخاب‌شده همخوانی ندارد.', position: 'toast-bottom');
+
+                return;
+            }
         }
 
         if ($this->parent_id) {

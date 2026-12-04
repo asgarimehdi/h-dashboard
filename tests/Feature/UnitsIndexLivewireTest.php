@@ -975,6 +975,221 @@ class UnitsIndexLivewireTest extends TestCase
         ]);
     }
 
+    // ==================== #2111: region scope on unit write ====================
+
+    /**
+     * The shared fixture only has province 1 (and its counties 2, 3). The
+     * #2111 tests need a genuinely foreign province, so it is added per-test
+     * instead of in setUp() — `provinces()` is unfiltered for a ministry
+     * caller, and the existing ministry dropdown test pins that list to one
+     * row.
+     */
+    private function seedForeignProvince(): void
+    {
+        DB::table('regions')->insert([
+            ['id' => 4, 'name' => 'استان دوم', 'type' => 'province', 'parent_id' => null, 'created_at' => now(), 'updated_at' => now()],
+            ['id' => 5, 'name' => 'شهرستان استان دوم', 'type' => 'county', 'parent_id' => 4, 'created_at' => now(), 'updated_at' => now()],
+        ]);
+
+        $this->resetSequence('regions', 'id');
+    }
+
+    /**
+     * #2111: a province-level caller cannot attribute a unit to a region their
+     * accessible units do not cover. The payload prop is client-settable, so
+     * this must be a server-side check, not a hidden dropdown option.
+     */
+    public function test_province_user_cannot_assign_a_region_outside_its_scope(): void
+    {
+        $this->seedForeignProvince();
+
+        ['user' => $user, 'unit' => $parent] = $this->createUserWithUnit(['organization']);
+        $parent->update(['unit_type_id' => 2, 'region_id' => 1]);
+        $this->actingAs($user);
+
+        $component = Livewire::test('units.index')
+            ->assertSet('userUnitLevel', 'province')
+            ->call('openModalForCreate')
+            ->set('name', 'واحد استان دیگر')
+            ->set('unit_type_id', 3) // deputy — allowed child of university (type 2)
+            // `updatedRegionId` clears the parent, so the parent is set last.
+            ->set('region_id', 4)    // foreign province
+            ->set('parent_id', $parent->id)
+            ->call('saveUnit');
+
+        $this->assertDatabaseMissing('units', ['name' => 'واحد استان دیگر']);
+        $this->toastContaining($component, 'خارج از محدوده دسترسی');
+    }
+
+    /**
+     * #2111 (owner decision 1): the allowed set is DATA-DERIVED — a region is
+     * writable once an accessible unit already sits in it. The caller's own
+     * province is always in that set; a county joins it through a real unit.
+     */
+    public function test_province_user_can_assign_its_province_and_a_county_holding_an_accessible_unit(): void
+    {
+        ['user' => $user, 'unit' => $parent] = $this->createUserWithUnit(['organization']);
+        $parent->update(['unit_type_id' => 2, 'region_id' => 1]);
+        $this->actingAs($user);
+
+        Unit::create([
+            'name' => 'واحد موجود در شهرستان الف', 'unit_type_id' => 3,
+            'region_id' => 2, 'parent_id' => $parent->id,
+        ]);
+
+        Livewire::test('units.index')
+            ->call('openModalForCreate')
+            ->set('name', 'واحد در خود استان')
+            ->set('unit_type_id', 3)
+            ->set('region_id', 1)
+            ->set('parent_id', $parent->id)
+            ->call('saveUnit');
+
+        $this->assertDatabaseHas('units', ['name' => 'واحد در خود استان', 'region_id' => 1]);
+
+        Livewire::test('units.index')
+            ->call('openModalForCreate')
+            ->set('name', 'واحد در شهرستان الف')
+            ->set('unit_type_id', 3)
+            ->set('region_id', 2)
+            ->set('parent_id', $parent->id)
+            ->call('saveUnit');
+
+        $this->assertDatabaseHas('units', ['name' => 'واحد در شهرستان الف', 'region_id' => 2]);
+    }
+
+    /**
+     * #2111 (owner decision 3): the set is derived from the actor's units, not
+     * from the edited row, so a legacy row outside the region stays editable
+     * when its region is re-submitted unchanged — but not when it is moved.
+     */
+    public function test_update_keeps_an_unchanged_out_of_scope_region_editable_but_refuses_a_move(): void
+    {
+        $this->seedForeignProvince();
+
+        ['user' => $user, 'unit' => $parent] = $this->createUserWithUnit(['organization']);
+        $parent->update(['unit_type_id' => 2, 'region_id' => 1]);
+        $this->actingAs($user);
+
+        $legacy = Unit::create([
+            'name' => 'رکورد قدیمی', 'unit_type_id' => 3,
+            'region_id' => 4, 'parent_id' => $parent->id,
+        ]);
+
+        Livewire::test('units.index')
+            ->call('editUnit', $legacy->id)
+            ->assertSet('region_id', 4)
+            ->set('name', 'رکورد قدیمی ویرایش‌شده')
+            ->call('saveUnit');
+
+        $this->assertDatabaseHas('units', [
+            'id' => $legacy->id,
+            'name' => 'رکورد قدیمی ویرایش‌شده',
+            'region_id' => 4,
+        ]);
+
+        // Moving it to ANOTHER out-of-scope region is an attribution change.
+        $component = Livewire::test('units.index')
+            ->call('editUnit', $legacy->id)
+            ->set('region_id', 5)
+            ->set('parent_id', $parent->id) // cleared by updatedRegionId
+            ->call('saveUnit');
+
+        $this->assertDatabaseHas('units', ['id' => $legacy->id, 'region_id' => 4]);
+        $this->toastContaining($component, 'خارج از محدوده دسترسی');
+    }
+
+    /**
+     * #2111 (owner decision 1): ministry/org-wide scope is exempt — the root
+     * unit is inside the accessible set, so there is no "outside" region.
+     */
+    public function test_ministry_scope_may_attribute_any_region(): void
+    {
+        $this->seedForeignProvince();
+
+        Unit::factory()->create(['id' => 1, 'unit_type_id' => UnitType::ROOT_ID, 'name' => 'وزارت']);
+        $this->resyncSequence('units');
+
+        ['user' => $user] = $this->createUserWithUnit(['organization']);
+        Person::where('n_code', $user->n_code)->update(['u_id' => 1]);
+        // The scope itself is `user_units`, so the HQ must really be held.
+        $user->units()->syncWithoutDetaching([1 => ['role' => 'staff', 'is_primary' => false]]);
+        session()->put('current_unit_id', 1);
+        $this->actingAs($user->fresh());
+
+        Livewire::test('units.index')
+            ->assertSet('userUnitLevel', 'ministry')
+            ->call('openModalForCreate')
+            ->set('name', 'واحد وزارت در استان دوم')
+            ->set('unit_type_id', 2) // university — allowed child of the root type
+            ->set('province_id', 4)
+            ->set('region_id', 5)
+            ->set('parent_id', 1)
+            ->call('saveUnit');
+
+        $this->assertDatabaseHas('units', ['name' => 'واحد وزارت در استان دوم', 'region_id' => 5]);
+    }
+
+    /**
+     * #2111 (owner decision 5): the picked province and the attributed region
+     * must agree — `determineRegionId()` prefers `region_id`, so a county of a
+     * different province used to be written silently.
+     */
+    public function test_ministry_rejects_a_region_outside_the_selected_province(): void
+    {
+        $this->seedForeignProvince();
+
+        Unit::factory()->create(['id' => 1, 'unit_type_id' => UnitType::ROOT_ID, 'name' => 'وزارت']);
+        $this->resyncSequence('units');
+
+        ['user' => $user] = $this->createUserWithUnit(['organization']);
+        Person::where('n_code', $user->n_code)->update(['u_id' => 1]);
+        $user->units()->syncWithoutDetaching([1 => ['role' => 'staff', 'is_primary' => false]]);
+        session()->put('current_unit_id', 1);
+        $this->actingAs($user->fresh());
+
+        $component = Livewire::test('units.index')
+            ->assertSet('userUnitLevel', 'ministry')
+            ->call('openModalForCreate')
+            ->set('name', 'واحد ناهمخوان')
+            ->set('unit_type_id', 2)
+            ->set('province_id', 1)  // province 1
+            ->set('region_id', 5)    // county of province 4
+            ->set('parent_id', 1)
+            ->call('saveUnit');
+
+        $this->assertDatabaseMissing('units', ['name' => 'واحد ناهمخوان']);
+        $this->toastContaining($component, 'همخوانی ندارد');
+    }
+
+    /**
+     * #2111 (owner decision 5): `province_id` must resolve to a province, not
+     * just to an existing region.
+     */
+    public function test_ministry_rejects_a_county_as_the_province(): void
+    {
+        Unit::factory()->create(['id' => 1, 'unit_type_id' => UnitType::ROOT_ID, 'name' => 'وزارت']);
+        $this->resyncSequence('units');
+
+        ['user' => $user] = $this->createUserWithUnit(['organization']);
+        Person::where('n_code', $user->n_code)->update(['u_id' => 1]);
+        $user->units()->syncWithoutDetaching([1 => ['role' => 'staff', 'is_primary' => false]]);
+        session()->put('current_unit_id', 1);
+        $this->actingAs($user->fresh());
+
+        Livewire::test('units.index')
+            ->assertSet('userUnitLevel', 'ministry')
+            ->call('openModalForCreate')
+            ->set('name', 'واحد استان نامعتبر')
+            ->set('unit_type_id', 2)
+            ->set('province_id', 2) // county, not province
+            ->set('parent_id', 1)
+            ->call('saveUnit')
+            ->assertHasErrors(['province_id']);
+
+        $this->assertDatabaseMissing('units', ['name' => 'واحد استان نامعتبر']);
+    }
+
     // ==================== Toggle ticket capability ====================
 
     public function test_toggle_ticket_capability(): void

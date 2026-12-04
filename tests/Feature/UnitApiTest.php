@@ -799,4 +799,98 @@ class UnitApiTest extends TestCase
         // (b) re-submitting the stored root pair must not 403 (alreadyRoot exemption)
         $this->apiPut("/api/units/{$unit->id}", $payload, $token)->assertOk();
     }
+
+    // ==================== #2111: region scope on unit write ====================
+
+    /**
+     * #2111: a unit may only be attributed to a region the caller's accessible
+     * units already cover (data-derived set). These fixtures need real
+     * `unit_types` + the 3→2 parent relationship, because the #1649 type rule
+     * runs before the write.
+     */
+    private function seedRegionScopeFixture(): void
+    {
+        $this->seedUnitTypes();
+
+        DB::table('unit_type_relationships')->insert([
+            'child_unit_type_id' => 3,
+            'allowed_parent_unit_type_id' => 2,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        DB::table('regions')->insert([
+            ['id' => 1, 'name' => 'Province A', 'type' => 'province', 'parent_id' => null, 'created_at' => now(), 'updated_at' => now()],
+            ['id' => 2, 'name' => 'County A', 'type' => 'county', 'parent_id' => 1, 'created_at' => now(), 'updated_at' => now()],
+            ['id' => 3, 'name' => 'Province B', 'type' => 'province', 'parent_id' => null, 'created_at' => now(), 'updated_at' => now()],
+        ]);
+
+        $this->resyncSequence('regions');
+        $this->resyncSequence('unit_type_relationships');
+    }
+
+    public function test_store_rejects_a_region_outside_the_accessible_scope(): void
+    {
+        $this->seedRegionScopeFixture();
+        ['unit' => $parent] = $this->createUserWithUnit(['organization']);
+        $parent->update(['unit_type_id' => 2, 'region_id' => 1]);
+        $token = $this->createApiToken(User::first(), ['units:read', 'units:write']);
+
+        $response = $this->apiPost('/api/units', [
+            'name' => 'Out-of-scope-region',
+            'unit_type_id' => 3,
+            'parent_id' => $parent->id,
+            'region_id' => 3, // foreign province
+        ], $token);
+
+        $response->assertStatus(403);
+        $this->assertDatabaseMissing('units', ['name' => 'Out-of-scope-region']);
+    }
+
+    public function test_store_accepts_a_region_inside_the_accessible_scope(): void
+    {
+        $this->seedRegionScopeFixture();
+        ['unit' => $parent] = $this->createUserWithUnit(['organization']);
+        $parent->update(['unit_type_id' => 2, 'region_id' => 1]);
+        $token = $this->createApiToken(User::first(), ['units:read', 'units:write']);
+
+        $response = $this->apiPost('/api/units', [
+            'name' => 'In-scope-region',
+            'unit_type_id' => 3,
+            'parent_id' => $parent->id,
+            'region_id' => 1,
+        ], $token);
+
+        $response->assertStatus(201);
+        $this->assertDatabaseHas('units', ['name' => 'In-scope-region', 'region_id' => 1]);
+    }
+
+    public function test_update_refuses_a_region_move_outside_the_scope(): void
+    {
+        $this->seedRegionScopeFixture();
+        ['unit' => $unit] = $this->createUserWithUnit(['organization']);
+        $unit->update(['unit_type_id' => 2, 'region_id' => 1]);
+        $legacy = Unit::create([
+            'name' => 'Legacy-row', 'unit_type_id' => 3,
+            'region_id' => 3, 'parent_id' => $unit->id,
+        ]);
+        $token = $this->createApiToken(User::first(), ['units:read', 'units:write']);
+
+        // County A (2) is inside the caller's province but no accessible unit
+        // sits in it, so the data-derived set does not contain it.
+        $this->apiPut("/api/units/{$legacy->id}", ['region_id' => 2], $token)
+            ->assertStatus(403);
+        $this->assertSame(3, (int) $legacy->fresh()->region_id);
+
+        // Re-submitting the STORED region is not an attribution change.
+        $this->apiPut("/api/units/{$legacy->id}", [
+            'name' => 'Legacy-row-edited',
+            'region_id' => 3,
+        ], $token)->assertOk();
+        $this->assertDatabaseHas('units', [
+            'id' => $legacy->id,
+            'name' => 'Legacy-row-edited',
+            'region_id' => 3,
+        ]);
+    }
 }
