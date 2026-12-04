@@ -284,10 +284,10 @@ test('a table payload is encoded byte for byte in the pinned canonical form', fu
     expect($payload)->toBe(
         '[{"id":501,"n_code":"1234567890","password":"hash-one","deleted_at":null,'
         .'"remember_token":"token","created_at":"2026-01-02 03:04:05","updated_at":"2026-01-02 03:04:05",'
-        .'"settings":"{\"theme\":\"dark\",\"path\":\"a/b\"}"},'
+        .'"settings":"{\"theme\":\"dark\",\"path\":\"a/b\"}","session_epoch":0},'
         .'{"id":502,"n_code":"1234567891","password":"hash-two","deleted_at":"2026-02-03 04:05:06",'
         .'"remember_token":null,"created_at":"2026-01-02 03:04:05","updated_at":"2026-01-02 03:04:05",'
-        .'"settings":null}]'
+        .'"settings":null,"session_epoch":0}]'
     );
 });
 
