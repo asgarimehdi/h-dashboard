@@ -2,8 +2,11 @@
 
 namespace App\Http\Requests;
 
+use App\Models\Ticket;
 use App\Support\Bbox;
+use App\Traits\PersianNormalizer;
 use Closure;
+use Illuminate\Validation\Rule;
 
 /**
  * The GIS map endpoints' parameters on top of the shared unit scope.
@@ -14,6 +17,8 @@ use Closure;
  */
 class GisRequest extends UnitScopedRequest
 {
+    use PersianNormalizer;
+
     /**
      * #2080: accept the same truthy spellings as `/api/hardware` — which the
      * hardware filter surfaces pin (`"true"` included) — while still rejecting
@@ -48,9 +53,14 @@ class GisRequest extends UnitScopedRequest
             // #1811: `type` (hardware) and `priority`/`status` (tickets) are
             // passed to a `string` normaliser or a typed `where()`. An array
             // value must be a 422 instead of a TypeError/coerced 200.
-            'type' => ['sometimes', 'nullable', 'string'],
-            'priority' => ['sometimes', 'nullable', 'string'],
-            'status' => ['sometimes', 'nullable', 'string'],
+            //
+            // #2109: `type` is free text, so it is capped at the column width;
+            // `priority`/`status` share the ticket vocabulary with
+            // `/api/tickets` so an unknown value is a 422 instead of a cached
+            // empty collection.
+            'type' => ['sometimes', 'nullable', 'string', 'max:255'],
+            'priority' => ['sometimes', 'nullable', 'string', Rule::in(Ticket::PRIORITIES)],
+            'status' => ['sometimes', 'nullable', 'string', Rule::in(Ticket::STATUSES)],
             'bbox' => [
                 'nullable',
                 'string',
@@ -61,5 +71,42 @@ class GisRequest extends UnitScopedRequest
                 },
             ],
         ];
+    }
+
+    /**
+     * The hardware filters exactly as `hardware()` applies them (#2109).
+     *
+     * `type` is normalised by the same helper as the `LIKE`, so two spellings
+     * of one query cannot mint two cache entries. The booleans stay here so
+     * the key and the query read from one array.
+     *
+     * @return array{type?: string, shutdown?: bool, mark?: bool}
+     */
+    public function hardwareKeySegment(): array
+    {
+        $type = $this->input('type');
+
+        return array_filter([
+            'type' => $this->filled('type') && is_string($type) ? self::normalizeForQuery($type) : null,
+            'shutdown' => $this->filled('shutdown') ? $this->boolean('shutdown') : null,
+            'mark' => $this->filled('mark') ? $this->boolean('mark') : null,
+        ], fn ($value) => $value !== null);
+    }
+
+    /**
+     * The ticket filters exactly as `tickets()` applies them (#2109). Both are
+     * validated against `Ticket`'s vocabulary, so the raw value is canonical.
+     *
+     * @return array{priority?: string, status?: string}
+     */
+    public function ticketsKeySegment(): array
+    {
+        $priority = $this->input('priority');
+        $status = $this->input('status');
+
+        return array_filter([
+            'priority' => $this->filled('priority') && is_string($priority) ? $priority : null,
+            'status' => $this->filled('status') && is_string($status) ? $status : null,
+        ], fn ($value) => $value !== null);
     }
 }

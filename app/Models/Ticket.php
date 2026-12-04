@@ -77,6 +77,17 @@ class Ticket extends Model
     /** @var array<int, string> */
     public const OPEN_STATUSES = ['created', 'forwarded', 'accepted'];
 
+    /**
+     * Every status the app understands, in API order (#2109).
+     *
+     * The union of the two halves above, so `TicketController::index()` and the
+     * GIS ticket filter validate against one list instead of two hand-copied
+     * literals that can drift.
+     *
+     * @var array<int, string>
+     */
+    public const STATUSES = [...self::OPEN_STATUSES, ...self::CLOSED_STATUSES];
+
     protected $fillable = [
         'ticket_code',
         'user_id',

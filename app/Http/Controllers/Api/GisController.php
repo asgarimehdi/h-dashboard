@@ -9,14 +9,11 @@ use App\Models\Hardware;
 use App\Models\Ticket;
 use App\Models\Unit;
 use App\Services\CacheInvalidationServiceInterface;
-use App\Traits\PersianNormalizer;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\Cache;
 
 class GisController extends Controller
 {
-    use PersianNormalizer;
-
     public function __construct(
         protected CacheInvalidationServiceInterface $cache
     ) {}
@@ -150,14 +147,12 @@ class GisController extends Controller
     {
         $accessibleIds = $request->accessibleIds();
         $bbox = $this->normalizedBbox($request);
-        $extra = array_filter([
-            'type' => $request->filled('type') ? $request->type : null,
-            'shutdown' => $request->filled('shutdown') ? $request->boolean('shutdown') : null,
-            'mark' => $request->filled('mark') ? $request->boolean('mark') : null,
-        ], fn ($v) => $v !== null); // only remove null, keep false/0
+        // #2109: one array drives both the cache key and the query, so the
+        // normalised `type` can never diverge from the one in the `LIKE`.
+        $extra = $request->hardwareKeySegment();
         $cacheKey = $this->gisCacheKey('hardware', $accessibleIds, $bbox, $extra);
 
-        $features = Cache::remember($cacheKey, now()->addMinutes(60), function () use ($accessibleIds, $request) {
+        $features = Cache::remember($cacheKey, now()->addMinutes(60), function () use ($accessibleIds, $request, $extra) {
             // Direct JOIN instead of eager-loading 3 model layers — collects only the
             // columns the GeoJSON needs (unit name/coords + person name) (#404)
             $query = Hardware::join('persons', 'hardwares.n_code', '=', 'persons.n_code')
@@ -185,15 +180,14 @@ class GisController extends Controller
 
             $this->applyBboxAliased($query, $request);
 
-            if ($request->filled('type')) {
-                $type = self::normalizeForQuery((string) $request->type);
-                $query->where('hardwares.type', 'LIKE', "%{$type}%");
+            if (isset($extra['type'])) {
+                $query->where('hardwares.type', 'LIKE', "%{$extra['type']}%");
             }
-            if ($request->filled('shutdown')) {
-                $query->where('hardwares.shutdown', $request->boolean('shutdown'));
+            if (isset($extra['shutdown'])) {
+                $query->where('hardwares.shutdown', $extra['shutdown']);
             }
-            if ($request->filled('mark')) {
-                $query->where('hardwares.mark', $request->boolean('mark'));
+            if (isset($extra['mark'])) {
+                $query->where('hardwares.mark', $extra['mark']);
             }
 
             $hardware = $query->orderBy('hardwares.id')->limit(1000)->get();
@@ -244,13 +238,10 @@ class GisController extends Controller
     {
         $accessibleIds = $request->accessibleIds();
         $bbox = $this->normalizedBbox($request);
-        $extra = array_filter([
-            'priority' => $request->filled('priority') ? $request->priority : null,
-            'status' => $request->filled('status') ? $request->status : null,
-        ], fn ($v) => $v !== null);
+        $extra = $request->ticketsKeySegment();
         $cacheKey = $this->gisCacheKey('tickets', $accessibleIds, $bbox, $extra);
 
-        $features = Cache::remember($cacheKey, now()->addMinutes(60), function () use ($accessibleIds, $request) {
+        $features = Cache::remember($cacheKey, now()->addMinutes(60), function () use ($accessibleIds, $request, $extra) {
             // Only the columns the GeoJSON feature serializes are hydrated — the
             // ticket body (`content`) is never selected. Any new `properties`
             // field must be added here AND in the map below.
@@ -270,11 +261,11 @@ class GisController extends Controller
                     $this->applyBbox($q, $request);
                 });
 
-            if ($request->filled('priority')) {
-                $query->where('priority', (string) $request->priority);
+            if (isset($extra['priority'])) {
+                $query->where('priority', $extra['priority']);
             }
-            if ($request->filled('status')) {
-                $query->where('status', (string) $request->status);
+            if (isset($extra['status'])) {
+                $query->where('status', $extra['status']);
             }
 
             $tickets = $query->orderBy('tickets.id')->limit(1000)->get();

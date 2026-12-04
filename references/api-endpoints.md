@@ -390,8 +390,8 @@ permission each (nested = **AND**, #1743): `role_or_permission:manage_hardware` 
 `role_or_permission:view_assigned_tickets|view_all_tickets`, the same permissions that guard the
 identical data on `/api/hardware` and `/api/tickets`. Per-route auth table:
 `docs/agents/api-auth.md` → "API Token Abilities". Results are cached 60 minutes in the `gis`
-namespace, keyed by scope hash + normalized `bbox` (4-decimal rounding) + endpoint + filters, and
-the namespace is bumped on hardware/person changes.
+namespace, keyed by scope hash + normalized `bbox` (4-decimal rounding) + endpoint + canonical
+filters, and the namespace is bumped on hardware/person changes.
 
 | Method | URL | Description |
 |---|---|---|
@@ -406,11 +406,11 @@ Parameters (validated by `app/Http/Requests/GisRequest.php`; anything else is ig
 | Param | Applies to | Notes |
 |---|---|---|
 | `bbox` | all five | `minLon,minLat,maxLon,maxLat`; malformed → **422** (#1721). Absent or empty = no viewport filter. |
-| `type` | `hardware` | Hardware `type` substring match (`LIKE %…%`) after Persian normalization. Non-string → **422** (#1811). |
-| `shutdown` | `hardware` | **Not validated.** Read straight as `$request->boolean('shutdown')` for both the filter and the cache key: `1`/`true`/`on`/`yes` → `true`, anything else → `false`; a present-but-false value filters `shutdown = false`. Validation is tracked separately (out of this doc's scope). |
-| `mark` | `hardware` | **Not validated**, same boolean cast and cache-key treatment as `shutdown`. |
-| `priority` | `tickets` | Exact `priority` equality. Non-string → **422** (#1811); an unknown string simply returns an empty collection. |
-| `status` | `tickets` | Exact `status` equality, same 422/empty-collection behaviour as `priority`. |
+| `type` | `hardware` | Hardware `type` substring match (`LIKE %…%`) after Persian normalization. The cache-key segment is that same normalised value. Non-string or longer than **255** → **422** (#1811, #2109). |
+| `shutdown` | `hardware` | `boolean` after `"true"`/`"false"` are normalised to `"1"`/`"0"`; anything else → **422** (#2080). A present-but-false value filters `shutdown = false`. |
+| `mark` | `hardware` | Same boolean rule, normalisation and cache-key treatment as `shutdown` (#2080). |
+| `priority` | `tickets` | Exact `priority` equality against `Ticket::PRIORITIES` (`low`/`normal`/`urgent`). Any other value → **422** (#2109), matching `/api/tickets`. |
+| `status` | `tickets` | Exact `status` equality against `Ticket::STATUSES`. Any other value → **422** (#2109), matching `/api/tickets`. |
 | `zoom` | `clusters` | `0..22`; out of range → **422** (#1805). Default `10` when absent; ignored by the other four. |
 
 Errors: **401** without a token; **403** for a missing ability, a missing `map|bw`, or a missing
