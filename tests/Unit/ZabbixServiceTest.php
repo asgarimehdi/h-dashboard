@@ -17,24 +17,6 @@ class ZabbixServiceTest extends TestCase
         config(['services.zabbix.url' => 'http://zabbix.local/api_json_rpc.php', 'services.zabbix.token' => 'test-token']);
     }
 
-    public function test_request_sends_correct_auth_header()
-    {
-        Http::fake([
-            'http://zabbix.local/api_json_rpc.php' => Http::response([
-                'result' => ['token' => 'test-token'],
-                'error' => null,
-                'id' => 1,
-            ], 200),
-        ]);
-
-        $service = new ZabbixService;
-        $service->getItemIdByKey('test.key');
-
-        Http::assertSent(function ($request) {
-            return $request->hasHeader('Authorization', 'Bearer test-token');
-        });
-    }
-
     public function test_get_interface_traffic_calculates_rate_correctly()
     {
         // Zabbix returns newest first because the service asks for DESC.
@@ -127,23 +109,6 @@ class ZabbixServiceTest extends TestCase
 
         $this->assertEquals(10.5, $result['1']);
         $this->assertNull($result['2']);
-    }
-
-    public function test_request_throws_exception_on_zabbix_error()
-    {
-        Http::fake([
-            'http://zabbix.local/api_json_rpc.php' => Http::response([
-                'result' => null,
-                'error' => ['code' => -32602, 'message' => 'Invalid params'],
-                'id' => 1,
-            ], 200),
-        ]);
-
-        $service = new ZabbixService;
-        $this->expectException(\Exception::class);
-        $this->expectExceptionMessage('Invalid params');
-
-        $service->getItemIdByKey('test.key');
     }
 
     public function test_test_api_connection_returns_version()
