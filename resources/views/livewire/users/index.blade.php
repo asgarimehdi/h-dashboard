@@ -571,7 +571,26 @@ return new class extends Component
 
                 $user->roles()->sync($this->role_ids);
                 $user->syncPermissions($this->user_permissions);
+
+                // #2112: capture the memberships BEFORE the full-replace sync
+                // so a removal can be told apart from an addition.
+                $unitsBefore = $user->units()->pluck('units.id')
+                    ->map(static fn ($id): int => (int) $id)
+                    ->all();
+
                 $user->units()->sync($this->unit_ids);
+
+                // #2112: removing a membership ends every existing session of
+                // the target on its next request. The durable epoch is read by
+                // `ValidateSessionEpoch`; the remember token must go too, or
+                // the recaller cookie would mint a fresh session immediately.
+                // Adding a unit deliberately does not log the user out.
+                if (array_diff($unitsBefore, array_map('intval', $this->unit_ids)) !== []) {
+                    $user->forceFill([
+                        'session_epoch' => (int) $user->session_epoch + 1,
+                        'remember_token' => null,
+                    ])->save();
+                }
 
                 // Issue #1823: `hasRole('admin')` above already cached `roles`
                 // on this instance and `roles()->sync()` does not unset it (nor
@@ -603,6 +622,14 @@ return new class extends Component
 
             // Issue #1277: after commit — see createUser().
             app(AccessService::class)->clearCache($user);
+
+            // #2112: the bump above also matches the acting admin's own session
+            // when they removed one of their own units. #1979's rule is to keep
+            // the session running the edit alive, so carry it over; the admin's
+            // other devices (and every victim session) keep the stale epoch.
+            if ($user->is(auth()->user()) && session()->isStarted()) {
+                session(['session_epoch' => (int) $user->session_epoch]);
+            }
 
             $this->resetForm();
             $this->success($passwordChanged
