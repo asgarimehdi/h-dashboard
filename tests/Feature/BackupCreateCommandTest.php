@@ -6,9 +6,11 @@ use App\Models\User;
 use App\Services\Backup\BackupService;
 use App\Support\Backup\TableRegistry;
 use Database\Seeders\PermissionSeeder;
+use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
@@ -170,6 +172,22 @@ test('a success-row write failure keeps the archive and exits zero', function ()
         ->with(Mockery::pattern('/could not record the successful run/'))
         ->once();
     Log::shouldNotHaveReceived('error', [Mockery::pattern('/backup:create failed/')]);
+});
+
+test('a success-row write failure is also reported to the exception handler', function () {
+    Exceptions::fake();
+
+    // `backup_runs` is deliberately outside the TableRegistry, so the export
+    // still succeeds; only the bookkeeping insert fails.
+    Schema::drop('backup_runs');
+
+    $this->artisan('backup:create')->assertExitCode(0);
+
+    // #2110: the log line alone is invisible for a scheduled run (its output
+    // goes to /dev/null), so the failure must also reach the exception
+    // handler — a no-op without a Sentry DSN, an alert with one.
+    Exceptions::assertReported(QueryException::class);
+    Exceptions::assertReportedCount(1);
 });
 
 test('a second consecutive failure records the error and announces it once', function () {
