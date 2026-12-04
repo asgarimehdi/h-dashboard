@@ -151,6 +151,33 @@ class UnitsImport extends AbstractImportPipeline implements ToCollection, WithCu
     /** @var array<string, list<int>> normalized sheet path => sheet row numbers */
     private array $sheetPathRows = [];
 
+    /**
+     * Normalized sheet path => normalized parent path (`null` for a root).
+     *
+     * @var array<string, string|null>
+     */
+    private array $sheetParentPathByPath = [];
+
+    /**
+     * Row number => "this row would be a create if its parent resolved",
+     * computed once per pass from the mapped sheet. The writability closure
+     * (#2121) needs it for arbitrary rows, in any order.
+     *
+     * @var array<int, bool>
+     */
+    private array $creatableRows = [];
+
+    /**
+     * #2121: sheet paths this run will actually create, memoized per pass
+     * (the preview pass has no action map, the confirm pass does).
+     *
+     * @var array<string, true>|null
+     */
+    private ?array $createdPathCache = null;
+
+    /** Whether {@see $createdPathCache} was computed with the action map. */
+    private bool $createdPathCacheForConfirm = false;
+
     /** @var array<string, true> */
     private array $sheetDuplicatePaths = [];
 
@@ -255,9 +282,33 @@ class UnitsImport extends AbstractImportPipeline implements ToCollection, WithCu
      */
     protected function loadExistingRecords(array $dataByRow): void
     {
+        $this->createdPathCache = null;
         $this->loadLookups();
         $this->loadUnitIndex();
         $this->loadSheetIndex($dataByRow);
+        $this->markCreatableRows($dataByRow);
+    }
+
+    /**
+     * Pre-compute the preview's own create/not-create verdict per row, so the
+     * parent-writability closure can ask about any row without depending on
+     * the order the preview pass visited them in (#2121).
+     *
+     * @param  array<int, array{data: array<string, mixed>, invalid: array<string, string>}>  $dataByRow
+     */
+    private function markCreatableRows(array $dataByRow): void
+    {
+        $this->creatableRows = [];
+
+        foreach ($dataByRow as $rowNumber => $mapped) {
+            if ($mapped['invalid'] !== []) {
+                continue;
+            }
+
+            $evaluated = $this->evaluateRow($mapped['data']);
+
+            $this->creatableRows[$rowNumber] = $evaluated['error'] === null && $evaluated['existing'] === null;
+        }
     }
 
     /**
@@ -341,6 +392,7 @@ class UnitsImport extends AbstractImportPipeline implements ToCollection, WithCu
         $this->sheetPathRows = [];
         $this->sheetDuplicatePaths = [];
         $this->sheetTypeByPath = [];
+        $this->sheetParentPathByPath = [];
 
         foreach ($dataByRow as $rowNumber => $mapped) {
             $fullPath = $mapped['data']['full_path'] ?? null;
@@ -357,6 +409,9 @@ class UnitsImport extends AbstractImportPipeline implements ToCollection, WithCu
 
             $key = $this->pathKey($segments);
             $this->sheetPathRows[$key][] = $rowNumber;
+
+            $parentSegments = array_slice($segments, 0, -1);
+            $this->sheetParentPathByPath[$key] = $parentSegments === [] ? null : $this->pathKey($parentSegments);
 
             $typeName = $mapped['data']['unit_type'] ?? null;
             if (is_string($typeName) && trim($typeName) !== '') {
@@ -476,6 +531,18 @@ class UnitsImport extends AbstractImportPipeline implements ToCollection, WithCu
             return;
         }
 
+        // #2121: a create whose sheet parent will not be written either can
+        // never reach the insert. Reject it here — in both passes — so the
+        // preview never offers a green `create` for it, and the confirm pass
+        // publishes the same message instead of throwing at flush time (#1209).
+        $unwritableParent = $this->unwritableParentError($evaluated['segments'], $this->createdSheetPaths());
+
+        if ($unwritableParent !== null) {
+            $this->recordRejectedRow($rowNumber, $unwritableParent, $data);
+
+            return;
+        }
+
         $this->importResults['preview'][] = [
             'row' => $rowNumber,
             'status' => 'create',
@@ -539,6 +606,22 @@ class UnitsImport extends AbstractImportPipeline implements ToCollection, WithCu
 
         if ($action === 'create' || $action === 'auto') {
             $parentSegments = array_slice($segments, 0, -1);
+
+            // #2121: a create whose sheet parent is not written either must be
+            // skipped here, with its own error, instead of reaching the
+            // flush-time throw and rolling the whole sheet back.
+            $unwritableParent = $this->unwritableParentError($segments, $this->createdSheetPaths());
+
+            if ($unwritableParent !== null) {
+                $this->importResults['errors'][] = [
+                    'row' => $rowNumber,
+                    'error' => $unwritableParent,
+                    'data' => $data,
+                ];
+                $this->importResults['skipped']++;
+
+                return;
+            }
 
             $this->pendingCreates[] = [
                 'data' => $this->normalizeWriteData($write),
@@ -854,6 +937,125 @@ class UnitsImport extends AbstractImportPipeline implements ToCollection, WithCu
         }
 
         return [null, 'والد در سیستم و در فایل یافت نشد؛ ابتدا ردیف والد را اضافه کنید'];
+    }
+
+    /**
+     * #2121: the sheet paths this run will actually create, as a transitive
+     * closure over the sheet's own parent graph.
+     *
+     * A sheet row is created only when its own row is clean and its parent is
+     * either an existing unit or a sheet row that is itself created. So a
+     * parent that sits in the sheet but is rejected in the preview — or that
+     * the operator skipped, or asked to `update` although it does not exist —
+     * makes every descendant unwritable too. The flush-time throw in
+     * {@see assignIdsAndParents()} stays as a safety net; it is no longer the
+     * first line of defence.
+     *
+     * A parent path is always a strict prefix of its child's, so one pass in
+     * depth order is enough (no fixpoint loop) and the answer never depends on
+     * the row order of the sheet.
+     *
+     * @return array<string, true>
+     */
+    private function createdSheetPaths(): array
+    {
+        $confirm = $this->selectedActions !== [];
+
+        if ($this->createdPathCache !== null && $this->createdPathCacheForConfirm === $confirm) {
+            return $this->createdPathCache;
+        }
+
+        $paths = array_keys($this->sheetPathRows);
+
+        usort(
+            $paths,
+            static fn (string $a, string $b): int => substr_count($a, self::PATH_SEPARATOR) <=> substr_count($b, self::PATH_SEPARATOR),
+        );
+
+        $created = [];
+
+        foreach ($paths as $path) {
+            if (isset($this->unitIdByPath[$path])) {
+                continue; // an existing unit is an update, never a create
+            }
+
+            $rowNumber = $this->sheetPathRows[$path][0] ?? null;
+
+            if ($rowNumber === null || ! $this->rowIsCreatable($rowNumber) || ! $this->rowActionCreates($rowNumber)) {
+                continue;
+            }
+
+            $parentKey = $this->sheetParentPathByPath[$path] ?? null;
+
+            if ($parentKey !== null && ! isset($this->unitIdByPath[$parentKey]) && ! isset($created[$parentKey])) {
+                continue;
+            }
+
+            $created[$path] = true;
+        }
+
+        $this->createdPathCacheForConfirm = $confirm;
+
+        return $this->createdPathCache = $created;
+    }
+
+    /**
+     * Would this sheet row be a create if its parent resolved?
+     */
+    private function rowIsCreatable(int $rowNumber): bool
+    {
+        return $this->creatableRows[$rowNumber] ?? false;
+    }
+
+    /**
+     * The preview pass has no action map yet, so its own status decides. The
+     * confirm pass writes a create only for `create`/`auto`: a missing entry
+     * means the operator skipped the row, and `update` on a row that has no
+     * unit writes nothing (see {@see processRow()}).
+     */
+    private function rowActionCreates(int $rowNumber): bool
+    {
+        if ($this->selectedActions === []) {
+            return true;
+        }
+
+        $action = $this->selectedActions['row_'.$rowNumber] ?? null;
+
+        return $action === 'create' || $action === 'auto';
+    }
+
+    /**
+     * The operator-facing reason a create cannot be written because its sheet
+     * parent is not written either, or `null` when the parent is fine.
+     *
+     * @param  list<string>  $segments  the row's own path segments, already validated
+     * @param  array<string, true>  $created
+     */
+    private function unwritableParentError(array $segments, array $created): ?string
+    {
+        if (count($segments) < 2) {
+            return null; // a root row has no parent
+        }
+
+        $parentSegments = array_slice($segments, 0, -1);
+        $parentKey = $this->pathKey($parentSegments);
+
+        if (isset($this->unitIdByPath[$parentKey]) || isset($created[$parentKey])) {
+            return null;
+        }
+
+        $parentPath = implode(self::PATH_SEPARATOR, $parentSegments);
+        $parentRow = $this->sheetPathRows[$parentKey][0] ?? null;
+
+        if ($parentRow === null) {
+            return "والد این واحد «{$parentPath}» در سیستم و در فایل یافت نشد؛ این ردیف ساخته نمی‌شود";
+        }
+
+        $reason = $this->rowIsCreatable($parentRow)
+            ? 'در این ایمپورت ساخته نمی‌شود'
+            : 'در پیش‌نمایش رد شده است';
+
+        return "والد این واحد «{$parentPath}» (سطر {$parentRow}) {$reason}؛ این ردیف ساخته نمی‌شود";
     }
 
     private function parentTypeError(int $unitTypeId, int|string|null $parentId, ?string $parentKey): ?string
