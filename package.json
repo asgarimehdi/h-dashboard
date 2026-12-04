@@ -19,11 +19,13 @@
         "daisyui": "^5.8.2",
         "eslint": "^10.14.0",
         "eslint-config-prettier": "^10.1.8",
+        "fullcalendar": "7.1.5",
         "globals": "^17.14.0",
         "highcharts": "12.6.2",
         "laravel-vite-plugin": "^3.2",
         "prettier": "^3.10.1",
         "tailwindcss": "^4.0.14",
+        "temporal-polyfill": "1.0.9",
         "typescript": "^7.0.2",
         "vite": "^8.0",
         "vitest": "^5.1.2"

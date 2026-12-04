@@ -38,7 +38,7 @@ PostgreSQL 16 + PostGIS برای داده هندسی؛ Redis برای cache/sess
 یک تست، یک import، یک دستور کنسول، یک migration، یا یک seeder.
 
 هیچ چرخه‌ای (cycle) در کد اول‌-party وجود ندارد. هر ۷ چرخه‌ی کشف‌شده داخل
-دارایی‌های vendor/minify‌شده است (`full-calendar.min`، `highcharts`، `leaflet`).
+دارایی‌های vendor/minify‌شده است (`highcharts`، `leaflet`).
 
 ## invariantهایی که باید حفظ شوند
 

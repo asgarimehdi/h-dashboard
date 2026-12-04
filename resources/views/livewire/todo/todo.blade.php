@@ -322,8 +322,8 @@ return new class extends Component
         // as now(), so blank must be normalised to null BEFORE the range is
         // resolved — otherwise this path itself can store end < start.
         // #1822: "no end supplied" means "no end", never "end = start".
-        // FullCalendar's endStr is '' for an event without an end (v6.1.10),
-        // so a pure drag must not fabricate a deadline.
+        // FullCalendar's endStr is '' for an event without an end (re-checked
+        // on v7.1.5 for #2081), so a pure drag must not fabricate a deadline.
         $endDate = $endDate !== null && trim($endDate) !== '' ? $endDate : null;
 
         try {
@@ -766,13 +766,18 @@ return new class extends Component
     </x-modal>
 
 @assets
-    {{-- Issue #984 / #1182: FullCalendar is used by this calendar page alone
-         (~275 KB) and jalalidatepicker by its date fields; both ship here instead
-         of in the global layout. `@assets` (not `@push('scripts')`) — the tags
-         belong in <head>, ahead of the page scripts, and Livewire evaluates new
-         head assets before completing a `wire:navigate` swap. --}}
+    {{-- Issue #984 / #1182: jalalidatepicker is used by this calendar page's
+         date fields and ships here instead of in the global layout. `@assets`
+         (not `@push('scripts')`) — the tag belongs in <head>, ahead of the page
+         scripts, and Livewire evaluates new head assets before completing a
+         `wire:navigate` swap.
+
+         Issue #2081: FullCalendar 7.x is ESM-only (no `.global.min.js`), so it
+         is no longer a vendored <script>. `resources/js/todo-calendar.js`
+         dynamically imports `./todo-calendar-fullcalendar` only when this
+         page's `#calendar` element exists, and Vite emits that chunk plus the
+         classic theme CSS on demand — the page split survives. --}}
     <script src="{{ asset('js/other/jalalidatepicker.min.js') }}"></script>
-    <script src="{{ asset('js/other/full-calendar.min.js') }}"></script>
 @endassets
 
     <x-help:modal wireModel="showHelpModal" section="todos" />

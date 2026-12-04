@@ -542,7 +542,7 @@ Blade:
 
 - **Leaflet** — `leaflet.js`, `leaflet.draw.js`, `leaflet-routing-machine.min.js`
 - **Highcharts** — `highcharts.js`, `accessibility.js`
-- **FullCalendar** — `full-calendar.min.js` (RTL/Farsi locale)
+- **FullCalendar** — v7 via npm/Vite (`resources/js/todo-calendar-fullcalendar.js`, dynamic chunk), classic theme, RTL/Farsi locale
 - **Jalali datepicker** — `jalalidatepicker.min.js` (`data-jdp` attribute)
 - **SweetAlert2** — via `Livewire.on('swal', ...)`
 

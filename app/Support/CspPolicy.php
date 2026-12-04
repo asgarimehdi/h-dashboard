@@ -13,10 +13,10 @@ namespace App\Support;
  *   (PR 2 — Livewire serves its CSP-safe build via `config('livewire.csp_safe')`,
  *   proven by Gate 1). The one remaining `:style` binding is a CSSOM
  *   assignment, not a style attribute.
- *   - `font-src 'self' data:` — `data:` is a phase-1 exception: the
- *     full-calendar bundle ships a data: font (see the baseline recorded by
- *     tests/e2e/security/csp.spec.ts) and enforcing without it would fail the
- *     zero-violation gate.
+ *   - `font-src 'self'` — the `data:` exception was removed in #2081: v7's
+ *     FullCalendar ships its CSS as a file and the classic theme has no
+ *     `data:` font, so nothing loads one any more. The e2e security walk
+ *     (tests/e2e/security/csp.spec.ts) is the zero-violation gate.
  *
  * One nonce per request; connect-src origins come from config('map.*_url').
  */
@@ -37,7 +37,7 @@ class CspPolicy
             // hash is pinned here for phase 1. Recompute on Leaflet Draw upgrade.
             "img-src 'self' data: blob: https:",
             'connect-src '.implode(' ', array_merge(["'self'"], $connectOrigins)),
-            "font-src 'self' data:",
+            "font-src 'self'",
             "frame-ancestors 'none'",
             "base-uri 'self'",
             "form-action 'self'",

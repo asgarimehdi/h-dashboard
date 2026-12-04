@@ -23,6 +23,14 @@ describe('CspPolicy', function () {
         expect($csp)->toContain('connect-src \'self\' http://127.0.0.1:5000 http://127.0.0.1:8088');
     });
 
+    it('no longer allows data: fonts after the FullCalendar v7 migration (#2081)', function () {
+        // v7 ships CSS as a file and the classic theme carries no data: font,
+        // so the phase-1 `font-src 'self' data:` exception is gone.
+        $csp = CspPolicy::for('N');
+        expect($csp)->toContain("font-src 'self'");
+        expect($csp)->not->toContain("font-src 'self' data:");
+    });
+
     it('omits empty/invalid origins', function () {
         config(['map.routing_url' => '']);
         config(['map.geocoding_url' => 'not a url']);

@@ -256,7 +256,13 @@ test.describe('smoke — main journeys (actions, not just loads)', () => {
 
     await page.locator('input[type="time"]').first().fill('09:00');
     const save = waitForLivewire(page);
-    await page.getByRole('button', { name: 'ذخیره' }).click();
+    // #2081: FullCalendar v7 renders events as `role="button"`, so an event
+    // title containing «ذخیره» collides with an unscoped `getByRole` (its
+    // string match is substring-based). Scope the modal control.
+    await page
+      .locator('dialog[open]')
+      .getByRole('button', { name: 'ذخیره', exact: true })
+      .click();
     await save;
     await waitForToast(page, 'با موفقیت ذخیره شد');
   });

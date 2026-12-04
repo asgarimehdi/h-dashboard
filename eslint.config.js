@@ -17,7 +17,6 @@ export default [
                 Livewire: 'readonly', // 6 uses
                 jalaliDatepicker: 'readonly', // 5 uses
                 Cropper: 'readonly', // 1 use
-                FullCalendar: 'readonly', // 1 use
             },
         },
     },

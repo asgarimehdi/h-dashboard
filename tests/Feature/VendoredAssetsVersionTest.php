@@ -19,7 +19,9 @@ use Tests\TestCase;
  * 4. a page loads `js/…` that is not a recorded vendored file,
  * 5. the `highcharts` canary in `package.json` and the vendored Highcharts disagree —
  *    that canary is what keeps the advisory feed (Dependabot + `npm audit` in the
- *    js-lint job) pointed at the library we actually ship.
+ *    js-lint job) pointed at the library we actually ship. Since #2081 FullCalendar
+ *    is consumed from npm (v7 is ESM-only), its canary is checked against the
+ *    7.x floor rather than against a vendored hash.
  *
  * Files without a version header (Leaflet Routing Machine, jalalidatepicker) are pinned
  * by sha256 only: `version` and `min_safe` are `null` and `pattern` is `null`.
@@ -66,13 +68,6 @@ final class VendoredAssetsVersionTest extends TestCase
             'min_safe' => '3.2.12',
             'sha256' => '3aa7ec4170067f2cf49e3cc911ea6e05c430c57467bf6237456ef45e4a6c21b9',
             'pattern' => null,
-        ],
-        'public/js/other/full-calendar.min.js' => [
-            'lib' => 'fullcalendar',
-            'version' => '6.1.10',
-            'min_safe' => '6.1.10',
-            'sha256' => '277ed9b63130f78a1604d67dc3f5c2ef7ada19713db75d3ffd71c97cacf64023',
-            'pattern' => '/FullCalendar Standard Bundle v(\d+\.\d+\.\d+)/',
         ],
         // Provenance unknown (issue #1978, Q2): matches no public release and
         // resources/js/page-scripts.js passes `time`/`hasSecond`, which 0.6.0 lacks.
@@ -212,6 +207,38 @@ final class VendoredAssetsVersionTest extends TestCase
         expect($canary)->toBe(
             self::MANIFEST['public/js/chart/highcharts.js']['version'],
             'نسخهٔ canary در package.json با نسخهٔ وندورشدهٔ public/js/chart/highcharts.js یکی نیست.',
+        );
+    }
+
+    /**
+     * #2081: FullCalendar 7.x is ESM-only, so it left `public/js/` and is now a
+     * real npm dependency consumed by Vite. There is no vendored file left to
+     * hash-pin, but the exact `devDependencies.fullcalendar` entry is still the
+     * surface Dependabot/`npm audit` watch — and a `^`/`~` range could quietly
+     * slide the calendar back onto (or below) the maintenance 6.x line. Pin the
+     * major exactly as #2065 did for the old 6.1.22 bundle: full 1.2.3, >= 7.
+     */
+    public function test_fullcalendar_canary_pins_the_v7_line(): void
+    {
+        $package = json_decode(File::get(base_path('package.json')), true, 512, JSON_THROW_ON_ERROR);
+        $devDependencies = is_array($package) && is_array($package['devDependencies'] ?? null)
+            ? $package['devDependencies']
+            : [];
+
+        $canary = $devDependencies['fullcalendar'] ?? null;
+
+        if (! is_string($canary)) {
+            $canary = null;
+        }
+
+        expect($canary)->not->toBeNull(
+            'canary «fullcalendar» در package.json devDependencies حذف شده — بدون آن npm audit/Dependabot دوباره مهاجرت ۷.x را نمی‌بیند.',
+        );
+
+        expect($canary)->toMatch('/^\d+\.\d+\.\d+$/', 'canary باید پین دقیق باشد (بدون ^/~)، وگرنه audit نسخهٔ واقعاً مصرف‌شده را نمی‌سنجد.');
+
+        expect(version_compare($canary, '7.0.0', '>='))->toBeTrue(
+            "نسخهٔ canary ({$canary}) زیر خط ۷.x است — خط ۶.x فقط maintenance است و نباید دوباره انتخاب شود.",
         );
     }
 

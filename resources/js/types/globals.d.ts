@@ -107,10 +107,11 @@ declare const jalaliDatepicker: {
     stopWatch(): void;
 };
 
-/** full-calendar (public/js/other/full-calendar.min.js). */
-declare const FullCalendar: {
-    Calendar: new (el: HTMLElement | string, options: Record<string, unknown>) => any;
-};
+// #2081: FullCalendar v7 is imported from npm inside
+// todo-calendar-fullcalendar.js, so there is no global to declare. Its theme CSS
+// is imported from JS (the dynamic chunk), which cannot be resolved as a module
+// unless TypeScript is told what a `.css` import means.
+declare module '*.css';
 
 /** Cropper (cropper.js, loaded on the upload partials). */
 declare const Cropper: new (el: HTMLImageElement, options: Record<string, unknown>) => any;
