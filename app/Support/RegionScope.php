@@ -61,7 +61,23 @@ final class RegionScope
             return new self(false, []);
         }
 
-        $accessibleIds = app(AccessService::class)->accessibleUnitIds($user);
+        return self::fromAccessibleUnitIds(app(AccessService::class)->accessibleUnitIds($user));
+    }
+
+    /**
+     * #2133: build the scope from an already-resolved, effective unit scope.
+     *
+     * The import pipeline has a re-validated `accessibleUnitIds` snapshot but no
+     * actor or session; calling {@see for()} in a queue worker would resolve a
+     * different (session-less) set than the preview and make preview/confirm
+     * disagree. This factory therefore never touches `auth()`, `session()` or
+     * `AccessService` — the caller supplies the exact ids it will write under.
+     *
+     * @param  array<int, int|string>  $accessibleUnitIds
+     */
+    public static function fromAccessibleUnitIds(array $accessibleUnitIds): self
+    {
+        $accessibleIds = array_values(array_unique(array_map('intval', $accessibleUnitIds)));
 
         if ($accessibleIds === []) {
             return new self(false, []);

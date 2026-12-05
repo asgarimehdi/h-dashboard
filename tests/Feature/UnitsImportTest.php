@@ -102,6 +102,36 @@ class UnitsImportTest extends TestCase
     }
 
     /**
+     * #2133: a second province/county pair that no in-scope unit sits in, so
+     * the region is genuinely outside the importer's derived scope.
+     */
+    private function seedOutOfScopeRegion(): void
+    {
+        DB::table('regions')->insert([
+            ['id' => 3, 'name' => 'استان دوم', 'type' => 'province', 'parent_id' => null, 'created_at' => now(), 'updated_at' => now()],
+            ['id' => 4, 'name' => 'شهرستان ب', 'type' => 'county', 'parent_id' => 3, 'created_at' => now(), 'updated_at' => now()],
+        ]);
+        $this->resyncSequence('regions');
+    }
+
+    /**
+     * An in-scope university in the given region. Its id is the import scope,
+     * so only regions its own accessible units sit in are allowed.
+     */
+    private function scopedUnit(int $regionId): Unit
+    {
+        return Unit::factory()->create([
+            'name' => 'دانشگاه علوم پزشکی',
+            'unit_type_id' => 2,
+            'parent_id' => 1,
+            'region_id' => $regionId,
+            'is_active' => true,
+            'can_receive_tickets' => false,
+            'description' => null,
+        ]);
+    }
+
+    /**
      * @param  array<int, string>  $permissions
      * @return array{0: User, 1: Person}
      */
@@ -456,6 +486,107 @@ class UnitsImportTest extends TestCase
 
         $this->assertSame(0, $preview['created']);
         $this->assertStringContainsString('دامنه دسترسی', $preview['errors'][0]['error']);
+    }
+
+    // ------------------------------------------------------------------
+    // Region scope (#2133)
+    // ------------------------------------------------------------------
+
+    public function test_a_create_in_a_region_outside_the_importers_scope_is_rejected(): void
+    {
+        $this->seedOutOfScopeRegion();
+        $parent = $this->scopedUnit(1);
+
+        $rows = [
+            ['وزارت بهداشت > دانشگاه علوم پزشکی > معاونت بهداشت', 'معاونت بهداشت', 'معاونت بهداشت', 'استان دوم', 'شهرستان ب', 'دانشگاه علوم پزشکی', 2, 'فعال', '0', '', '', ''],
+        ];
+
+        // The parent is in scope (its region 1 is allowed); the target county 4
+        // belongs to no accessible unit, so the row must be refused.
+        $preview = $this->importSheet($rows, self::HEADERS, [$parent->id]);
+
+        $this->assertSame(0, $preview['created']);
+        $this->assertStringContainsString('منطقه', $preview['errors'][0]['error']);
+        $this->assertSame(0, Unit::query()->where('name', 'معاونت بهداشت')->count());
+
+        $results = $this->importSheet($rows, self::HEADERS, [$parent->id], $this->confirmActions($preview));
+
+        $this->assertSame(0, $results['created']);
+        $this->assertSame(0, Unit::query()->where('name', 'معاونت بهداشت')->count());
+    }
+
+    public function test_moving_an_in_scope_unit_to_an_out_of_scope_region_is_rejected(): void
+    {
+        $this->seedOutOfScopeRegion();
+        $unit = $this->scopedUnit(2);
+
+        $rows = [
+            ['وزارت بهداشت > دانشگاه علوم پزشکی', 'دانشگاه علوم پزشکی', 'دانشگاه علوم پزشکی', 'استان دوم', 'شهرستان ب', 'وزارت بهداشت', 1, 'فعال', '0', 'دستکاری', '', ''],
+        ];
+
+        $preview = $this->importSheet($rows, self::HEADERS, [$unit->id]);
+
+        $this->assertSame(0, $preview['updated']);
+        $this->assertStringContainsString('منطقه', $preview['errors'][0]['error']);
+
+        $unit->refresh();
+        $this->assertSame(2, (int) $unit->region_id);
+        $this->assertNull($unit->description);
+    }
+
+    public function test_resubmitting_the_stored_region_is_allowed(): void
+    {
+        $unit = $this->scopedUnit(2);
+
+        $rows = [
+            ['وزارت بهداشت > دانشگاه علوم پزشکی', 'دانشگاه علوم پزشکی', 'دانشگاه علوم پزشکی', 'استان تست', 'شهرستان الف', 'وزارت بهداشت', 1, 'فعال', '0', 'به‌روزرسانی', '', ''],
+        ];
+
+        $preview = $this->importSheet($rows, self::HEADERS, [$unit->id]);
+        $this->assertSame('update', $preview['preview'][0]['status']);
+
+        $results = $this->importSheet($rows, self::HEADERS, [$unit->id], $this->confirmActions($preview));
+
+        $this->assertSame(1, $results['updated']);
+        $unit->refresh();
+        $this->assertSame(2, (int) $unit->region_id);
+        $this->assertSame('به‌روزرسانی', $unit->description);
+    }
+
+    public function test_a_row_without_a_region_is_allowed(): void
+    {
+        $parent = $this->scopedUnit(1);
+
+        $rows = [
+            ['وزارت بهداشت > دانشگاه علوم پزشکی > معاونت بهداشت', 'معاونت بهداشت', 'معاونت بهداشت', '', '', 'دانشگاه علوم پزشکی', 2, 'فعال', '0', '', '', ''],
+        ];
+
+        $preview = $this->importSheet($rows, self::HEADERS, [$parent->id]);
+        $this->assertSame(1, $preview['created']);
+
+        $results = $this->importSheet($rows, self::HEADERS, [$parent->id], $this->confirmActions($preview));
+
+        $this->assertSame(1, $results['created']);
+        $this->assertNull(Unit::query()->where('name', 'معاونت بهداشت')->firstOrFail()->region_id);
+    }
+
+    public function test_an_org_wide_scope_may_use_any_region(): void
+    {
+        $this->seedOutOfScopeRegion();
+
+        $rows = [
+            ['وزارت بهداشت > دانشگاه علوم پزشکی', 'دانشگاه علوم پزشکی', 'دانشگاه علوم پزشکی', 'استان دوم', 'شهرستان ب', 'وزارت بهداشت', 1, 'فعال', '0', '', '', ''],
+        ];
+
+        // The root unit is in scope: the caller sees the whole organization, so
+        // there is no "outside" region to enforce.
+        $preview = $this->importSheet($rows, self::HEADERS, [1]);
+        $this->assertSame(1, $preview['created']);
+
+        $results = $this->importSheet($rows, self::HEADERS, [1], $this->confirmActions($preview));
+
+        $this->assertSame(1, $results['created']);
+        $this->assertSame(4, (int) Unit::query()->where('name', 'دانشگاه علوم پزشکی')->firstOrFail()->region_id);
     }
 
     public function test_creating_a_root_unit_requires_the_admin_role(): void

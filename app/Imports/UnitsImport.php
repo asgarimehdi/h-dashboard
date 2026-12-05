@@ -8,6 +8,7 @@ use App\Models\UnitType;
 use App\Models\UnitTypeRelationship;
 use App\Services\CacheInvalidationServiceInterface;
 use App\Support\ExcelCell;
+use App\Support\RegionScope;
 use App\Support\RootUnitPrivilege;
 use App\Support\UnitAncestry;
 use App\Traits\PersianNormalizer;
@@ -120,6 +121,14 @@ class UnitsImport extends AbstractImportPipeline implements ToCollection, WithCu
      * actor's decision explicitly.
      */
     private bool $canCreateRoot;
+
+    /**
+     * #2133: the region set derived from this import's effective unit scope.
+     * Memoized so a 5,000-row sheet adds one query, not one per row. Derived
+     * from `$accessibleUnitIds` (already re-validated by the queued job), never
+     * from the session-bound `RegionScope::for()`.
+     */
+    private ?RegionScope $regionScope = null;
 
     /** @var list<string> headers the importer does not know (rejects every row) */
     private array $unknownHeaders = [];
@@ -785,6 +794,15 @@ class UnitsImport extends AbstractImportPipeline implements ToCollection, WithCu
                 return $error('این واحد در دامنه دسترسی شما نیست');
             }
 
+            // #2133: region_id is an authorization boundary too. Resubmitting
+            // the unit's stored region stays allowed (legacy rows), but moving
+            // it to a region outside this import's scope is refused.
+            $regionScopeError = $this->regionScopeError($regionId, $existing);
+
+            if ($regionScopeError !== null) {
+                return $error($regionScopeError);
+            }
+
             [$parentId, $parentError] = $this->resolveExistingParentId($parentKey);
 
             if ($parentError !== null) {
@@ -830,6 +848,12 @@ class UnitsImport extends AbstractImportPipeline implements ToCollection, WithCu
             return $error('ایجاد واحد ریشه فقط توسط مدیر سیستم مجاز است');
         }
 
+        $regionScopeError = $this->regionScopeError($regionId, null);
+
+        if ($regionScopeError !== null) {
+            return $error($regionScopeError);
+        }
+
         [$parentId, $parentError] = $this->resolveCreateParentId($parentKey);
 
         if ($parentError !== null) {
@@ -861,6 +885,32 @@ class UnitsImport extends AbstractImportPipeline implements ToCollection, WithCu
             ),
             'segments' => $segments,
         ];
+    }
+
+    /**
+     * #2133: one region-scope check shared by the update and create paths, so
+     * preview and confirm (both run through {@see evaluateRow()}) cannot drift.
+     */
+    private function regionScopeError(?int $regionId, ?Unit $existing): ?string
+    {
+        $regionUnchanged = $existing instanceof Unit
+            && $regionId !== null
+            && $regionId === (int) $existing->region_id;
+
+        if ($this->regionScope()->allows($regionId) || $regionUnchanged) {
+            return null;
+        }
+
+        return 'این منطقه در دامنه دسترسی شما نیست';
+    }
+
+    /**
+     * #2133: derive the allowed regions from the exact scope this import writes
+     * under, once per run.
+     */
+    private function regionScope(): RegionScope
+    {
+        return $this->regionScope ??= RegionScope::fromAccessibleUnitIds($this->accessibleUnitIds);
     }
 
     /**
