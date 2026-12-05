@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Jobs;
 
+use App\Imports\UnitsImport;
 use App\Jobs\ImportUnitsJob;
 use App\Models\Person;
 use App\Models\Unit;
@@ -13,6 +14,7 @@ use Illuminate\Queue\MaxAttemptsExceededException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Session;
 use Illuminate\Support\Facades\Storage;
+use Maatwebsite\Excel\Facades\Excel;
 use Tests\Support\Concerns\InteractsWithTestSetup;
 use Tests\TestCase;
 
@@ -217,5 +219,83 @@ class ImportUnitsJobTest extends TestCase
 
         $this->assertSame(0, Unit::query()->where('name', 'دانشگاه علوم پزشکی')->count());
         $this->assertDatabaseMissing('import_runs', ['token' => $token]);
+    }
+
+    /**
+     * #2133: the worker has no session and no `actingAs` user. The region set
+     * must come from the re-validated `accessibleUnitIds` scope, so a row the
+     * preview rejects for an out-of-scope region is also rejected in confirm,
+     * while an in-scope region is written — same verdict on both sides.
+     */
+    public function test_region_scope_matches_preview_without_a_session_or_acting_as(): void
+    {
+        DB::table('regions')->insert([
+            ['id' => 2, 'name' => 'شهرستان الف', 'type' => 'county', 'parent_id' => 1, 'created_at' => now(), 'updated_at' => now()],
+            ['id' => 3, 'name' => 'شهرستان ب', 'type' => 'county', 'parent_id' => 1, 'created_at' => now(), 'updated_at' => now()],
+        ]);
+        $this->resyncSequence('regions');
+
+        DB::table('unit_types')->insert([
+            ['id' => 3, 'name' => 'معاونت بهداشت', 'created_at' => now(), 'updated_at' => now()],
+        ]);
+        $this->resyncSequence('unit_types');
+
+        DB::table('unit_type_relationships')->insert([
+            ['child_unit_type_id' => 3, 'allowed_parent_unit_type_id' => 2, 'created_at' => now(), 'updated_at' => now()],
+        ]);
+
+        $unit = Unit::factory()->create([
+            'name' => 'دانشگاه علوم پزشکی',
+            'unit_type_id' => 2,
+            'parent_id' => 1,
+            'region_id' => 2,
+            'is_active' => true,
+            'can_receive_tickets' => false,
+            'description' => null,
+        ]);
+
+        // Membership in the university only; the root (ministry) is NOT in
+        // scope. Deliberately no `actingAs` and no `current_unit_id` session.
+        $person = Person::factory()->create(['u_id' => $unit->id]);
+        $user = User::factory()->create(['n_code' => $person->n_code]);
+        $user->assignRole('admin');
+        $user->givePermissionTo('organization');
+        $user->units()->attach($unit->id, ['role' => 'staff', 'is_primary' => true]);
+
+        $csv = implode("\t", self::HEADERS)."\n"
+            ."وزارت بهداشت > دانشگاه علوم پزشکی\tدانشگاه علوم پزشکی\tدانشگاه علوم پزشکی\tاستان تست\tشهرستان الف\tوزارت بهداشت\t1\tفعال\t0\tبه‌روزرسانی\t\t\n"
+            ."وزارت بهداشت > دانشگاه علوم پزشکی > معاونت بهداشت\tمعاونت بهداشت\tمعاونت بهداشت\tاستان تست\tشهرستان ب\tدانشگاه علوم پزشکی\t2\tفعال\t0\t\t\t\n";
+
+        $path = 'imports/units-region-parity.csv';
+        Storage::disk('local')->put($path, $csv);
+
+        $preview = new UnitsImport;
+        $preview->setAccessibleUnitIds([$unit->id]);
+        $preview->setCanCreateRoot(false);
+        Excel::import($preview, Storage::path($path));
+
+        $previewed = $preview->getImportResults();
+        $this->assertSame('update', $previewed['preview'][0]['status']);
+        $this->assertSame('error', $previewed['preview'][1]['status'], 'county 3 belongs to no unit in scope');
+        $this->assertStringContainsString('منطقه', $previewed['errors'][0]['error']);
+
+        $token = 'units-region-parity';
+        $this->assertTrue(ImportStatus::claim($user->id, $token));
+
+        (new ImportUnitsJob(
+            path: $path,
+            compareKey: 'full_path',
+            selectedActions: ['row_2' => 'update', 'row_3' => 'create'],
+            accessibleUnitIds: [$unit->id],
+            userId: $user->id,
+            statusToken: $token,
+        ))->handle();
+
+        $unit->refresh();
+        $this->assertSame(2, (int) $unit->region_id);
+        $this->assertSame('به‌روزرسانی', $unit->description);
+        $this->assertSame(0, Unit::query()->where('name', 'معاونت بهداشت')->count());
+        $this->assertSame(0, (int) DB::table('import_runs')->where('token', $token)->value('created'));
+        $this->assertSame(1, (int) DB::table('import_runs')->where('token', $token)->value('updated'));
     }
 }
