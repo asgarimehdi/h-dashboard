@@ -58,7 +58,7 @@ final class TicketTransitionService
     public function accept(Ticket $ticket, int $actorId, bool $audit = false): TicketTransitionResult
     {
         return DB::transaction(function () use ($ticket, $actorId, $audit): TicketTransitionResult {
-            $row = $this->lockTicket($ticket->id);
+            $row = self::lockTicket($ticket->id);
 
             $failures = $this->acceptFailures($ticket, $row, $actorId);
 
@@ -103,7 +103,7 @@ final class TicketTransitionService
     public function complete(Ticket $ticket, int $actorId, string $note = '', array $attachments = []): TicketTransitionResult
     {
         return DB::transaction(function () use ($ticket, $actorId, $note, $attachments): TicketTransitionResult {
-            $row = $this->lockTicket($ticket->id);
+            $row = self::lockTicket($ticket->id);
 
             $failures = $this->completeFailures($ticket, $row, $actorId);
 
@@ -278,8 +278,13 @@ final class TicketTransitionService
      * The raw lock both harnesses (`TicketApiTest::fakeLockedTicketRow`,
      * `TicketsInboxLivewireTest::fakeLockedTicketRow`) intercept. Keep the
      * column list to what the predicates read, and never add `unit_id`.
+     *
+     * #2140: public and static so the attachment upload path shares the exact
+     * same lock instead of copying a third `SELECT ... FOR UPDATE`. Callers
+     * MUST already be inside a transaction, and must call `isClosed()` on the
+     * returned row.
      */
-    private function lockTicket(int $ticketId): ?object
+    public static function lockTicket(int $ticketId): ?object
     {
         $locked = DB::select(
             'SELECT id, status, current_assignee_id, archived_at FROM tickets WHERE id = ? FOR UPDATE',

@@ -150,10 +150,11 @@ Unified field-level audit trail (merged with the old `/history` system; `hardwar
 | Method | URL | Description |
 |---|---|---|
 | GET | `/api/tickets` | List with filters: `status`, `priority`, `unit_id`, `assignee_id` |
-| POST | `/api/tickets` | Create ticket. The target unit must be both `is_active` and `can_receive_tickets`; otherwise **422** with `errors.unit_id`. Clients should key on `errors.unit_id`, not on the message text. `PUT` never retargets `unit_id`. |
+| POST | `/api/tickets` | Create ticket. The target unit must be both `is_active` and `can_receive_tickets`; otherwise **422** with `errors.unit_id`. Clients should key on `errors.unit_id`, not on the message text. `PUT` never retargets `unit_id`. Accepts optional `files[]` (same `jpg,jpeg,png,pdf,zip,rar` allowlist, 5MB each, at most 5) — files are attached to the ticket's `created` activity (#2140). |
 | GET | `/api/tickets/{ticket}` | Show details. `activities` is capped at the newest 50 rows (the web modal's #1176 cap); older rows are not returned. |
 | PUT | `/api/tickets/{ticket}` | Update subject/content/priority/deadline. **422** if the ticket is closed (`completed`/`rejected`/archived). |
 | DELETE | `/api/tickets/{ticket}` | Delete. **422** if the ticket is closed (`completed`/`rejected`/archived) — `Closed tickets cannot be deleted.`; **422** `Ticket no longer exists.` if the row vanished between binding and the lock. A successful delete writes a `deleted` row to `activity_logs` (subject = the ticket) before the row, its comments and its attachments go away. |
+| POST | `/api/tickets/{ticket}/attachments` | Multipart `file` upload. **201** with the `AttachmentResource` payload (`url` is the authenticated download route). **422** for a closed ticket (`Closed tickets cannot be edited.`), a sixth attachment (`max 5 per ticket`), or an invalid type/size. Every upload writes its own `attachment_added` TaskActivity (#2140). |
 | POST | `/api/tickets/{ticket}/assign` | Assign to user |
 | POST | `/api/tickets/{ticket}/accept` | Accept assigned ticket |
 | POST | `/api/tickets/{ticket}/complete` | Mark complete |

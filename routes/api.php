@@ -188,6 +188,12 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
             ->middleware('permission:create_ticket');
         Route::post('/tickets/{ticket}/complete', [TicketController::class, 'complete'])
             ->middleware('permission:manage_unit_tickets');
+        // #2140 — upload one attachment to an existing ticket. Creation-time
+        // files ride on POST /tickets under `create_ticket`; this repeatable
+        // path needs `manage_unit_tickets` + the caller's unit scope.
+        Route::post('/tickets/{ticket}/attachments', [TicketAttachmentController::class, 'store'])
+            ->middleware('permission:manage_unit_tickets')
+            ->name('api.tickets.attachments.store');
     });
 
     // Ticket Comments — reads: ability:tickets:read (Issue #690)

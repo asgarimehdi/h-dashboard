@@ -2,10 +2,16 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Requests\UnitScopedRequest;
+use App\Http\Resources\AttachmentResource;
 use App\Models\Attachment;
 use App\Models\Ticket;
+use App\Services\TicketTransitionService;
 use Illuminate\Filesystem\FilesystemAdapter;
 use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use RuntimeException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
@@ -42,6 +48,96 @@ class TicketAttachmentController extends Controller
         // header bag dedupes it into one.
         'X-Frame-Options' => 'DENY',
     ];
+
+    /**
+     * Issue #2140 — add one attachment to an existing ticket.
+     *
+     * The route's middleware (`abilities:tickets:write` +
+     * `permission:manage_unit_tickets`) owns the permission gate; this method
+     * re-checks the UNIT scope, the closed-ticket lock and the per-ticket
+     * total exactly like the web upload paths do.
+     *
+     * The file is written before the transaction and deleted on every exit
+     * that does not commit (#1303/#1615), so a rollback never strands it.
+     */
+    public function store(UnitScopedRequest $request, Ticket $ticket): JsonResponse
+    {
+        $result = $request->assertAccessibleUnit($ticket->unit_id);
+        if ($result !== true) {
+            return $result;
+        }
+
+        $request->validate([
+            // Deliberately the web create form's allowlist, not the wider
+            // completion list (`docx`/`xlsx` are out of scope for #2140).
+            'file' => 'required|file|mimes:jpg,jpeg,png,pdf,zip,rar|max:5120',
+        ]);
+
+        $file = $request->file('file');
+        /** @var UploadedFile $file */
+        $name = $file->getClientOriginalName();
+        $size = $file->getSize();
+        $path = $file->store('attachments', 'local');
+
+        try {
+            $outcome = DB::transaction(function () use ($ticket, $request, $name, $size, $path): Attachment|string {
+                $row = TicketTransitionService::lockTicket($ticket->id);
+
+                if ($row === null) {
+                    return 'missing';
+                }
+
+                // #929/#1633: a closed (or archived) ticket is immutable. The
+                // check runs on the locked row, never on the bound model.
+                if (TicketTransitionService::isClosed($row)) {
+                    return 'closed';
+                }
+
+                // #2140 owner decision: five attachments per ticket IN TOTAL —
+                // the endpoint is repeatable, so a per-request cap alone would
+                // allow unlimited uploads. Counted under the same row lock.
+                if ($ticket->attachments()->count() >= Attachment::MAX_PER_TICKET) {
+                    return 'limit';
+                }
+
+                $activity = $ticket->activities()->create([
+                    'user_id' => $request->user()->id,
+                    'action' => 'attachment_added',
+                    'description' => "پیوست «{$name}» به تیکت اضافه شد.",
+                    'to_unit_id' => $ticket->unit_id,
+                    'is_internal' => false,
+                ]);
+
+                return $ticket->attachments()->create([
+                    'user_id' => $request->user()->id,
+                    'activity_id' => $activity->id,
+                    'file_path' => $path,
+                    'file_name' => $name,
+                    'file_size' => $size,
+                ]);
+            });
+        } catch (\Throwable $e) {
+            Storage::disk('local')->delete($path);
+            throw $e;
+        }
+
+        if (! $outcome instanceof Attachment) {
+            Storage::disk('local')->delete($path);
+
+            return match ($outcome) {
+                'missing' => response()->json(['message' => 'Ticket no longer exists.'], 422),
+                'closed' => response()->json(['message' => 'Closed tickets cannot be edited.'], 422),
+                default => response()->json([
+                    'message' => 'This ticket already has the maximum of '.Attachment::MAX_PER_TICKET.' attachments.',
+                ], 422),
+            };
+        }
+
+        return response()->json([
+            'success' => true,
+            'data' => new AttachmentResource($outcome),
+        ], 201);
+    }
 
     public function show(Ticket $ticket, Attachment $attachment): StreamedResponse
     {

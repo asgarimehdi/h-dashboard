@@ -25,6 +25,13 @@ use Illuminate\Support\Facades\DB;
  */
 class Attachment extends Model
 {
+    /**
+     * #2140: the web create form has always capped a single submission at
+     * five files; the repeatable API upload now enforces the same number as a
+     * per-ticket TOTAL, not per request.
+     */
+    public const MAX_PER_TICKET = 5;
+
     protected $fillable = ['user_id', 'file_path', 'file_name', 'file_size', 'ticket_id', 'activity_id'];
 
     /**
