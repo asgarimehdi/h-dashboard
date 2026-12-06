@@ -1,8 +1,10 @@
 <?php
 
+use App\Listeners\StoreSessionEpoch;
 use App\Models\Unit;
 use App\Models\User;
 use Database\Seeders\PermissionSeeder;
+use Illuminate\Auth\Events\Login;
 use Illuminate\Auth\SessionGuard;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Session;
@@ -339,4 +341,15 @@ test('login writes the live epoch into the session', function () {
         ->assertHasNoErrors();
 
     expect(session('session_epoch'))->toBe(3);
+});
+
+/**
+ * Issue #2136 — the listener is registered by Laravel's event discovery, not
+ * by a hand-maintained `EventServiceProvider::$listen` map. Assert on the raw
+ * map: `getListeners()` resolves each entry into a Closure.
+ */
+test('StoreSessionEpoch is discovered for the Login event', function () {
+    $listeners = app('events')->getRawListeners()[Login::class] ?? [];
+
+    expect($listeners)->toContain(StoreSessionEpoch::class.'@handle');
 });
