@@ -7,8 +7,9 @@ use Tests\TestCase;
 
 /**
  * #1820 — /api/login mints a fresh token on every call and never revokes the
- * previous one, and `createToken()` is called without an `expires_at`, so the
- * 24-hour lifetime is enforced by the guard off `created_at`. The daily
+ * previous one. Since #2138 login/refresh also write `expires_at`
+ * (`created_at + expiration`), but the guard still ANDs the `created_at`
+ * window, so a future `expires_at` cannot rescue an old row. The daily
  * `sanctum:prune-expired` is what stops `personal_access_tokens` growing
  * forever; these tests pin the shapes production actually writes, including
  * Sanctum's default 24-hour grace.
@@ -23,19 +24,36 @@ test('a production-shape token past expiration plus grace is pruned and a live t
     $this->freezeTime();
     ['user' => $user] = $this->createUserWithUnit();
 
-    // /api/login mints with no expires_at; only created_at drives expiry.
-    $stale = $user->createToken('flutter-app', ['hardware:read'])->accessToken;
+    // #2138 production shape: expires_at is written as created_at +
+    // expiration. Both prune branches then fire at the same 48-hour mark.
+    $stale = $user->createToken('flutter-app', ['hardware:read'], now()->addMinutes(1440))->accessToken;
     DB::table('personal_access_tokens')->where('id', $stale->getKey())->update([
         'created_at' => now()->subHours(49),
-        'expires_at' => null,
+        'expires_at' => now()->subHours(25),
     ]);
 
-    $live = $user->createToken('flutter-app', ['hardware:read'])->accessToken;
+    $live = $user->createToken('flutter-app', ['hardware:read'], now()->addMinutes(1440))->accessToken;
 
     $this->artisan('sanctum:prune-expired')->assertExitCode(0);
 
     expect(DB::table('personal_access_tokens')->where('id', $stale->getKey())->exists())->toBeFalse();
     expect(DB::table('personal_access_tokens')->where('id', $live->getKey())->exists())->toBeTrue();
+});
+
+test('a future expires_at does not rescue a row past the created_at window', function () {
+    $this->freezeTime();
+    ['user' => $user] = $this->createUserWithUnit();
+
+    // The guard ANDs created_at, so the column alone must not extend the row.
+    $stale = $user->createToken('flutter-app', ['*'], now()->addMinutes(1440))->accessToken;
+    DB::table('personal_access_tokens')->where('id', $stale->getKey())->update([
+        'created_at' => now()->subHours(49),
+        'expires_at' => now()->addMinutes(1440),
+    ]);
+
+    $this->artisan('sanctum:prune-expired')->assertExitCode(0);
+
+    expect(DB::table('personal_access_tokens')->where('id', $stale->getKey())->exists())->toBeFalse();
 });
 
 test('a token exactly on the 48-hour cutoff is kept', function () {

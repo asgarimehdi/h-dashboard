@@ -35,7 +35,56 @@ class ApiLoginTest extends TestCase
         ]);
 
         $response->assertOk()
-            ->assertJsonStructure(['token']);
+            ->assertJsonStructure(['token', 'expires_at', 'expires_in']);
+    }
+
+    public function test_login_returns_expiry_metadata(): void
+    {
+        $this->freezeTime();
+        config(['sanctum.expiration' => 1440]);
+
+        ['user' => $user] = $this->createUserWithUnit();
+
+        $response = $this->postJson('/api/login', [
+            'n_code' => $user->n_code,
+            'password' => 'password',
+        ]);
+
+        $response->assertOk()
+            ->assertJsonPath('expires_at', now()->addMinutes(1440)->toIso8601ZuluString())
+            ->assertJsonPath('expires_in', 86400);
+
+        $token = $user->tokens()->latest('id')->first();
+
+        $this->assertNotNull($token);
+        $this->assertNotNull($token->expires_at);
+        // Postgres stores second precision, so compare the wall clock.
+        $this->assertSame(
+            now()->addMinutes(1440)->toDateTimeString(),
+            $token->expires_at->toDateTimeString()
+        );
+    }
+
+    public function test_login_returns_null_expiry_when_expiration_is_zero(): void
+    {
+        $this->freezeTime();
+        config(['sanctum.expiration' => 0]);
+
+        ['user' => $user] = $this->createUserWithUnit();
+
+        $response = $this->postJson('/api/login', [
+            'n_code' => $user->n_code,
+            'password' => 'password',
+        ]);
+
+        $response->assertOk()
+            ->assertJsonPath('expires_at', null)
+            ->assertJsonPath('expires_in', null);
+
+        $token = $user->tokens()->latest('id')->first();
+
+        $this->assertNotNull($token);
+        $this->assertNull($token->expires_at);
     }
 
     public function test_login_rejects_n_code_longer_than_ten_characters(): void
