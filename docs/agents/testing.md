@@ -83,7 +83,7 @@ Counts are **method** counts; `php artisan test <file> --list-tests` prints one 
 | `tests/Feature/Jobs/JobsTest.php` | 21 | Archive / clean / generate jobs |
 | `tests/Feature/MaintenanceLivewireTest.php` | 21 | Maintenance schedule CRUD |
 | `tests/Unit/ZabbixAdapterTest.php` | 10 | `ZabbixResult` failure classification with a stub client (#741) |
-| `tests/Feature/NotificationApiTest.php` | 6 | Notification API endpoints |
+| `tests/Feature/NotificationApiTest.php` | 17 | Notification API endpoints incl. `since`/ETag (#2141) |
 | `tests/Feature/CoverageReportComponentTableTest.php` | 7 | Livewire report contract: table, partials, JSON artifact, CI jobs (#2048) |
 | `tests/Feature/LivewireCoverageAnalyzerTest.php` | 11 | Parser + behavioural classifier + changed-component guard (#2048) |
 

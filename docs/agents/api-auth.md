@@ -155,11 +155,13 @@ REST API endpoints for the Flutter mobile app (`/api/notifications/*`):
 
 | Endpoint | Method | Purpose |
 |---|---|---|
-| `/api/notifications` | GET | Paginated notification list (20/page) |
-| `/api/notifications/unread-count` | GET | Count of unread notifications |
+| `/api/notifications` | GET | Paginated notification list (20/page); optional `?since=<ISO8601>` for incremental polls (ascending, `meta.next_since`/`meta.has_more`, 7-day resync) |
+| `/api/notifications/unread-count` | GET | Count of unread notifications; `ETag`/`If-None-Match` → 304 |
 | `/api/notifications/{id}/read` | POST | Mark single notification as read |
 | `/api/notifications/read-all` | POST | Mark all notifications as read |
 
-Controller: `App\Http\Controllers\Api\NotificationController`. Requires Sanctum auth.
+Controller: `App\Http\Controllers\Api\NotificationController`. Requires Sanctum auth. The
+`since`/ETag contract (including the fact that **a 304 still spends the 60/min budget**) is in
+`references/api-endpoints.md` → "Notifications".
 
 > **Sanctum token expiration** is 24 hours (1440 min), configurable via the `SANCTUM_TOKEN_EXPIRATION` env var. Expiry is applied by the guard off `created_at`, and expired rows are pruned daily — see [Token lifecycle & pruning](#token-lifecycle--pruning-1820).

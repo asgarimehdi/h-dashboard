@@ -348,8 +348,8 @@ two mutations ride their own `abilities:notifications:write` group.
 
 | Method | URL | Description |
 |---|---|---|
-| GET | `/api/notifications` | The caller's notifications, newest first (`created_at DESC`), **fixed `paginate(20)`** — there is no `per_page`; `?page=N` is the only paging parameter. Laravel resource collection: `data[]` + `links` + `meta` (nothing calls `JsonResource::withoutWrapping()`). |
-| GET | `/api/notifications/unread-count` | `{"count": n}` — the caller's `is_read = false` rows, no envelope. |
+| GET | `/api/notifications` | Without `since`: the caller's notifications, newest first (`created_at DESC`), **fixed `paginate(20)`** — there is no `per_page`; `?page=N` is the only paging parameter. With `?since=<ISO8601>`: only rows with `created_at >= since`, **ascending** (`created_at`, then `id`), **max 20 per poll**, response `data[]` + `meta.next_since` / `meta.has_more` (no `links`). Laravel resource collection, so nothing calls `JsonResource::withoutWrapping()`. |
+| GET | `/api/notifications/unread-count` | `{"count": n}` — the caller's `is_read = false` rows, no envelope. Carries a strong `ETag` derived from the caller id + unread `count` + `MAX(created_at)`; a matching `If-None-Match` returns **304** with `Cache-Control: private, must-revalidate` and `Vary: Authorization`. |
 | POST | `/api/notifications/{id}/read` | Marks one row read and stamps `read_at` → `{"success": true}`. Idempotent. An unknown id **or another user's id** → **404** (`where('user_id', …)->firstOrFail()`, not a 403). |
 | POST | `/api/notifications/read-all` | Marks every unread row of the caller read (`Notification::markAllAsRead()`, itself bound to `Auth::user()`) → `{"success": true}`. |
 
@@ -377,10 +377,28 @@ List item shape (`NotificationResource`, 11 keys — `id` is a UUID string, `bod
 }
 ```
 
+`since` cursor (issue #2141):
+
+- **Format:** ISO8601 timestamp (any `strtotime`-parseable date), converted to the app timezone.
+  Invalid or future values → **422**.
+- **Inclusive `>=`:** `created_at` is second-precise, so rows sharing the boundary second are
+  returned again and the client dedupes by `id`.
+- **`meta.next_since`** is the newest `created_at` returned (or the request's `since` when nothing
+  matched); **`meta.has_more`** is true when a 21st row exists. Advance the cursor only after the
+  page is persisted.
+- **Retention resync:** a `since` older than the **7-day retention** (`CleanNotificationsJob`) may
+  point at swept rows, so the endpoint answers with a full resync — the normal newest-first page 1
+  plus **`meta.resync: true`** — and the client resets its local copy.
+- **Backward compatible:** the parameters are optional, so a client that sends neither keeps the
+  pre-#2141 contract unchanged.
+- **ETag does not free the rate-limit budget.** `throttle:api-user` (60/min per user) runs before
+  the controller, so a 304 spends a request exactly like a 200. Phase 1 is a payload optimisation
+  only; push (phase 2) is a separate issue.
+
 Errors: **401** without a token; **403** without the ability — including a **pre-split token**,
 which holds only `notifications:read` and gets 403 on both POST routes until it re-logs-in /
-re-mints (no migration code, by design); **404** from `{id}/read` for an unknown or foreign id.
-No request body or query parameter is validated on any of the four.
+re-mints (no migration code, by design); **404** from `{id}/read` for an unknown or foreign id;
+**422** for an invalid/future `since`. No request body is validated on any of the four.
 
 ### GIS Map Layers (`/api/gis/*`, issues #690, #895, #1743)
 
