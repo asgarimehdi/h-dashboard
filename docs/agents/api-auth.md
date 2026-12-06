@@ -36,15 +36,24 @@ The GIS dashboard and the Zabbix pages call `/api/gis/*` and `/api/zabbix/*` wit
 - The client side is one shared helper: `resources/js/api-fetch.js` `apiFetch()` adds `Accept: application/json` + `credentials: 'include'` and **latches** 401/403 for the whole page. The latch is terminal — retrying a cookie call cannot make Sanctum trust the host, and a 403 does not heal — so map pans and Zabbix timers stop instead of re-firing. Render `<x-api-auth-banner />` **once per page**; never a per-layer or per-chart message.
 - A 401 here is a config/deployment condition, not a transient failure: sign in again or fix `config/sanctum.php` + `config:clear`. `tests/e2e/maps/auth-failure.spec.ts` pins the client half (one request per layer, one banner, zero retries).
 
+### Caller capabilities — `GET /api/me` (#2137)
+
+Sanctum tokens are opaque, so `GET /api/user` cannot tell the Flutter client which modules it may open. `GET /api/me` is self-scoped (`auth:sanctum`, **no ability**) and returns `{id, name, n_code, abilities, units[]}`:
+
+- `abilities` is **only** the token's abilities — `currentAccessToken()->abilities` for a Bearer token, and `getApiTokenAbilities()` when the caller is a session-cookie `TransientToken` (guard with `instanceof PersonalAccessToken`, never read `->abilities` unguarded). Raw roles/permissions are deliberately not exposed.
+- `n_code` is **masked here only** (first 3 + last 2 visible); `/api/user` keeps returning it raw because masking it there is breaking for the existing client.
+- `units` is every `user_units` row as `{id, name, role, is_primary}` — not just `primaryUnit()`.
+- `POST /api/login` also returns `abilities` additively next to `token`; `/api/me` stays the refresh path.
+
 ### API Token Abilities (issue #690)
 
-Every `/api/*` route group additionally requires a **token ability** — `auth:sanctum` alone is not enough (403 otherwise) — **except three intentionally exempt routes**: `POST /api/login` (public; it mints the token), `GET /api/user` and `POST /api/logout` (self-scoped; they act on the caller, not on a resource — logout by #1071, following the pre-existing `/api/user` precedent).
+Every `/api/*` route group additionally requires a **token ability** — `auth:sanctum` alone is not enough (403 otherwise) — **except four intentionally exempt routes**: `POST /api/login` (public; it mints the token), and the self-scoped `GET /api/user`, `GET /api/me` (#2137) and `POST /api/logout` (self-scoped; they act on the caller, not on a resource — logout by #1071, following the pre-existing `/api/user` precedent).
 
 Sanctum middleware semantics: **`ability:a,b` = ANY one of them**, **`abilities:a,b` = ALL of them** (`CheckForAnyAbility` vs `CheckAbilities`).
 
 | Route group | Read (GET) | Write (POST/PUT/DELETE) |
 |---|---|---|
-| `/api/login`, `/api/user`, `/api/logout` | **none** — `POST /api/login` is public (no `auth:sanctum`); `GET /api/user` + `POST /api/logout` are `auth:sanctum` only (self-scoped; logout by #1071) | — |
+| `/api/login`, `/api/user`, `/api/me`, `/api/logout` | **none** — `POST /api/login` is public (no `auth:sanctum`); `GET /api/user`, `GET /api/me` (#2137) + `POST /api/logout` are `auth:sanctum` only (self-scoped; logout by #1071) | — |
 | `/api/units` | `ability:units:read` + `role_or_permission:organization` | `abilities:units:write` + `role_or_permission:organization` |
 | `/api/zabbix/traffic`, `/api/zabbix/multi-latest` | `ability:traffic:read` + `role_or_permission:map\|bw`; item IDs must also be registered on an active `zabbix_devices` row (#1621, 422 otherwise) | — |
 | `/api/hardware/*` | `ability:hardware:read` + `role_or_permission:manage_hardware` | `abilities:hardware:write` + `role_or_permission:manage_hardware` |

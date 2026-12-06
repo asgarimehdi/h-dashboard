@@ -17,7 +17,9 @@ use App\Http\Controllers\Api\TodoController;
 use App\Http\Controllers\Api\TrafficController;
 use App\Http\Controllers\Api\UnitController;
 use App\Http\Controllers\TicketAttachmentController;
+use App\Models\Unit;
 use App\Models\User;
+use App\Support\TokenAbilities;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -75,13 +77,56 @@ Route::post('/login', function (Request $request) {
         return $newToken;
     });
 
-    return response()->json(['token' => $newToken->plainTextToken]);
+    // #2137: additive — the mobile client no longer has to probe endpoints to
+    // learn which modules it may show. `/api/me` remains the refresh path.
+    return response()->json([
+        'token' => $newToken->plainTextToken,
+        'abilities' => $abilities,
+    ]);
 })->middleware('throttle:api-login');
 
 // Authenticated routes — global rate limit: 60 req/min
 Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
     Route::get('/user', function (Request $request) {
         return $request->user();
+    });
+
+    // Self-scoped capabilities (#2137). No ability, like `/user` and `/logout`:
+    // it describes the caller, never a resource. The Flutter client needs the
+    // token's abilities (Sanctum tokens are opaque) to decide which modules to
+    // show. Only `abilities` is exposed — raw roles/permissions would add
+    // exposure and drift without improving the client's gating decision.
+    Route::get('/me', function (Request $request) {
+        $user = $request->user();
+        $token = $user->currentAccessToken();
+
+        // `statefulApi()` reaches this closure with a `TransientToken` for
+        // session-cookie requests; it has no `abilities` property, so the
+        // helper rebuilds the same set a freshly minted token would carry
+        // (the #1071 logout lesson).
+        $abilities = TokenAbilities::resolve($token, $user);
+
+        // Mask only the middle of the national code (first 3 + last 2 visible).
+        // `/api/user` keeps returning it raw — masking there would break the
+        // existing Flutter client (owner decision on #2137).
+        $nCode = (string) $user->n_code;
+        $maskedNCode = strlen($nCode) <= 5
+            ? str_repeat('*', strlen($nCode))
+            : substr($nCode, 0, 3).str_repeat('*', strlen($nCode) - 5).substr($nCode, -2);
+
+        return response()->json([
+            'id' => $user->id,
+            'name' => $user->name,
+            'n_code' => $maskedNCode,
+            'abilities' => $abilities,
+            'units' => $user->units()->get()->map(fn (Unit $unit) => [
+                'id' => $unit->id,
+                'name' => $unit->name,
+                'role' => $unit->pivot->getAttribute('role'),
+                // PDO/pgsql may hand back 't'/'f' strings, not booleans.
+                'is_primary' => filter_var($unit->pivot->getAttribute('is_primary'), FILTER_VALIDATE_BOOLEAN),
+            ])->values(),
+        ]);
     });
 
     // API logout — revoke ONLY the caller's current token (Issue #1071).

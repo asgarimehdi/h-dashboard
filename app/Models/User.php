@@ -112,6 +112,9 @@ class User extends Authenticatable
         return $this->belongsTo(Unit::class);
     }
 
+    /**
+     * @return BelongsToMany<Unit, $this>
+     */
     public function units(): BelongsToMany
     {
         return $this->belongsToMany(Unit::class, 'user_units')
