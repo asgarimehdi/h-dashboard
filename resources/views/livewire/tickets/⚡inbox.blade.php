@@ -791,9 +791,8 @@ new class extends Component
             @scope('cell_priority', $ticket)
             @php
             $pClasses = ['urgent' => 'badge-error', 'normal' => 'badge-info', 'low' => 'badge-ghost'];
-            $pLabels = ['urgent' => 'فوری', 'normal' => 'معمولی', 'low' => 'کم‌اهمیت'];
             @endphp
-            <x-badge :value="$pLabels[$ticket->priority] ?? '---'" class="{{ $pClasses[$ticket->priority] ?? 'badge-ghost' }}" rounded />
+            <x-badge :value="$ticket->priority_name" class="{{ $pClasses[$ticket->priority] ?? 'badge-ghost' }}" rounded />
             @endscope
 
             @scope('cell_status_name', $ticket)

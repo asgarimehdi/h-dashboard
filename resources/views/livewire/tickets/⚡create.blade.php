@@ -337,9 +337,9 @@ new class extends Component
                 label="سطح فوریت"
                 icon="o-bolt"
                 :options="[
-                    ['id' => 'low', 'name' => 'عادی'],
-                    ['id' => 'normal', 'name' => 'متوسط'],
-                    ['id' => 'urgent', 'name' => 'فوری']
+                    ['id' => 'low', 'name' => Ticket::PRIORITY_LABELS['low']],
+                    ['id' => 'normal', 'name' => Ticket::PRIORITY_LABELS['normal']],
+                    ['id' => 'urgent', 'name' => Ticket::PRIORITY_LABELS['urgent']]
                 ]"
                 wire:model="priority" />
 

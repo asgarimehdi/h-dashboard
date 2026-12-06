@@ -33,6 +33,7 @@ use Illuminate\Support\Facades\DB;
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
  * @property-read string $status_name
+ * @property-read string $priority_name
  * @property-read array $waiting_duration
  * @property-read Unit $unit
  * @property-read User $user
@@ -62,6 +63,22 @@ class Ticket extends Model
     public const PRIORITIES = ['low', 'normal', 'urgent'];
 
     /**
+     * The single Persian display set for `PRIORITIES` (#2139).
+     *
+     * Before this constant three Blade consumers each carried their own labels
+     * and disagreed (`low` was both عادی and کم‌اهمیت, `normal` both متوسط and
+     * معمولی). `GET /api/tickets/meta` and `priority_name` read this map, so a
+     * client and the web UI can never show a different word for the same value.
+     *
+     * @var array<string, string>
+     */
+    public const PRIORITY_LABELS = [
+        'low' => 'کم‌اهمیت',
+        'normal' => 'عادی',
+        'urgent' => 'فوری',
+    ];
+
+    /**
      * Canonical ticket status vocabulary (#1728).
      *
      * A ticket is CLOSED when its status is terminal or it is archived (#929:
@@ -87,6 +104,23 @@ class Ticket extends Model
      * @var array<int, string>
      */
     public const STATUSES = [...self::OPEN_STATUSES, ...self::CLOSED_STATUSES];
+
+    /**
+     * The single Persian display set for `STATUSES` (#2139).
+     *
+     * Extracted from `getStatusNameAttribute()` so `GET /api/tickets/meta` can
+     * expose the same labels without a second hard-coded match that drifts
+     * from the model. Key order follows `STATUSES` (open first, then closed).
+     *
+     * @var array<string, string>
+     */
+    public const STATUS_LABELS = [
+        'created' => 'جدید',
+        'forwarded' => 'ارجاع شده',
+        'accepted' => 'در حال پیگیری',
+        'completed' => 'پایان یافته',
+        'rejected' => 'رد شده',
+    ];
 
     protected $fillable = [
         'ticket_code',
@@ -173,14 +207,13 @@ class Ticket extends Model
     // تعریف status_name برای نمایش فارسی وضعیت‌های تیکت
     public function getStatusNameAttribute()
     {
-        return match ($this->status) {
-            'created' => 'جدید',
-            'forwarded' => 'ارجاع شده',
-            'accepted' => 'در حال پیگیری',
-            'completed' => 'پایان یافته',
-            'rejected' => 'رد شده',
-            default => 'نامشخص',
-        };
+        return self::STATUS_LABELS[$this->status] ?? 'نامشخص';
+    }
+
+    // #2139: display label for a priority, from the one canonical map.
+    public function getPriorityNameAttribute(): string
+    {
+        return self::PRIORITY_LABELS[$this->priority] ?? 'نامشخص';
     }
 
     public function unit(): BelongsTo

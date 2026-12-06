@@ -128,6 +128,31 @@ class TicketModelTest extends TestCase
         $this->assertEquals('نامشخص', $ticket->status_name);
     }
 
+    // --- priorityName (#2139) ---
+
+    public function test_priority_name_maps_each_canonical_priority(): void
+    {
+        $i = 0;
+
+        foreach (Ticket::PRIORITY_LABELS as $priority => $label) {
+            ['ticket' => $ticket] = $this->createTicketWithRelations([
+                'priority' => $priority,
+                'ticket_code' => 'TKT-P'.$i++,
+            ]);
+
+            $this->assertSame($label, $ticket->priority_name);
+        }
+    }
+
+    public function test_priority_name_returns_unknown_for_an_off_vocabulary_priority(): void
+    {
+        // The DB CHECK deliberately still accepts `medium`; the app vocabulary
+        // does not, so it has no display label.
+        ['ticket' => $ticket] = $this->createTicketWithRelations(['priority' => 'medium']);
+
+        $this->assertSame('نامشخص', $ticket->priority_name);
+    }
+
     // --- waitingDuration ---
 
     public function test_waiting_duration_less_than_one_hour(): void

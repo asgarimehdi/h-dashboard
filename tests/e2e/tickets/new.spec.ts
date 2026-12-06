@@ -3,7 +3,7 @@ import { test, expect, login, waitForLivewire } from '../shared/fixtures';
  * Plan 005 — Tickets create (new)
  * Probed DOM facts:
  * - Receiving unit search: input[placeholder^="جستجوی واحد"] → dropdown of can_receive_tickets units
- * - Priority select (wire:model=priority): عادی/متوسط/فوری
+ * - Priority select (wire:model=priority): کم‌اهمیت/عادی/فوری
  * - Subject: input[wire\:model="subject"], Content: textarea[wire\:model="content"]
  * - Submit: button "ارسال نهایی"
  * - Success toast text: "تیکت با موفقیت ثبت شد"

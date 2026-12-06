@@ -36,12 +36,12 @@ class TicketControllerEdgeCasesTest extends TestCase
         $response->assertStatus(422);
     }
 
-    public function test_create_rejects_unit_outside_scope(): void
+    public function test_create_accepts_eligible_unit_outside_scope(): void
     {
         ['user' => $user] = $this->createUserWithUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
         $otherUnit = Unit::create(['name' => 'Other Unit']);
-        // #1523: eligibility runs before scope, so the unit must be a VALID
-        // destination for this test to reach (and pin) the scope 403.
+        // #2139: eligibility is the only destination gate; cross-unit referral
+        // is intentional (#818), matching the web picker.
         $otherUnit->update(['is_active' => true, 'can_receive_tickets' => true]);
 
         $token = $this->createApiToken($user, ['tickets:read', 'tickets:write']);
@@ -52,8 +52,8 @@ class TicketControllerEdgeCasesTest extends TestCase
             'unit_id' => $otherUnit->id,
         ], $token);
 
-        $response->assertStatus(403)
-            ->assertJson(['message' => 'Unit not accessible.']);
+        $response->assertStatus(201)
+            ->assertJsonPath('data.unit.id', $otherUnit->id);
     }
 
     public function test_update_rejects_unit_outside_scope(): void

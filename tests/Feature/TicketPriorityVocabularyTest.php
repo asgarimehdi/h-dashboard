@@ -41,10 +41,13 @@ class TicketPriorityVocabularyTest extends TestCase
         ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['create_ticket']);
         // #1523: a bare factory unit is not a valid ticket target.
         $unit->update(['is_active' => true, 'can_receive_tickets' => true]);
+        // #2139: the caller's own unit is rejected, so target a different one.
+        $target = Unit::factory()->create();
+        $target->update(['is_active' => true, 'can_receive_tickets' => true]);
         $token = $user->createToken('test-token', ['tickets:write'])->plainTextToken;
 
         foreach (Ticket::PRIORITIES as $priority) {
-            $this->apiPost('/api/tickets', $this->payload($priority, $unit), $token)
+            $this->apiPost('/api/tickets', $this->payload($priority, $target), $token)
                 ->assertCreated();
         }
     }
@@ -54,13 +57,16 @@ class TicketPriorityVocabularyTest extends TestCase
         ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['create_ticket']);
         // #1523: keep the unit eligible so the only error under test is priority.
         $unit->update(['is_active' => true, 'can_receive_tickets' => true]);
+        // #2139: the caller's own unit is rejected, so target a different one.
+        $target = Unit::factory()->create();
+        $target->update(['is_active' => true, 'can_receive_tickets' => true]);
         $token = $user->createToken('test-token', ['tickets:write'])->plainTextToken;
 
         // `medium` and `high` pass the DB CHECK constraint (the migration on
         // purpose allows five) but the app vocabulary is three — a client
         // must not be able to create rows no report can see (#954).
         foreach (['medium', 'high'] as $priority) {
-            $this->apiPost('/api/tickets', $this->payload($priority, $unit), $token)
+            $this->apiPost('/api/tickets', $this->payload($priority, $target), $token)
                 ->assertStatus(422)
                 ->assertJsonValidationErrors(['priority']);
         }
