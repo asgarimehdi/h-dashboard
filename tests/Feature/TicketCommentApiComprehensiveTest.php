@@ -291,20 +291,17 @@ class TicketCommentApiComprehensiveTest extends TestCase
         // #1189: threaded children follow the same body-only contract.
         $this->assertArrayNotHasKey('body_html', $child);
 
-        // The relation no longer force-loads `user.person` (#1177); the list
-        // requests it explicitly with the display-only column list (#1689).
-        $this->assertArrayHasKey('person', $child['user']);
-        $this->assertSame($this->user->n_code, $child['user']['person']['n_code']);
+        // #2144: the author object is the same flat actor shape as every other
+        // ticket/comment payload — a display name, not a nested Person (#1689).
+        $this->assertFlatActor($child['user'], $this->user->n_code, 'علی محمدی');
     }
 
     /**
-     * #1689: a reply author is a display name, not a Person record. `Person` has
-     * no `$hidden`, so an unconstrained `children.user.person` eager load shipped
-     * `phone`, `birth_date`, `hire_date` and the four `*_folded` search columns to
-     * every lowest-privilege ticket reader. `n_code` stays: it is the owner key of
-     * `User::person()` and the top-level author already exposes it.
+     * #2144: the root author and every reply author share ONE flat actor shape
+     * (`id`, `n_code`, `name`, `is_active`). The #1689 PII constraint still
+     * holds: no nested Person record reaches the client.
      */
-    public function test_reply_author_person_is_display_only_in_list_and_detail(): void
+    public function test_comment_authors_expose_a_flat_display_name_in_list_and_detail(): void
     {
         $replyAuthor = $this->makeScopedUser($this->unit->id);
         $replyAuthor->person->update([
@@ -322,23 +319,21 @@ class TicketCommentApiComprehensiveTest extends TestCase
 
         $token = $this->makeLowPrivilegeReaderToken($this->unit->id);
 
+        // `Person` normalizes Persian characters on write, so read the stored
+        // names back instead of hardcoding the pre-normalized literals.
+        $rootName = trim($this->user->person->f_name.' '.$this->user->person->l_name);
+        $replyName = trim($replyAuthor->person->f_name.' '.$replyAuthor->person->l_name);
+
         $list = $this->apiGet("/api/tickets/{$this->ticket->id}/comments?threaded=true", $token);
         $list->assertStatus(200);
-        $this->assertDisplayOnlyReplyPerson($list->json('data.0.children.0.user.person'), $replyAuthor);
 
-        // The reply author's `user` object now matches `show()` and the root author.
-        $childUser = array_keys($list->json('data.0.children.0.user'));
-        sort($childUser);
-        $this->assertSame(['id', 'n_code', 'person'], $childUser);
-
-        // The root author contract is unchanged: `id, n_code`, no person.
-        $rootUser = array_keys($list->json('data.0.user'));
-        sort($rootUser);
-        $this->assertSame(['id', 'n_code'], $rootUser);
+        $this->assertFlatActor($list->json('data.0.user'), $this->user->n_code, $rootName);
+        $this->assertFlatActor($list->json('data.0.children.0.user'), $replyAuthor->n_code, $replyName);
 
         $detail = $this->apiGet("/api/tickets/{$this->ticket->id}/comments/{$root->id}", $token);
         $detail->assertStatus(200);
-        $this->assertDisplayOnlyReplyPerson($detail->json('data.children.0.user.person'), $replyAuthor);
+        $this->assertFlatActor($detail->json('data.user'), $this->user->n_code, $rootName);
+        $this->assertFlatActor($detail->json('data.children.0.user'), $replyAuthor->n_code, $replyName);
     }
 
     /** Lowest read privilege: `tickets:read` + `view_all_tickets`, no admin/write. */
@@ -365,18 +360,23 @@ class TicketCommentApiComprehensiveTest extends TestCase
         return $this->createApiToken($reader, ['tickets:read']);
     }
 
-    /** @param array<string, mixed>|null $person */
-    protected function assertDisplayOnlyReplyPerson(?array $person, User $author): void
+    /**
+     * Exact flat actor contract for #2144, plus the #1689 guarantee that the
+     * nested Person record (phone, birth_date, `*_folded`, …) never leaks.
+     *
+     * @param  array<string, mixed>|null  $actor
+     */
+    protected function assertFlatActor(?array $actor, string $nCode, string $name): void
     {
-        $this->assertNotNull($person, 'The reply author person relation must still load.');
-        $this->assertSame($author->n_code, $person['n_code']);
+        $this->assertNotNull($actor);
 
-        $keys = array_keys($person);
+        $keys = array_keys($actor);
         sort($keys);
+        $this->assertSame(['id', 'is_active', 'n_code', 'name'], $keys);
 
-        // Exact keys: `phone`, `birth_date`, `hire_date` and every `*_folded`
-        // column must be absent, and a future un-hidden column fails loudly.
-        $this->assertSame(['f_name', 'id', 'l_name', 'n_code'], $keys);
+        $this->assertSame($nCode, $actor['n_code']);
+        $this->assertSame($name, $actor['name']);
+        $this->assertTrue($actor['is_active']);
     }
 
     /**
@@ -518,6 +518,27 @@ class TicketCommentApiComprehensiveTest extends TestCase
             // #1189: nested replies obey the same body-only contract.
             ->assertJsonPath('data.children.0.body', 'پاسخ')
             ->assertJsonMissingPath('data.children.0.body_html');
+    }
+
+    /**
+     * #2144: the raw-model comment responses (store/update) expose the same
+     * flat author name as the list/detail responses.
+     */
+    public function test_store_and_update_comment_expose_the_author_name(): void
+    {
+        $this->authAsUserA();
+
+        $created = $this->apiPost("/api/tickets/{$this->ticket->id}/comments", ['body' => 'تازه'], $this->authToken);
+        $created->assertStatus(201)
+            ->assertJsonPath('data.user.name', 'علی محمدی')
+            ->assertJsonPath('data.user.n_code', $this->user->n_code)
+            ->assertJsonPath('data.user.is_active', true);
+
+        $commentId = $created->json('data.id');
+
+        $this->apiPut("/api/tickets/{$this->ticket->id}/comments/{$commentId}", ['body' => 'ویرایش'], $this->authToken)
+            ->assertStatus(200)
+            ->assertJsonPath('data.user.name', 'علی محمدی');
     }
 
     public function test_show_comment_from_other_ticket_403(): void
@@ -724,6 +745,12 @@ class TicketCommentApiComprehensiveTest extends TestCase
         $this->assertEquals(2, $data['+1']['count']);
         $this->assertEquals(1, $data['eyes']['count']);
         $this->assertCount(2, $data['+1']['users']);
+
+        // #2144: reaction users carry the same flat display name as every
+        // other actor payload (and still expose the unmasked n_code).
+        $users = collect($data['+1']['users'])->keyBy('n_code');
+        $this->assertFlatActor($users[$this->user->n_code], $this->user->n_code, trim($this->user->person->f_name.' '.$this->user->person->l_name));
+        $this->assertFlatActor($users[$this->otherUser->n_code], $this->otherUser->n_code, trim($this->otherUser->person->f_name.' '.$this->otherUser->person->l_name));
     }
 
     public function test_react_out_of_scope_403(): void

@@ -85,6 +85,43 @@ class ActorLabelTest extends TestCase
         $this->assertSame('', ActorLabel::for($user));
     }
 
+    /**
+     * #2144: the API needs a session-free resolver that returns the real name
+     * (null when there is no person) instead of `User::name`, whose accessor
+     * reads and writes the session.
+     */
+    public function test_name_returns_the_trimmed_full_name(): void
+    {
+        ['user' => $user] = $this->createActorWithName('صادق', 'بیگلر');
+
+        $this->assertSame('صادق بیگلر', ActorLabel::name($user));
+    }
+
+    public function test_name_returns_the_real_name_for_a_soft_deleted_user(): void
+    {
+        ['user' => $user] = $this->createActorWithName('صادق', 'بیگلر');
+
+        $user->delete();
+
+        $this->assertSame('صادق بیگلر', ActorLabel::name($user));
+    }
+
+    public function test_name_is_null_without_a_person(): void
+    {
+        ['user' => $user] = $this->createActorWithName('صادق', 'بیگلر');
+
+        $user->setRelation('person', null);
+
+        $this->assertNull(ActorLabel::name($user));
+    }
+
+    public function test_name_is_null_for_a_blank_person_name(): void
+    {
+        ['user' => $user] = $this->createActorWithName('  ', '');
+
+        $this->assertNull(ActorLabel::name($user));
+    }
+
     public function test_the_eager_load_keeps_a_soft_deleted_user_resolvable(): void
     {
         ['user' => $user, 'unit' => $unit] = $this->createActorWithName('صادق', 'بیگلر');

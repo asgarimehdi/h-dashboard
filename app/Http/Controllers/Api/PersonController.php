@@ -23,8 +23,8 @@ class PersonController extends Controller
      * generated (`2026_11_14_000001_...`) and internal to query-time folding —
      * never part of the API contract. Same convention as
      * HrStatsController::personColumns() (#1802) and
-     * TicketCommentController::REPLY_AUTHOR_PERSON_COLUMNS (#1689), which chose
-     * a select allowlist over a model `$hidden` for exactly these columns.
+     * ActorLabel::eagerLoadActor() (#1689, #2144), which chose a select
+     * allowlist over a model `$hidden` for exactly these columns.
      *
      * FK columns are MANDATORY here: a select without them silently nulls the
      * eager-loaded relations (#1689). A new legitimate persons column must be

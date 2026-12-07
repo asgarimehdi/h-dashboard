@@ -4,12 +4,15 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Http\Requests\UnitScopedRequest;
+use App\Http\Resources\TicketActorResource;
+use App\Http\Resources\TicketCommentResource;
 use App\Jobs\SendNotificationJob;
 use App\Models\Ticket;
 use App\Models\TicketComment;
 use App\Models\TicketCommentReaction;
 use App\Models\User;
 use App\Rules\PerPage;
+use App\Support\ActorLabel;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\DB;
 
@@ -58,16 +61,6 @@ class TicketCommentController extends Controller
     ];
 
     /**
-     * Issue #1689: reply authors are display names, not Person records. The web
-     * thread renders `f_name`/`l_name` only (ticket-comments.blade.php:374,377)
-     * and `Person` has no `$hidden`, so an unconstrained `children.user.person`
-     * shipped `phone`, `birth_date`, `hire_date` and the `*_folded` columns to
-     * every ticket reader. `n_code` is mandatory: it is the owner key of
-     * `User::person()` and a select without it silently nulls the relation.
-     */
-    private const REPLY_AUTHOR_PERSON_COLUMNS = 'id,n_code,f_name,l_name';
-
-    /**
      * Issue #1177: `children()` is a plain `hasMany`, so the thread is one
      * level deep — the payload risk is the unbounded number of replies a
      * single parent may carry, not recursion. Ten keeps a thread readable
@@ -92,9 +85,11 @@ class TicketCommentController extends Controller
         $request->validate(['per_page' => ['sometimes', new PerPage(100)]]);
         $perPage = min($request->integer('per_page', 20), 100);
 
+        // #2144: root and reply authors use the same ActorLabel eager load, so
+        // both expose the same flat `name` / `is_active` payload.
         $query = $ticket->comments()
             ->select(self::COMMENT_LIST_COLUMNS)
-            ->with(['user:id,n_code', 'reactions'])
+            ->with(['user' => fn ($q) => ActorLabel::eagerLoadActor($q), 'reactions'])
             ->whereNull('parent_id')
             ->latest();
 
@@ -102,8 +97,7 @@ class TicketCommentController extends Controller
             $comments = $query->with([
                 'children:'.implode(',', self::COMMENT_LIST_COLUMNS),
                 'children' => fn ($q) => $q->orderBy('id')->limit(self::MAX_THREADED_REPLIES),
-                'children.user:id,n_code',
-                'children.user.person:'.self::REPLY_AUTHOR_PERSON_COLUMNS,
+                'children.user' => fn ($q) => ActorLabel::eagerLoadActor($q),
                 'children.reactions',
             ])->paginate($perPage);
         } else {
@@ -111,7 +105,7 @@ class TicketCommentController extends Controller
         }
 
         return response()->json([
-            'data' => $comments->items(),
+            'data' => TicketCommentResource::collection($comments->items()),
             'meta' => [
                 'current_page' => $comments->currentPage(),
                 'last_page' => $comments->lastPage(),
@@ -178,7 +172,10 @@ class TicketCommentController extends Controller
 
         return response()->json([
             'success' => true,
-            'data' => $this->withoutBodyHtml($comment->load(['user:id,n_code', 'reactions'])),
+            'data' => new TicketCommentResource($comment->load([
+                'user' => fn ($q) => ActorLabel::eagerLoadActor($q),
+                'reactions',
+            ])),
         ], 201);
     }
 
@@ -194,14 +191,12 @@ class TicketCommentController extends Controller
         }
 
         // `children()` no longer force-loads `user.person` (#1177); the detail
-        // response exposes the reply author's display name only (#1689), so the
-        // person relation is requested with an explicit column list here.
+        // response exposes the same flat author payload as the list (#2144).
         return response()->json([
-            'data' => $this->withoutBodyHtml($comment->load([
-                'user:id,n_code',
+            'data' => new TicketCommentResource($comment->load([
+                'user' => fn ($q) => ActorLabel::eagerLoadActor($q),
                 'reactions',
-                'children.user:id,n_code',
-                'children.user.person:'.self::REPLY_AUTHOR_PERSON_COLUMNS,
+                'children.user' => fn ($q) => ActorLabel::eagerLoadActor($q),
             ])),
         ]);
     }
@@ -232,7 +227,10 @@ class TicketCommentController extends Controller
 
         return response()->json([
             'success' => true,
-            'data' => $this->withoutBodyHtml($comment->fresh()->load(['user:id,n_code', 'reactions'])),
+            'data' => new TicketCommentResource($comment->fresh()->load([
+                'user' => fn ($q) => ActorLabel::eagerLoadActor($q),
+                'reactions',
+            ])),
         ]);
     }
 
@@ -327,36 +325,24 @@ class TicketCommentController extends Controller
         }
 
         $reactions = $comment->reactions()
-            ->with('user:id,n_code')
+            ->with(['user' => fn ($q) => ActorLabel::eagerLoadActor($q)])
             ->get()
+            // #2144: `reactions[].users` is the same flat actor payload. Map
+            // before `groupBy()` so the reaction type survives the collection
+            // generics (PHPStan level 6).
+            ->map(fn (TicketCommentReaction $reaction): array => [
+                'reaction' => $reaction->reaction,
+                'user' => new TicketActorResource($reaction->user),
+            ])
             ->groupBy('reaction')
-            ->map(function ($group) {
-                return [
-                    'count' => $group->count(),
-                    'users' => $group->map->user,
-                ];
-            });
+            ->map(fn ($group): array => [
+                'count' => $group->count(),
+                'users' => $group->pluck('user')->values(),
+            ]);
 
         return response()->json([
             'data' => $reactions,
         ]);
-    }
-
-    /**
-     * Issue #1189: the API contract exposes `body` only. `body_html` stays an
-     * internal render for the Livewire web path, so it is hidden at the API
-     * boundary instead of in the model or the database. When the detail
-     * response carries loaded replies, they are hidden too.
-     */
-    private function withoutBodyHtml(TicketComment $comment): TicketComment
-    {
-        $comment->makeHidden('body_html');
-
-        if ($comment->relationLoaded('children')) {
-            $comment->children->each->makeHidden('body_html');
-        }
-
-        return $comment;
     }
 
     /**

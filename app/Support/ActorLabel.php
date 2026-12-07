@@ -51,9 +51,37 @@ final class ActorLabel
             return self::INACTIVE_USER;
         }
 
+        return self::name($user) ?? '';
+    }
+
+    /**
+     * The session-free display name (issue #2144).
+     *
+     * `for()` labels the three *actor states* for the web UI; the API needs the
+     * plain full name instead, including for a soft-deleted account (whose
+     * `eagerLoadActor()` relation still resolves). Returns `null` when the
+     * actor has no linked person, or that person has a blank name — the API
+     * contract must not invent a label.
+     *
+     * Deliberately NOT `User::name`: that accessor reads and writes the
+     * session, which is meaningless for a Bearer request and can even serve a
+     * stale cached name.
+     */
+    public static function name(?User $user): ?string
+    {
+        if ($user === null) {
+            return null;
+        }
+
         $person = $user->person;
 
-        return $person ? trim($person->f_name.' '.$person->l_name) : '';
+        if ($person === null) {
+            return null;
+        }
+
+        $name = trim($person->f_name.' '.$person->l_name);
+
+        return $name === '' ? null : $name;
     }
 
     /**

@@ -93,6 +93,8 @@ class TicketComment extends Model
 
     /**
      * Get reactions on this comment.
+     *
+     * @return HasMany<TicketCommentReaction, $this>
      */
     public function reactions(): HasMany
     {

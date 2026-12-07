@@ -62,15 +62,9 @@ class TicketDetailResource extends JsonResource
                 'id' => $model->unit->id,
                 'name' => $model->unit->name,
             ]),
-            'user' => $this->whenLoaded('user', fn () => [
-                'id' => $model->user->id,
-                'n_code' => $model->user->n_code,
-            ]),
-            'assignee' => $this->whenLoaded('assignee', fn () => [
-                'id' => $model->assignee->id,
-                'n_code' => $model->assignee->n_code,
-            ]),
-            'activities' => $this->whenLoaded('activities'),
+            'user' => $this->whenLoaded('user', fn () => TicketActorResource::make($model->user)),
+            'assignee' => $this->whenLoaded('assignee', fn () => TicketActorResource::make($model->assignee)),
+            'activities' => TaskActivityResource::collection($this->whenLoaded('activities')),
             'attachments' => AttachmentResource::collection($this->whenLoaded('attachments')),
         ];
     }

@@ -163,6 +163,8 @@ Unified field-level audit trail (merged with the old `/history` system; `hardwar
 | POST | `/api/tickets/{ticket}/reject` | Reject an open ticket (`created`/`forwarded`/`accepted`, not archived). Optional `reason` (string, max 500) is recorded in the activity. **422** for a closed/vanished ticket (`Only open tickets can be rejected.` / `Ticket no longer exists.`); **403** when the ticket's source unit is outside the caller's scope. |
 | POST | `/api/tickets/{ticket}/forward` | Forward the ticket to another unit. `unit_id` required and must be an eligible destination (`is_active` + `can_receive_tickets`, same `TicketTargetUnit` rule as the web inbox; its Persian validation message is under `errors.unit_id`); optional `note` (string, max 500). **422** for a closed/vanished ticket (`Closed tickets cannot be forwarded.` / `Ticket no longer exists.`); **403** when the source unit is outside the caller's scope. The destination unit is notified; no creator notification and no `activity_logs` row. |
 
+- **Actor payload (#2144):** every `user` / `assignee` object — list, details, `activities[].user`, and the `store`/`update`/`assign`/`accept`/`complete` responses — is `{id, n_code, name, is_active}`. `name` is the flat display name resolved session-free through `ActorLabel::name()` (never the session-cached `User::name` accessor); it is `null` when the account has no person record. Soft-deleted accounts are eager-loaded with `ActorLabel::eagerLoadActor()` and keep their real `name` with `is_active: false`. `n_code` stays unmasked (the `@n_code` mention syntax keys on it; masking is a separate PII decision). No nested `person` object is returned (#1689).
+
 ### Ticket Comments (`/api/tickets/{ticket}/comments`)
 
 | Method | URL | Description |
@@ -177,6 +179,7 @@ Unified field-level audit trail (merged with the old `/history` system; `hardwar
 | GET | `.../comments/{comment}/reactions` | List reactions grouped with counts + users |
 
 Web UI: `TicketComments` Livewire modal on the tickets inbox page (add/reply/edit/delete/reactions).
+**Actor payload (#2144):** the root author, every reply author, and `reactions[].users` all use the same flat `{id, n_code, name, is_active}` shape as the ticket actor payload above. Root and replies are resolved by the same `ActorLabel::eagerLoadActor()` eager load.
 **Gotchas:** notifications use `NotificationService::send()` (static; NOT `create()`) and `route('tickets.inbox')` — `tickets.show` does not exist.
 
 ### Todo CRUD (`/api/todos`)
