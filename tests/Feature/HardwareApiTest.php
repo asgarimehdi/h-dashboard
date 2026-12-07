@@ -77,6 +77,61 @@ class HardwareApiTest extends TestCase
             ->assertJsonStructure(['data', 'meta']);
     }
 
+    /**
+     * Issue #2152: `search[]=x` reached the typed filter scope as an array and
+     * raised a TypeError (500). It must be rejected as 422, like #1777.
+     */
+    public function test_list_rejects_array_search(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['manage_hardware']);
+        $token = $this->createApiToken($user, ['hardware:read']);
+
+        $this->apiGet('/api/hardware?search[]=x', $token)
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('search');
+    }
+
+    /**
+     * Issue #2152: `sort_dir[]=x` reached `strtolower()` as an array (500).
+     */
+    public function test_list_rejects_array_sort_dir(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['manage_hardware']);
+        $token = $this->createApiToken($user, ['hardware:read']);
+
+        $this->apiGet('/api/hardware?sort_dir[]=x', $token)
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('sort_dir');
+    }
+
+    /**
+     * Issue #2152: one array-valued filter (`type[]`) must be rejected as 422,
+     * not reach the typed `filterType(?string)` scope.
+     */
+    public function test_list_rejects_array_type(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['manage_hardware']);
+        $token = $this->createApiToken($user, ['hardware:read']);
+
+        $this->apiGet('/api/hardware?type[]=x', $token)
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('type');
+    }
+
+    /**
+     * Issue #2152: a valid scalar filter is unchanged — the fix only rejects
+     * array input, it does not alter the valid-request contract.
+     */
+    public function test_list_accepts_valid_search(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['manage_hardware']);
+        $person = Person::first();
+        Hardware::create(['n_code' => $person->n_code, 'pc_name' => 'PC-001', 'type' => 'desktop']);
+
+        $token = $this->createApiToken($user, ['hardware:read']);
+        $this->apiGet('/api/hardware?search=PC-001', $token)->assertStatus(200);
+    }
+
     public function test_index_eager_loads_select_only_the_columns_the_response_uses(): void
     {
         ['user' => $user] = $this->createUserWithUnit(['manage_hardware']);
