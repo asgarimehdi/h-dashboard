@@ -6936,7 +6936,18 @@
                                         "data": {
                                             "type": "array",
                                             "items": {
-                                                "$ref": "#/components/schemas/TicketResource"
+                                                "allOf": [
+                                                    {
+                                                        "$ref": "#/components/schemas/TicketResource"
+                                                    },
+                                                    {
+                                                        "type": "object",
+                                                        "required": [
+                                                            "user",
+                                                            "assignee"
+                                                        ]
+                                                    }
+                                                ]
                                             }
                                         },
                                         "links": {
@@ -7741,6 +7752,189 @@
                 ]
             }
         },
+        "/tickets/{ticket}/reject": {
+            "post": {
+                "operationId": "ticket.reject",
+                "description": "Token ability: `tickets:write`. Required permission: `manage_unit_tickets`.",
+                "summary": "#2143: reject an open ticket. `reason` is API-only; the web path sends\nnull. Failures keep the accept/complete 422 style: vanished row and\nclosed/terminal status. The source unit's scope check is the 403",
+                "tags": [
+                    "Ticket"
+                ],
+                "parameters": [
+                    {
+                        "name": "ticket",
+                        "in": "path",
+                        "required": true,
+                        "description": "The ticket ID",
+                        "schema": {
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "reason": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 500
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/Unauthorized"
+                    },
+                    "403": {
+                        "$ref": "#/components/responses/Forbidden"
+                    },
+                    "404": {
+                        "$ref": "#/components/responses/NotFound"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationError"
+                    }
+                },
+                "x-required-abilities": [
+                    "tickets:write"
+                ],
+                "x-required-permissions": [
+                    "manage_unit_tickets"
+                ]
+            }
+        },
+        "/tickets/{ticket}/forward": {
+            "post": {
+                "operationId": "ticket.forward",
+                "description": "Token ability: `tickets:write`. Required permission: `manage_unit_tickets`.",
+                "summary": "#2143: forward a ticket to another unit. `unit_id` uses the same\n`TicketTargetUnit` eligibility rule as the web inbox (its validation\nmessages are Persian and land under `errors.unit_id`); `note` is\noptional. Failures are the 422 accept/complete style, and the source\nunit's scope check is the 403",
+                "tags": [
+                    "Ticket"
+                ],
+                "parameters": [
+                    {
+                        "name": "ticket",
+                        "in": "path",
+                        "required": true,
+                        "description": "The ticket ID",
+                        "schema": {
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "unit_id": {
+                                        "type": "string"
+                                    },
+                                    "note": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 500
+                                    }
+                                },
+                                "required": [
+                                    "unit_id"
+                                ]
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/Unauthorized"
+                    },
+                    "403": {
+                        "$ref": "#/components/responses/Forbidden"
+                    },
+                    "404": {
+                        "$ref": "#/components/responses/NotFound"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationError"
+                    }
+                },
+                "x-required-abilities": [
+                    "tickets:write"
+                ],
+                "x-required-permissions": [
+                    "manage_unit_tickets"
+                ]
+            }
+        },
         "/tickets/{ticket}/attachments/{attachment}": {
             "get": {
                 "operationId": "tickets.attachments.download",
@@ -7954,7 +8148,19 @@
                                         "data": {
                                             "type": "array",
                                             "items": {
-                                                "$ref": "#/components/schemas/TicketComment"
+                                                "allOf": [
+                                                    {
+                                                        "$ref": "#/components/schemas/TicketCommentResource"
+                                                    },
+                                                    {
+                                                        "type": "object",
+                                                        "required": [
+                                                            "user",
+                                                            "reactions",
+                                                            "children"
+                                                        ]
+                                                    }
+                                                ]
                                             }
                                         },
                                         "meta": {
@@ -8084,7 +8290,18 @@
                                             "type": "boolean"
                                         },
                                         "data": {
-                                            "$ref": "#/components/schemas/TicketComment"
+                                            "allOf": [
+                                                {
+                                                    "$ref": "#/components/schemas/TicketCommentResource"
+                                                },
+                                                {
+                                                    "type": "object",
+                                                    "required": [
+                                                        "user",
+                                                        "reactions"
+                                                    ]
+                                                }
+                                            ]
                                         }
                                     },
                                     "required": [
@@ -8172,7 +8389,19 @@
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/components/schemas/TicketComment"
+                                            "allOf": [
+                                                {
+                                                    "$ref": "#/components/schemas/TicketCommentResource"
+                                                },
+                                                {
+                                                    "type": "object",
+                                                    "required": [
+                                                        "user",
+                                                        "reactions",
+                                                        "children"
+                                                    ]
+                                                }
+                                            ]
                                         }
                                     },
                                     "required": [
@@ -8277,7 +8506,18 @@
                                             "type": "boolean"
                                         },
                                         "data": {
-                                            "$ref": "#/components/schemas/TicketComment"
+                                            "allOf": [
+                                                {
+                                                    "$ref": "#/components/schemas/TicketCommentResource"
+                                                },
+                                                {
+                                                    "type": "object",
+                                                    "required": [
+                                                        "user",
+                                                        "reactions"
+                                                    ]
+                                                }
+                                            ]
                                         }
                                     },
                                     "required": [
@@ -10516,7 +10756,7 @@
                 ],
                 "title": "Person"
             },
-            "TaskActivity": {
+            "TaskActivityResource": {
                 "type": "object",
                 "properties": {
                     "id": {
@@ -10556,15 +10796,23 @@
                         "type": [
                             "string",
                             "null"
-                        ],
-                        "format": "date-time"
+                        ]
                     },
                     "updated_at": {
                         "type": [
                             "string",
                             "null"
-                        ],
-                        "format": "date-time"
+                        ]
+                    },
+                    "user": {
+                        "anyOf": [
+                            {
+                                "$ref": "#/components/schemas/TicketActorResource"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ]
                     }
                 },
                 "required": [
@@ -10579,74 +10827,34 @@
                     "created_at",
                     "updated_at"
                 ],
-                "title": "TaskActivity"
+                "title": "TaskActivityResource"
             },
-            "TicketComment": {
+            "TicketActorResource": {
                 "type": "object",
                 "properties": {
                     "id": {
-                        "type": "integer"
+                        "type": "string"
                     },
-                    "ticket_id": {
-                        "type": "integer"
+                    "n_code": {
+                        "type": "string"
                     },
-                    "user_id": {
-                        "type": "integer"
-                    },
-                    "parent_id": {
+                    "name": {
                         "type": [
-                            "integer",
+                            "string",
                             "null"
                         ]
                     },
-                    "body": {
-                        "type": "string"
-                    },
-                    "body_html": {
-                        "type": "string"
-                    },
-                    "is_system": {
+                    "is_active": {
                         "type": "boolean"
-                    },
-                    "system_event": {
-                        "type": "string"
-                    },
-                    "deleted_at": {
-                        "type": [
-                            "string",
-                            "null"
-                        ],
-                        "format": "date-time"
-                    },
-                    "created_at": {
-                        "type": [
-                            "string",
-                            "null"
-                        ],
-                        "format": "date-time"
-                    },
-                    "updated_at": {
-                        "type": [
-                            "string",
-                            "null"
-                        ],
-                        "format": "date-time"
                     }
                 },
                 "required": [
                     "id",
-                    "ticket_id",
-                    "user_id",
-                    "parent_id",
-                    "body",
-                    "body_html",
-                    "is_system",
-                    "system_event",
-                    "deleted_at",
-                    "created_at",
-                    "updated_at"
+                    "n_code",
+                    "name",
+                    "is_active"
                 ],
-                "title": "TicketComment"
+                "title": "TicketActorResource"
             },
             "TicketCommentReaction": {
                 "type": "object",
@@ -10687,6 +10895,85 @@
                     "updated_at"
                 ],
                 "title": "TicketCommentReaction"
+            },
+            "TicketCommentResource": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "integer"
+                    },
+                    "ticket_id": {
+                        "type": "integer"
+                    },
+                    "parent_id": {
+                        "type": [
+                            "integer",
+                            "null"
+                        ]
+                    },
+                    "user_id": {
+                        "type": "integer"
+                    },
+                    "body": {
+                        "type": "string"
+                    },
+                    "is_system": {
+                        "type": "boolean"
+                    },
+                    "system_event": {
+                        "type": "string"
+                    },
+                    "created_at": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "updated_at": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "user": {
+                        "$ref": "#/components/schemas/TicketActorResource"
+                    },
+                    "reactions": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/TicketCommentReaction"
+                        }
+                    },
+                    "children": {
+                        "type": "array",
+                        "items": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/components/schemas/TicketCommentResource"
+                                },
+                                {
+                                    "type": "object",
+                                    "required": [
+                                        "user",
+                                        "reactions"
+                                    ]
+                                }
+                            ]
+                        }
+                    }
+                },
+                "required": [
+                    "id",
+                    "ticket_id",
+                    "parent_id",
+                    "user_id",
+                    "body",
+                    "is_system",
+                    "system_event",
+                    "created_at",
+                    "updated_at"
+                ],
+                "title": "TicketCommentResource"
             },
             "TicketDetailResource": {
                 "type": "object",
@@ -10773,39 +11060,22 @@
                         ]
                     },
                     "user": {
-                        "type": "object",
-                        "properties": {
-                            "id": {
-                                "type": "integer"
-                            },
-                            "n_code": {
-                                "type": "string"
-                            }
-                        },
-                        "required": [
-                            "id",
-                            "n_code"
-                        ]
+                        "$ref": "#/components/schemas/TicketActorResource"
                     },
                     "assignee": {
-                        "type": "object",
-                        "properties": {
-                            "id": {
-                                "type": "integer"
+                        "anyOf": [
+                            {
+                                "$ref": "#/components/schemas/TicketActorResource"
                             },
-                            "n_code": {
-                                "type": "string"
+                            {
+                                "type": "null"
                             }
-                        },
-                        "required": [
-                            "id",
-                            "n_code"
                         ]
                     },
                     "activities": {
                         "type": "array",
                         "items": {
-                            "$ref": "#/components/schemas/TaskActivity"
+                            "$ref": "#/components/schemas/TaskActivityResource"
                         }
                     },
                     "attachments": {
@@ -10916,39 +11186,22 @@
                         ]
                     },
                     "user": {
-                        "type": "object",
-                        "properties": {
-                            "id": {
-                                "type": "integer"
-                            },
-                            "n_code": {
-                                "type": "string"
-                            }
-                        },
-                        "required": [
-                            "id",
-                            "n_code"
-                        ]
+                        "$ref": "#/components/schemas/TicketActorResource"
                     },
                     "assignee": {
-                        "type": "object",
-                        "properties": {
-                            "id": {
-                                "type": "integer"
+                        "anyOf": [
+                            {
+                                "$ref": "#/components/schemas/TicketActorResource"
                             },
-                            "n_code": {
-                                "type": "string"
+                            {
+                                "type": "null"
                             }
-                        },
-                        "required": [
-                            "id",
-                            "n_code"
                         ]
                     },
                     "activities": {
                         "type": "array",
                         "items": {
-                            "$ref": "#/components/schemas/TaskActivity"
+                            "$ref": "#/components/schemas/TaskActivityResource"
                         }
                     },
                     "attachments": {
