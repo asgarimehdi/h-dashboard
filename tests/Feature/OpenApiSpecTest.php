@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use Dedoc\Scramble\SecurityDocumentation\MiddlewareAuthSecurityStrategy;
 use Illuminate\Support\Str;
 use Tests\TestCase;
 
@@ -285,6 +286,21 @@ class OpenApiSpecTest extends TestCase
         $this->assertSame([['bearerAuth' => []]], $spec['security'] ?? null);
 
         $this->assertSame([], $this->paths()['/login']['post']['security'] ?? null);
+    }
+
+    public function test_scramble_security_strategy_is_config_cache_safe(): void
+    {
+        // `php artisan optimize` runs `config:cache`, and Laravel cannot
+        // serialize a SecurityScheme object stored in config — the inline
+        // form (merged with #2161) broke every runner boot with
+        // `LogicException: scramble.security_strategy.1.scheme is
+        // non-serializable`. The strategy must be a class-string whose
+        // scheme is built at runtime, so the exported document keeps the
+        // exact bearerAuth scheme pinned above.
+        $strategy = config('scramble.security_strategy');
+
+        $this->assertIsString($strategy);
+        $this->assertTrue(is_a($strategy, MiddlewareAuthSecurityStrategy::class, true));
     }
 
     public function test_binary_downloads_are_documented(): void

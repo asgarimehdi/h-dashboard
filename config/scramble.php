@@ -1,9 +1,8 @@
 <?php
 
+use App\Support\Scramble\BearerAuthSecurityStrategy;
 use Dedoc\Scramble\Http\Middleware\RestrictedDocsAccess;
 use Dedoc\Scramble\OpenApiVersion;
-use Dedoc\Scramble\SecurityDocumentation\MiddlewareAuthSecurityStrategy;
-use Dedoc\Scramble\Support\Generator\SecurityScheme;
 
 return [
     /*
@@ -75,14 +74,15 @@ return [
      * Document bearer auth from the route middleware itself. `auth:sanctum`
      * matches the `auth:*` pattern, so every authenticated group gets the
      * scheme and `POST /api/login` is marked public.
+     *
+     * The strategy is a class-string, not `[class, options]`: the bearer
+     * scheme object must live in App\Support\Scramble\BearerAuthSecurityStrategy
+     * itself. `php artisan optimize` runs `config:cache`, and Laravel cannot
+     * serialize the SecurityScheme object — the inline form (merged with
+     * #2161) broke every runner boot with
+     * `LogicException: scramble.security_strategy.1.scheme is
+     * non-serializable`. The strategy builds the same scheme at runtime,
+     * so the exported document is unchanged.
      */
-    'security_strategy' => [
-        MiddlewareAuthSecurityStrategy::class,
-        [
-            'middleware' => ['auth', 'auth:*'],
-            'scheme' => SecurityScheme::http('bearer')
-                ->as('bearerAuth')
-                ->setDescription('Sanctum personal access token: send `Authorization: Bearer <token>`. Mint one with `POST /api/login`.'),
-        ],
-    ],
+    'security_strategy' => BearerAuthSecurityStrategy::class,
 ];
