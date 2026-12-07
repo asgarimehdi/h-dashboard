@@ -352,9 +352,13 @@ return new class extends Component
 
     private function calculateNextDue(?int $anchorDay = null): \Carbon\CarbonInterface
     {
+        // Issue #2147: the scheduler fires at 03:00 (`dailyAt('03:00')`), so
+        // the daily/weekly preview must land on that clock time. Anchoring on
+        // `now()` (e.g. 14:37) made the 03:00 run treat the first occurrence
+        // as not yet due and slip it a whole day.
         return match ($this->frequency) {
-            'daily' => now()->addDays($this->recurrenceInterval),
-            'weekly' => now()->addWeeks($this->recurrenceInterval),
+            'daily' => now()->addDays($this->recurrenceInterval)->setTime(3, 0),
+            'weekly' => now()->addWeeks($this->recurrenceInterval)->setTime(3, 0),
             'monthly' => $this->nextMonthlyDue($this->recurrenceInterval, $anchorDay),
             default => $this->nextMonthlyDue(1, $anchorDay),
         };

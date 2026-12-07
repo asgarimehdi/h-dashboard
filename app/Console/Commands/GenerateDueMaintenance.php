@@ -108,14 +108,23 @@ class GenerateDueMaintenance extends Command
 
         // Issue #533: idempotency guard — skip if an open ticket already exists
         // for this schedule (prevents duplicates on scheduler overlap or crash).
-        // The guard key is now *(schedule id, open, last day)*: each generated
-        // ticket records the `schedule_id` that produced it, so two same-title
-        // schedules in one unit no longer starve each other.
-        // `status != 'completed'` and the one-day window stay shared outer
-        // predicates: they bound the guard to "this cycle already produced a
-        // ticket" — a rejected ticket is still this cycle's ticket (re-creating
-        // it in the window would be a duplicate), while a long-open ticket from
-        // an older cycle must not block the next legitimate generation.
+        // The guard key is now *(schedule id, open, current cycle)*: each
+        // generated ticket records the `schedule_id` that produced it, so two
+        // same-title schedules in one unit no longer starve each other.
+        // `status != 'completed'` and the window stay shared outer predicates:
+        // they bound the guard to "this cycle already produced a ticket" — a
+        // rejected ticket is still this cycle's ticket (re-creating it in the
+        // window would be a duplicate), while a long-open ticket from an older
+        // cycle must not block the next legitimate generation.
+        //
+        // Issue #2147: the window is `min(24h, period / 2)` — strictly smaller
+        // than the cadence period. It used to be a flat 24h, which for a daily
+        // schedule equals the whole period: yesterday's 03:00 ticket was still
+        // inside the window at today's 03:00 run, so every other day was
+        // skipped and the programme silently ran at half cadence. A window
+        // smaller than the period keeps the guard scoped to the occurrence that
+        // just generated, which is what the "older cycle must not block" rule
+        // above already promised.
         // Issue #876: `unit_id` is guaranteed non-null here — unit-less
         // schedules are filtered out in handle() — so this guard can actually
         // match. (With a null unit it compiled to `IS NULL`, which can never
@@ -128,7 +137,7 @@ class GenerateDueMaintenance extends Command
         // never a duplicate.
         $existingTicket = Ticket::query()
             ->where('status', '!=', 'completed')
-            ->where('created_at', '>=', now()->subDay())
+            ->where('created_at', '>=', now()->subSeconds($this->guardWindowSeconds($locked)))
             ->where(function ($q) use ($locked) {
                 $q->where('schedule_id', $locked->id)
                     ->orWhere(function ($legacy) use ($locked) {
@@ -170,8 +179,10 @@ class GenerateDueMaintenance extends Command
     {
         $interval = max(1, (int) $schedule->recurrence_interval);
         $next = match ($schedule->frequency) {
-            'daily' => now()->addDays($interval),
-            'weekly' => now()->addWeeks($interval),
+            // Issue #2147: daily/weekly anchor on the schedule's own previous
+            // `next_due_at`, not on `now()`, so a run that starts a second (or
+            // an hour) late cannot push the whole cadence forward.
+            'daily', 'weekly' => $this->nextFixedIntervalDue($schedule, $interval),
             // 'monthly' — and the legacy default, which has always stepped by
             // months — use the anchored, non-overflowing step below.
             default => $this->nextMonthlyDue($schedule, $interval),
@@ -181,6 +192,54 @@ class GenerateDueMaintenance extends Command
             'last_generated_at' => now(),
             'next_due_at' => $next,
         ]);
+    }
+
+    /**
+     * Whether the guard should treat a ticket as belonging to the current
+     * occurrence. Issue #2147: half the cadence period, capped at one day, so
+     * the window is always strictly smaller than the period — a ticket from
+     * the previous occurrence can never block the next one, while a rerun (or
+     * scheduler overlap) of this occurrence is still suppressed.
+     */
+    private function guardWindowSeconds(MaintenanceSchedule $schedule): int
+    {
+        $interval = max(1, (int) $schedule->recurrence_interval);
+
+        $periodSeconds = match ($schedule->frequency) {
+            'daily' => 86400 * $interval,
+            'weekly' => 604800 * $interval,
+            // Monthly (and the legacy default) is never shorter than 28 days;
+            // the one-day cap makes the exact length moot.
+            default => 2419200 * $interval,
+        };
+
+        return (int) min(86400, intdiv($periodSeconds, 2));
+    }
+
+    /**
+     * Step a daily/weekly schedule from its previous due date, then catch up
+     * through any missed periods so `next_due_at` lands on the first future
+     * occurrence instead of staying due forever (issue #2147, mirroring
+     * nextMonthlyDue()).
+     */
+    private function nextFixedIntervalDue(MaintenanceSchedule $schedule, int $interval): Carbon
+    {
+        $weekly = $schedule->frequency === 'weekly';
+
+        $step = static function (Carbon $date) use ($interval, $weekly): Carbon {
+            return $weekly
+                ? $date->copy()->addWeeks($interval)
+                : $date->copy()->addDays($interval);
+        };
+
+        $next = $step($schedule->next_due_at ?? now());
+
+        $guard = 0;
+        while ($next->lessThanOrEqualTo(now()) && $guard++ < 240) {
+            $next = $step($next);
+        }
+
+        return $next;
     }
 
     /**
