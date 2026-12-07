@@ -368,6 +368,16 @@ class TicketApiTest extends TestCase
 
         $token = $this->createApiToken($user, ['tickets:read']);
 
+        // Sanctum stamps `personal_access_tokens.last_used_at` (second
+        // precision) on every authenticated request whose stored value differs
+        // from `now()`. With a live clock and CI's coverage overhead, the
+        // first measured request can cross a second boundary and pick up that
+        // UPDATE while the second does not, so the two counts differ by an
+        // auth write that has nothing to do with the row count (the 9-vs-8
+        // flake). A frozen clock makes the warm-up stamp the token once and
+        // keeps both measurements clean.
+        $this->freezeTime();
+
         $create(1);
         // Warm the route/permission caches so both measured requests share the
         // same fixed overhead.
