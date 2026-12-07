@@ -164,7 +164,9 @@ test('changing frequency recomputes next_due_at from now() (issue #1706)', funct
     $schedule->refresh();
     expect($schedule->frequency)->toBe('weekly')
         ->and($schedule->next_due_at->toDateTimeString())
-        ->toBe(now()->addWeek()->toDateTimeString());
+        // #2147: the date still comes from `now()`, but daily/weekly previews
+        // are normalized to the scheduler's 03:00 run.
+        ->toBe(now()->addWeek()->setTime(3, 0)->toDateTimeString());
 });
 
 test('changing recurrence interval recomputes next_due_at from now() (issue #1706)', function () {
@@ -188,7 +190,8 @@ test('changing recurrence interval recomputes next_due_at from now() (issue #170
     $schedule->refresh();
     expect($schedule->recurrence_interval)->toBe(3)
         ->and($schedule->next_due_at->toDateTimeString())
-        ->toBe(now()->addWeeks(3)->toDateTimeString());
+        // #2147: date from `now()`, clock time normalized to 03:00.
+        ->toBe(now()->addWeeks(3)->setTime(3, 0)->toDateTimeString());
 });
 
 test('create still computes next_due_at from now() (issue #1706 guard)', function () {

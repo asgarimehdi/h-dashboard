@@ -658,4 +658,148 @@ PHP;
             Ticket::all()->pluck('schedule_id')->all(),
         );
     }
+
+    /**
+     * Issue #2147 (owner decision): yesterday's open ticket does NOT block
+     * today's occurrence. With the old flat 24h window a daily schedule fired
+     * only every other day — the 03:00 ticket from D was still inside the
+     * window at D+1 03:00.
+     */
+    public function test_daily_cadence_creates_a_ticket_each_day_despite_yesterdays_open_ticket(): void
+    {
+        Carbon::setTestNow(Carbon::parse('2026-03-10 03:00:00'));
+
+        $unit = Unit::create(['name' => 'Ward R']);
+        $schedule = MaintenanceSchedule::create([
+            'unit_id' => $unit->id,
+            'title' => 'Daily ward check',
+            'frequency' => 'daily',
+            'recurrence_interval' => 1,
+            'next_due_at' => '2026-03-10 03:00:00',
+        ]);
+
+        $this->artisan('maintenance:generate-due')
+            ->expectsOutputToContain('Created 1 maintenance ticket(s)')
+            ->assertExitCode(0);
+
+        $this->assertDatabaseCount('tickets', 1);
+        $schedule->refresh();
+        $this->assertSame('2026-03-11 03:00:00', $schedule->next_due_at?->toDateTimeString());
+
+        // Day 2: the day-1 ticket is still open, 24h old.
+        Carbon::setTestNow(Carbon::parse('2026-03-11 03:00:00'));
+
+        $this->artisan('maintenance:generate-due')
+            ->expectsOutputToContain('Created 1 maintenance ticket(s)')
+            ->assertExitCode(0);
+
+        $this->assertDatabaseCount('tickets', 2);
+        $this->assertSame(2, Ticket::query()->where('status', '!=', 'completed')->count());
+
+        $schedule->refresh();
+        $this->assertSame('2026-03-12 03:00:00', $schedule->next_due_at?->toDateTimeString());
+    }
+
+    /**
+     * Issue #2147: weekly cadence yields exactly one ticket per week — the
+     * anchor + window logic applies uniformly, it does not double up.
+     */
+    public function test_weekly_cadence_creates_one_ticket_per_week(): void
+    {
+        Carbon::setTestNow(Carbon::parse('2026-03-02 03:00:00'));
+
+        $unit = Unit::create(['name' => 'Ward S']);
+        $schedule = MaintenanceSchedule::create([
+            'unit_id' => $unit->id,
+            'title' => 'Weekly pump check',
+            'frequency' => 'weekly',
+            'recurrence_interval' => 1,
+            'next_due_at' => '2026-03-02 03:00:00',
+        ]);
+
+        $this->artisan('maintenance:generate-due')
+            ->expectsOutputToContain('Created 1 maintenance ticket(s)')
+            ->assertExitCode(0);
+
+        $this->assertDatabaseCount('tickets', 1);
+        $schedule->refresh();
+        $this->assertSame('2026-03-09 03:00:00', $schedule->next_due_at?->toDateTimeString());
+
+        // A run later the same week finds nothing due — one ticket per week.
+        Carbon::setTestNow(Carbon::parse('2026-03-04 03:00:00'));
+        $this->artisan('maintenance:generate-due')
+            ->expectsOutputToContain('Found 0 maintenance schedule(s) due')
+            ->assertExitCode(0);
+        $this->assertDatabaseCount('tickets', 1);
+
+        // Next week's occurrence still produces its own ticket.
+        Carbon::setTestNow(Carbon::parse('2026-03-09 03:00:00'));
+        $this->artisan('maintenance:generate-due')
+            ->expectsOutputToContain('Created 1 maintenance ticket(s)')
+            ->assertExitCode(0);
+
+        $this->assertDatabaseCount('tickets', 2);
+        $schedule->refresh();
+        $this->assertSame('2026-03-16 03:00:00', $schedule->next_due_at?->toDateTimeString());
+    }
+
+    /**
+     * Issue #2147: `advance()` anchors on the previous `next_due_at`, so a run
+     * that starts a second late cannot walk the whole cadence forward. The old
+     * `now()->addDays()` step wrote 03:00:01 here and drifted on every run.
+     */
+    public function test_daily_advance_anchors_on_previous_due_when_a_run_crosses_a_second(): void
+    {
+        Carbon::setTestNow(Carbon::parse('2026-03-10 03:00:00'));
+
+        $unit = Unit::create(['name' => 'Ward T']);
+        $schedule = MaintenanceSchedule::create([
+            'unit_id' => $unit->id,
+            'title' => 'Drift check',
+            'frequency' => 'daily',
+            'recurrence_interval' => 1,
+            'next_due_at' => '2026-03-10 03:00:00',
+        ]);
+
+        $this->artisan('maintenance:generate-due')->assertExitCode(0);
+        $schedule->refresh();
+        $this->assertSame('2026-03-11 03:00:00', $schedule->next_due_at?->toDateTimeString());
+
+        // The next run begins one second late (processing delay).
+        Carbon::setTestNow(Carbon::parse('2026-03-11 03:00:01'));
+
+        $this->artisan('maintenance:generate-due')
+            ->expectsOutputToContain('Created 1 maintenance ticket(s)')
+            ->assertExitCode(0);
+
+        $this->assertDatabaseCount('tickets', 2);
+        $schedule->refresh();
+        $this->assertSame('2026-03-12 03:00:00', $schedule->next_due_at?->toDateTimeString());
+    }
+
+    /**
+     * Issue #2147: the catch-up loop keeps a daily schedule from staying due
+     * forever after several missed runs.
+     */
+    public function test_missed_daily_runs_catch_up_to_the_first_future_due(): void
+    {
+        Carbon::setTestNow(Carbon::parse('2026-03-15 03:00:00'));
+
+        $unit = Unit::create(['name' => 'Ward U']);
+        $schedule = MaintenanceSchedule::create([
+            'unit_id' => $unit->id,
+            'title' => 'Catch-up check',
+            'frequency' => 'daily',
+            'recurrence_interval' => 1,
+            'next_due_at' => '2026-03-10 03:00:00',
+        ]);
+
+        $this->artisan('maintenance:generate-due')
+            ->expectsOutputToContain('Created 1 maintenance ticket(s)')
+            ->assertExitCode(0);
+
+        $this->assertDatabaseCount('tickets', 1);
+        $schedule->refresh();
+        $this->assertSame('2026-03-16 03:00:00', $schedule->next_due_at?->toDateTimeString());
+    }
 }
