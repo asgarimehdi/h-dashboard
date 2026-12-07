@@ -50,7 +50,7 @@ final class ApiAccessMetadataTransformer
                 }
 
                 $values = array_values(array_filter(
-                    array_map('trim', explode(',', Str::after($middleware, $prefix))),
+                    array_map('trim', preg_split('/[,|]/', Str::after($middleware, $prefix)) ?: []),
                     fn (string $value): bool => $value !== '',
                 ));
 

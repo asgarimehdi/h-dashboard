@@ -35,7 +35,9 @@ return [
     ],
 
     'ui' => [
-        'title' => null,
+        // Explicit (not `config('app.name')`): the title is baked into the
+        // committed spec, so it must not vary with each deployment's env.
+        'title' => 'Health Dashboard API',
     ],
 
     'dev_tools' => [

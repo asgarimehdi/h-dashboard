@@ -94,6 +94,9 @@ class TicketController extends Controller
         return TicketResource::collection($tickets);
     }
 
+    /**
+     * @response array{data: TicketDetailResource}
+     */
     public function show(UnitScopedRequest $request, Ticket $ticket): JsonResponse
     {
         $result = $request->assertAccessibleUnit($ticket->unit_id);
@@ -112,6 +115,9 @@ class TicketController extends Controller
         ]);
     }
 
+    /**
+     * @response array{success: true, data: TicketDetailResource}
+     */
     public function store(UnitScopedRequest $request): JsonResponse
     {
         $validated = $request->validate([
@@ -199,6 +205,9 @@ class TicketController extends Controller
         ], 201);
     }
 
+    /**
+     * @response array{success: true, data: TicketDetailResource}
+     */
     public function update(UnitScopedRequest $request, Ticket $ticket): JsonResponse
     {
         $result = $request->assertAccessibleUnit($ticket->unit_id);
@@ -232,6 +241,9 @@ class TicketController extends Controller
         ]);
     }
 
+    /**
+     * @response array{success: true}
+     */
     public function destroy(UnitScopedRequest $request, Ticket $ticket): JsonResponse
     {
         $result = $request->assertAccessibleUnit($ticket->unit_id);
@@ -257,6 +269,9 @@ class TicketController extends Controller
         return response()->json(['success' => true]);
     }
 
+    /**
+     * @response array{success: true, data: TicketDetailResource}
+     */
     public function assign(UnitScopedRequest $request, Ticket $ticket): JsonResponse
     {
         $result = $request->assertAccessibleUnit($ticket->unit_id);
@@ -326,6 +341,9 @@ class TicketController extends Controller
         ]);
     }
 
+    /**
+     * @response array{success: true, data: TicketDetailResource}
+     */
     public function accept(UnitScopedRequest $request, Ticket $ticket): JsonResponse
     {
         $result = $request->assertAccessibleUnit($ticket->unit_id);
@@ -355,6 +373,9 @@ class TicketController extends Controller
         ]);
     }
 
+    /**
+     * @response array{success: true, data: TicketDetailResource}
+     */
     public function complete(UnitScopedRequest $request, Ticket $ticket): JsonResponse
     {
         $result = $request->assertAccessibleUnit($ticket->unit_id);

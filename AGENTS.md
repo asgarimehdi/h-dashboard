@@ -74,6 +74,7 @@ Each line is the whole rule; the link holds the detail and the evidence.
 - **A tracked env file carries no real `APP_KEY` (#953)** and the gitignored working `.env` **must** have one. `composer verify` fails fast if `.env` is missing — deliberate, not a bug. → [testing](docs/agents/testing.md)
 - **E2E only via `scripts/e2e-test.sh`** (swaps `.env`, fresh DB, `:8001`) and `.env.e2e` **must** set `APP_LOCALE=fa` — without it 11 Persian-text specs fail. Never point e2e at `h_dashboard`; the e2e DB is wiped every run. → [e2e](docs/agents/e2e.md)
 - **No external runtime load (script/style/font/tile/iframe/fetch) without a row in `docs/agents/offline.md`; local by default.** → [offline](docs/agents/offline.md)
+- **`docs/api/openapi.json` is the committed machine-readable API contract** — regenerate it with `composer openapi` in the same PR as any route/response change (CI fails otherwise); the docs UI stays disabled because its default assets come from unpkg. → [api-contract](docs/agents/api-contract.md)
 - **Every `Blade::component()` alias to `App\View\Components` and every render heredoc needs a `MaryUiMirrorTest` contract, or the suite fails** — `NON_MIRRORS` declares the app-owned exceptions. → [features](docs/agents/features.md)
 
 ---
@@ -153,6 +154,7 @@ When code fails or tests break, follow this order:
 |---|---|
 | Access control, scope semantics, sidebar ↔ route contract, hardware-audit scoping | `docs/agents/access-control.md` |
 | API endpoints & token abilities, security headers, CSP reporting, notification API, CORS | `docs/agents/api-auth.md` |
+| OpenAPI contract (`docs/api/openapi.json`, Scramble, error envelope, drift check) | `docs/agents/api-contract.md` |
 | Zabbix integration (`ZabbixClient`/`ZabbixResult`, sync logs, connection test, polling) | `docs/agents/zabbix.md` |
 | Leaflet maps & GIS (map-store lifecycle, boundaries, draw toolbar) | `docs/agents/maps.md` |
 | Feature contracts (exports, queued jobs, scheduler, unit tree, daily windows, settings) | `docs/agents/features.md` |

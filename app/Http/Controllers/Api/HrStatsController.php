@@ -52,6 +52,8 @@ class HrStatsController extends Controller
 
     /**
      * GET /api/hr/stats — aggregated HR stats.
+     *
+     * @response array{data: array{total_personnel: int, by_unit: array<string, int>, by_semat: array<string, int>, by_tahsil: array<string, int>, by_estekhdam: array<string, int>, by_radif: array<string, int>}}
      */
     public function stats(UnitScopedRequest $request): JsonResponse
     {
@@ -109,6 +111,8 @@ class HrStatsController extends Controller
 
     /**
      * GET /api/hr/vacancies — units with no assigned semat holders.
+     *
+     * @response array{data: list<array{id: int, name: string, parent_id: int|null}>, meta: array{total: int}}
      */
     public function vacancies(UnitScopedRequest $request): JsonResponse
     {
@@ -155,6 +159,8 @@ class HrStatsController extends Controller
 
     /**
      * GET /api/hr/personnel — paginated personnel list with filters.
+     *
+     * @response array{data: list<array<string, mixed>>, meta: array{current_page: int, last_page: int, per_page: int, total: int}}
      */
     public function personnel(UnitScopedRequest $request): JsonResponse
     {

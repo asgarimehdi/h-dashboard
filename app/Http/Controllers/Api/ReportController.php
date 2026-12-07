@@ -23,6 +23,9 @@ class ReportController extends Controller
         protected CacheInvalidationServiceInterface $cache
     ) {}
 
+    /**
+     * @response array{total: int, with_boundary: int, without_boundary: int, by_type: array<string, int>}
+     */
     public function units(UnitScopedRequest $request): JsonResponse
     {
         $accessibleIds = $request->accessibleIds();
@@ -57,6 +60,9 @@ class ReportController extends Controller
         return response()->json($data);
     }
 
+    /**
+     * @response array{completed: int, pending: int, overdue: int, by_day: list<array{day: string, count: int}>, by_unit: array<string, int>}
+     */
     public function todos(UnitScopedRequest $request): JsonResponse
     {
         $days = $this->days($request);
@@ -101,6 +107,9 @@ class ReportController extends Controller
         return response()->json($data);
     }
 
+    /**
+     * @response array{total: int, by_status: array<string, int>, by_priority: array<string, int>, by_day: list<array{day: string, count: int}>}
+     */
     public function tickets(UnitScopedRequest $request): JsonResponse
     {
         $days = $this->days($request);

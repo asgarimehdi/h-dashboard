@@ -87,6 +87,7 @@
             "bash scripts/verify.sh --fast"
         ],
         "hooks:install": "bash scripts/install-hooks.sh",
+    "openapi": "php artisan scramble:export --path=docs/api/openapi.json",
         "phpstan": "phpstan analyse --no-progress",
         "phpstan-baseline": "phpstan analyse --generate-baseline",
         "pint": "pint --dirty --format agent",

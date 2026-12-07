@@ -31,6 +31,8 @@ class HrAnalyticsController extends Controller
      * Stock basis is `created_at`: `hire_date` exists for exactly this but is
      * unpopulated for every row, so it cannot anchor the count. Revisit when
      * `hire_date` is populated.
+     *
+     * @response array{data: list<array{month: string, count: int}>}
      */
     public function headcountTrend(UnitScopedRequest $request): JsonResponse
     {
@@ -101,6 +103,8 @@ class HrAnalyticsController extends Controller
      *
      * Stock basis is `created_at`, for the same unpopulated-`hire_date`
      * reason documented on `headcountTrend`.
+     *
+     * @response array{data: list<array{month: string, count: int}>}
      */
     public function vacancyTrend(UnitScopedRequest $request): JsonResponse
     {
@@ -157,6 +161,8 @@ class HrAnalyticsController extends Controller
 
     /**
      * GET /api/hr/analytics/staffing-ratio — personnel count per unit_type and per semat.
+     *
+     * @response array{data: array{by_unit_type: array<string, int>, by_semat: array<string, int>}}
      */
     public function staffingRatio(UnitScopedRequest $request): JsonResponse
     {

@@ -233,6 +233,17 @@ jobs:
           php artisan route:clear --env=testing
           php artisan view:clear
 
+      # Issue #2142: docs/api/openapi.json is the committed machine-readable
+      # contract and the source of truth for API clients. Regenerate it from
+      # routes/controllers and fail the PR if the result differs — a route or
+      # response change without a re-export is exactly the silent drift the
+      # issue is about. `--fail-on-unknown` is deliberately NOT enabled yet
+      # (owner decision: it is a gradual rollout, not a day-one gate).
+      - name: Assert the committed OpenAPI document is current
+        run: |
+          php artisan scramble:export --path=docs/api/openapi.json
+          git diff --exit-code -- docs/api/openapi.json
+
       - name: Run tests with coverage
         # `set -o pipefail` is LOAD-BEARING. GitHub Actions runs `run:` blocks
         # with `bash -e`, which has no pipefail, so `pest … | tee` would hand

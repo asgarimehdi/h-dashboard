@@ -1,7 +1,7 @@
 {
     "openapi": "3.1.2",
     "info": {
-        "title": "h-dashboard",
+        "title": "Health Dashboard API",
         "version": "1.0.0",
         "description": "Health Dashboard API. Authenticate with `POST /api/login` and send the returned token as `Authorization: Bearer <token>`. Read and write access are separate token abilities; see `docs/agents/api-auth.md`. The error envelope is documented by the `ErrorResponse` component: validation failures (422) carry `errors`, while 401/403 responses carry only `message`."
     },
@@ -71,7 +71,7 @@
     "paths": {
         "/login": {
             "post": {
-                "operationId": "_0",
+                "operationId": "login",
                 "requestBody": {
                     "required": true,
                     "content": {
@@ -146,7 +146,7 @@
         },
         "/user": {
             "get": {
-                "operationId": "_1",
+                "operationId": "user",
                 "responses": {
                     "200": {
                         "description": "`User`",
@@ -188,7 +188,7 @@
         },
         "/logout": {
             "post": {
-                "operationId": "_2",
+                "operationId": "logout",
                 "responses": {
                     "204": {
                         "description": "No content"
@@ -224,7 +224,7 @@
         "/gis/diseases": {
             "get": {
                 "operationId": "gis.diseases",
-                "description": "Active rows only (decision 16/\u00a73.2). Deliberately uncached: twenty rows\ncost nothing, and a cache entry here would only add a key to invalidate.\n\nToken ability: `gis:read`. Required permission: `map|bw`.",
+                "description": "Active rows only (decision 16/\u00a73.2). Deliberately uncached: twenty rows\ncost nothing, and a cache entry here would only add a key to invalidate.\n\nToken ability: `gis:read`. Required permissions: `map`, `bw`.",
                 "summary": "The catalogue the map legend can offer",
                 "tags": [
                     "DiseaseMap"
@@ -273,14 +273,15 @@
                     "gis:read"
                 ],
                 "x-required-permissions": [
-                    "map|bw"
+                    "map",
+                    "bw"
                 ]
             }
         },
         "/gis/disease-stats": {
             "get": {
                 "operationId": "gis.disease-stats",
-                "description": "Cached under `disease_maps` for 60 minutes; every disease-domain model\nwrite bumps the namespace (Task 6), so a stale range is unreachable\nrather than served.\n\nToken ability: `gis:read`. Required permission: `map|bw`.",
+                "description": "Cached under `disease_maps` for 60 minutes; every disease-domain model\nwrite bumps the namespace (Task 6), so a stale range is unreachable\nrather than served.\n\nToken ability: `gis:read`. Required permissions: `map`, `bw`.",
                 "summary": "Scope-wide counts for the whole period, without an envelope (spec \u00a76)",
                 "tags": [
                     "DiseaseMap"
@@ -385,14 +386,15 @@
                     "gis:read"
                 ],
                 "x-required-permissions": [
-                    "map|bw"
+                    "map",
+                    "bw"
                 ]
             }
         },
         "/gis/disease-map": {
             "get": {
                 "operationId": "gis.disease-map",
-                "description": "Token ability: `gis:read`. Required permission: `map|bw`.",
+                "description": "Token ability: `gis:read`. Required permissions: `map`, `bw`.",
                 "summary": "The GeoJSON layer: region choropleth below the zoom switch, unit markers\nabove it. Cached under `disease_maps`; the mode and bbox are part of the\nkey so a viewport never serves another viewport's payload",
                 "tags": [
                     "DiseaseMap"
@@ -579,14 +581,15 @@
                     "gis:read"
                 ],
                 "x-required-permissions": [
-                    "map|bw"
+                    "map",
+                    "bw"
                 ]
             }
         },
         "/gis/units": {
             "get": {
                 "operationId": "gis.units",
-                "description": "Token ability: `gis:read`. Required permission: `map|bw`.",
+                "description": "Token ability: `gis:read`. Required permissions: `map`, `bw`.",
                 "summary": "Get units as GeoJSON FeatureCollection within spatial bounds.\nQuery params: bbox (minLon,minLat,maxLon,maxLat)",
                 "tags": [
                     "Gis"
@@ -743,14 +746,15 @@
                     "gis:read"
                 ],
                 "x-required-permissions": [
-                    "map|bw"
+                    "map",
+                    "bw"
                 ]
             }
         },
         "/gis/hardware": {
             "get": {
                 "operationId": "gis.hardware",
-                "description": "Token ability: `gis:read`. Required permissions: `map|bw`, `manage_hardware`.",
+                "description": "Token ability: `gis:read`. Required permissions: `map`, `bw`, `manage_hardware`.",
                 "summary": "Get hardware as GeoJSON FeatureCollection with parent unit location.\nQuery params: bbox, type, shutdown, mark",
                 "tags": [
                     "Gis"
@@ -907,7 +911,8 @@
                     "gis:read"
                 ],
                 "x-required-permissions": [
-                    "map|bw",
+                    "map",
+                    "bw",
                     "manage_hardware"
                 ]
             }
@@ -915,7 +920,7 @@
         "/gis/tickets": {
             "get": {
                 "operationId": "gis.tickets",
-                "description": "Token ability: `gis:read`. Required permissions: `map|bw`, `view_assigned_tickets|view_all_tickets`.",
+                "description": "Token ability: `gis:read`. Required permissions: `map`, `bw`, `view_assigned_tickets`, `view_all_tickets`.",
                 "summary": "Get tickets as GeoJSON FeatureCollection with unit location.\nQuery params: bbox, priority, status",
                 "tags": [
                     "Gis"
@@ -1072,15 +1077,17 @@
                     "gis:read"
                 ],
                 "x-required-permissions": [
-                    "map|bw",
-                    "view_assigned_tickets|view_all_tickets"
+                    "map",
+                    "bw",
+                    "view_assigned_tickets",
+                    "view_all_tickets"
                 ]
             }
         },
         "/gis/stats": {
             "get": {
                 "operationId": "gis.stats",
-                "description": "Token ability: `gis:read`. Required permission: `map|bw`.",
+                "description": "Token ability: `gis:read`. Required permissions: `map`, `bw`.",
                 "summary": "Get summary stats for current viewport.\nQuery params: bbox",
                 "tags": [
                     "Gis"
@@ -1240,14 +1247,15 @@
                     "gis:read"
                 ],
                 "x-required-permissions": [
-                    "map|bw"
+                    "map",
+                    "bw"
                 ]
             }
         },
         "/gis/clusters": {
             "get": {
                 "operationId": "gis.clusters",
-                "description": "Token ability: `gis:read`. Required permission: `map|bw`.",
+                "description": "Token ability: `gis:read`. Required permissions: `map`, `bw`.",
                 "summary": "Get clustered units for low zoom levels.\nQuery params: zoom, bbox",
                 "tags": [
                     "Gis"
@@ -1404,7 +1412,8 @@
                     "gis:read"
                 ],
                 "x-required-permissions": [
-                    "map|bw"
+                    "map",
+                    "bw"
                 ]
             }
         },
@@ -2122,7 +2131,26 @@
                                             "type": "boolean"
                                         },
                                         "data": {
-                                            "type": "string"
+                                            "type": "object",
+                                            "properties": {
+                                                "total": {
+                                                    "type": "integer"
+                                                },
+                                                "by_type": {
+                                                    "type": "object",
+                                                    "additionalProperties": {
+                                                        "type": "integer"
+                                                    }
+                                                },
+                                                "shutdown": {
+                                                    "type": "integer"
+                                                }
+                                            },
+                                            "required": [
+                                                "total",
+                                                "by_type",
+                                                "shutdown"
+                                            ]
                                         }
                                     },
                                     "required": [
@@ -3847,7 +3875,22 @@
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "type": "string"
+                                            "type": "array",
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "month": {
+                                                        "type": "string"
+                                                    },
+                                                    "count": {
+                                                        "type": "integer"
+                                                    }
+                                                },
+                                                "required": [
+                                                    "month",
+                                                    "count"
+                                                ]
+                                            }
                                         }
                                     },
                                     "required": [
@@ -3908,7 +3951,22 @@
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "type": "string"
+                                            "type": "array",
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "month": {
+                                                        "type": "string"
+                                                    },
+                                                    "count": {
+                                                        "type": "integer"
+                                                    }
+                                                },
+                                                "required": [
+                                                    "month",
+                                                    "count"
+                                                ]
+                                            }
                                         }
                                     },
                                     "required": [
@@ -3969,7 +4027,25 @@
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "type": "string"
+                                            "type": "object",
+                                            "properties": {
+                                                "by_unit_type": {
+                                                    "type": "object",
+                                                    "additionalProperties": {
+                                                        "type": "integer"
+                                                    }
+                                                },
+                                                "by_semat": {
+                                                    "type": "object",
+                                                    "additionalProperties": {
+                                                        "type": "integer"
+                                                    }
+                                                }
+                                            },
+                                            "required": [
+                                                "by_unit_type",
+                                                "by_semat"
+                                            ]
                                         }
                                     },
                                     "required": [
@@ -4030,7 +4106,50 @@
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "type": "string"
+                                            "type": "object",
+                                            "properties": {
+                                                "total_personnel": {
+                                                    "type": "integer"
+                                                },
+                                                "by_unit": {
+                                                    "type": "object",
+                                                    "additionalProperties": {
+                                                        "type": "integer"
+                                                    }
+                                                },
+                                                "by_semat": {
+                                                    "type": "object",
+                                                    "additionalProperties": {
+                                                        "type": "integer"
+                                                    }
+                                                },
+                                                "by_tahsil": {
+                                                    "type": "object",
+                                                    "additionalProperties": {
+                                                        "type": "integer"
+                                                    }
+                                                },
+                                                "by_estekhdam": {
+                                                    "type": "object",
+                                                    "additionalProperties": {
+                                                        "type": "integer"
+                                                    }
+                                                },
+                                                "by_radif": {
+                                                    "type": "object",
+                                                    "additionalProperties": {
+                                                        "type": "integer"
+                                                    }
+                                                }
+                                            },
+                                            "required": [
+                                                "total_personnel",
+                                                "by_unit",
+                                                "by_semat",
+                                                "by_tahsil",
+                                                "by_estekhdam",
+                                                "by_radif"
+                                            ]
                                         }
                                     },
                                     "required": [
@@ -4091,13 +4210,35 @@
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "type": "string"
+                                            "type": "array",
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "id": {
+                                                        "type": "integer"
+                                                    },
+                                                    "name": {
+                                                        "type": "string"
+                                                    },
+                                                    "parent_id": {
+                                                        "type": [
+                                                            "integer",
+                                                            "null"
+                                                        ]
+                                                    }
+                                                },
+                                                "required": [
+                                                    "id",
+                                                    "name",
+                                                    "parent_id"
+                                                ]
+                                            }
                                         },
                                         "meta": {
                                             "type": "object",
                                             "properties": {
                                                 "total": {
-                                                    "type": "string"
+                                                    "type": "integer"
                                                 }
                                             },
                                             "required": [
@@ -4244,8 +4385,8 @@
                                         "data": {
                                             "type": "array",
                                             "items": {
-                                                "type": "array",
-                                                "items": {}
+                                                "type": "object",
+                                                "additionalProperties": {}
                                             }
                                         },
                                         "meta": {
@@ -4401,7 +4542,7 @@
         "/zabbix/multi-latest": {
             "get": {
                 "operationId": "multiLatestValue.index",
-                "description": "Token ability: `traffic:read`. Required permission: `map|bw`.",
+                "description": "Token ability: `traffic:read`. Required permissions: `map`, `bw`.",
                 "tags": [
                     "MultiLatestValue"
                 ],
@@ -4517,30 +4658,19 @@
                     }
                 ],
                 "responses": {
-                    "503": {
+                    "200": {
                         "description": "",
                         "content": {
                             "application/json": {
                                 "schema": {
                                     "type": "object",
-                                    "properties": {
-                                        "error": {
-                                            "type": "string",
-                                            "const": "Service temporarily unavailable"
-                                        }
-                                    },
-                                    "required": [
-                                        "error"
-                                    ]
+                                    "additionalProperties": {
+                                        "type": [
+                                            "number",
+                                            "null"
+                                        ]
+                                    }
                                 }
-                            }
-                        }
-                    },
-                    "200": {
-                        "description": "",
-                        "content": {
-                            "application/json": {
-                                "schema": {}
                             }
                         }
                     },
@@ -4577,7 +4707,8 @@
                     "traffic:read"
                 ],
                 "x-required-permissions": [
-                    "map|bw"
+                    "map",
+                    "bw"
                 ]
             }
         },
@@ -4961,7 +5092,41 @@
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "type": "string"
+                                            "type": "array",
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "id": {
+                                                        "type": "integer"
+                                                    },
+                                                    "name": {
+                                                        "type": "string"
+                                                    },
+                                                    "parent_id": {
+                                                        "type": [
+                                                            "integer",
+                                                            "null"
+                                                        ]
+                                                    },
+                                                    "personnel_count": {
+                                                        "type": "integer"
+                                                    },
+                                                    "children": {
+                                                        "type": "array",
+                                                        "items": {
+                                                            "type": "object",
+                                                            "additionalProperties": {}
+                                                        }
+                                                    }
+                                                },
+                                                "required": [
+                                                    "id",
+                                                    "name",
+                                                    "parent_id",
+                                                    "personnel_count",
+                                                    "children"
+                                                ]
+                                            }
                                         }
                                     },
                                     "required": [
@@ -5031,12 +5196,55 @@
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "type": "string"
+                                            "type": "array",
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "id": {
+                                                        "type": "integer"
+                                                    },
+                                                    "name": {
+                                                        "type": "string"
+                                                    },
+                                                    "parent_id": {
+                                                        "type": [
+                                                            "integer",
+                                                            "null"
+                                                        ]
+                                                    },
+                                                    "unit_type": {
+                                                        "type": [
+                                                            "string",
+                                                            "null"
+                                                        ]
+                                                    },
+                                                    "personnel_count": {
+                                                        "type": "integer"
+                                                    },
+                                                    "has_children": {
+                                                        "type": "boolean"
+                                                    },
+                                                    "level": {
+                                                        "type": "integer"
+                                                    }
+                                                },
+                                                "required": [
+                                                    "id",
+                                                    "name",
+                                                    "parent_id",
+                                                    "unit_type",
+                                                    "personnel_count",
+                                                    "has_children",
+                                                    "level"
+                                                ]
+                                            }
                                         },
                                         "meta": {
                                             "type": "object",
                                             "properties": {
-                                                "initial_limit": {}
+                                                "initial_limit": {
+                                                    "type": "integer"
+                                                }
                                             },
                                             "required": [
                                                 "initial_limit"
@@ -5115,7 +5323,52 @@
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "type": "string"
+                                            "type": "array",
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "id": {
+                                                        "type": "integer"
+                                                    },
+                                                    "name": {
+                                                        "type": "string"
+                                                    },
+                                                    "parent_id": {
+                                                        "type": [
+                                                            "integer",
+                                                            "null"
+                                                        ]
+                                                    },
+                                                    "unit_type": {
+                                                        "type": [
+                                                            "string",
+                                                            "null"
+                                                        ]
+                                                    },
+                                                    "personnel_count": {
+                                                        "type": "integer"
+                                                    },
+                                                    "has_children": {
+                                                        "type": "boolean"
+                                                    },
+                                                    "children": {
+                                                        "type": "array",
+                                                        "items": {
+                                                            "type": "object",
+                                                            "additionalProperties": {}
+                                                        }
+                                                    }
+                                                },
+                                                "required": [
+                                                    "id",
+                                                    "name",
+                                                    "parent_id",
+                                                    "unit_type",
+                                                    "personnel_count",
+                                                    "has_children",
+                                                    "children"
+                                                ]
+                                            }
                                         }
                                     },
                                     "required": [
@@ -5124,9 +5377,6 @@
                                 }
                             }
                         }
-                    },
-                    "403": {
-                        "$ref": "#/components/responses/Forbidden"
                     },
                     "429": {
                         "description": "Too many requests",
@@ -5150,6 +5400,9 @@
                     "401": {
                         "$ref": "#/components/responses/Unauthorized"
                     },
+                    "403": {
+                        "$ref": "#/components/responses/Forbidden"
+                    },
                     "404": {
                         "$ref": "#/components/responses/NotFound"
                     }
@@ -5165,7 +5418,7 @@
         "/persons": {
             "get": {
                 "operationId": "person.index",
-                "description": "Token ability: `persons:read`. Required permission: `kargozini|manage_personnel`.",
+                "description": "Token ability: `persons:read`. Required permissions: `kargozini`, `manage_personnel`.",
                 "tags": [
                     "Person"
                 ],
@@ -5298,12 +5551,13 @@
                     "persons:read"
                 ],
                 "x-required-permissions": [
-                    "kargozini|manage_personnel"
+                    "kargozini",
+                    "manage_personnel"
                 ]
             },
             "post": {
                 "operationId": "person.store",
-                "description": "Token abilities: `persons:read`, `persons:write`. Required permissions: `kargozini|manage_personnel`, `manage_personnel`.",
+                "description": "Token abilities: `persons:read`, `persons:write`. Required permissions: `kargozini`, `manage_personnel`.",
                 "tags": [
                     "Person"
                 ],
@@ -5422,7 +5676,7 @@
                     "persons:write"
                 ],
                 "x-required-permissions": [
-                    "kargozini|manage_personnel",
+                    "kargozini",
                     "manage_personnel"
                 ]
             }
@@ -5430,7 +5684,7 @@
         "/persons/{person}": {
             "get": {
                 "operationId": "person.show",
-                "description": "Token ability: `persons:read`. Required permission: `kargozini|manage_personnel`.",
+                "description": "Token ability: `persons:read`. Required permissions: `kargozini`, `manage_personnel`.",
                 "tags": [
                     "Person"
                 ],
@@ -5497,12 +5751,13 @@
                     "persons:read"
                 ],
                 "x-required-permissions": [
-                    "kargozini|manage_personnel"
+                    "kargozini",
+                    "manage_personnel"
                 ]
             },
             "put": {
                 "operationId": "person.update",
-                "description": "Token abilities: `persons:read`, `persons:write`. Required permissions: `kargozini|manage_personnel`, `manage_personnel`.",
+                "description": "Token abilities: `persons:read`, `persons:write`. Required permissions: `kargozini`, `manage_personnel`.",
                 "tags": [
                     "Person"
                 ],
@@ -5619,13 +5874,13 @@
                     "persons:write"
                 ],
                 "x-required-permissions": [
-                    "kargozini|manage_personnel",
+                    "kargozini",
                     "manage_personnel"
                 ]
             },
             "delete": {
                 "operationId": "person.destroy",
-                "description": "Token abilities: `persons:read`, `persons:write`. Required permissions: `kargozini|manage_personnel`, `manage_personnel`.",
+                "description": "Token abilities: `persons:read`, `persons:write`. Required permissions: `kargozini`, `manage_personnel`.",
                 "tags": [
                     "Person"
                 ],
@@ -5728,7 +5983,7 @@
                     "persons:write"
                 ],
                 "x-required-permissions": [
-                    "kargozini|manage_personnel",
+                    "kargozini",
                     "manage_personnel"
                 ]
             }
@@ -5746,7 +6001,30 @@
                         "content": {
                             "application/json": {
                                 "schema": {
-                                    "type": "string"
+                                    "type": "object",
+                                    "properties": {
+                                        "total": {
+                                            "type": "integer"
+                                        },
+                                        "with_boundary": {
+                                            "type": "integer"
+                                        },
+                                        "without_boundary": {
+                                            "type": "integer"
+                                        },
+                                        "by_type": {
+                                            "type": "object",
+                                            "additionalProperties": {
+                                                "type": "integer"
+                                            }
+                                        }
+                                    },
+                                    "required": [
+                                        "total",
+                                        "with_boundary",
+                                        "without_boundary",
+                                        "by_type"
+                                    ]
                                 }
                             }
                         }
@@ -5798,7 +6076,49 @@
                         "content": {
                             "application/json": {
                                 "schema": {
-                                    "type": "string"
+                                    "type": "object",
+                                    "properties": {
+                                        "completed": {
+                                            "type": "integer"
+                                        },
+                                        "pending": {
+                                            "type": "integer"
+                                        },
+                                        "overdue": {
+                                            "type": "integer"
+                                        },
+                                        "by_day": {
+                                            "type": "array",
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "day": {
+                                                        "type": "string"
+                                                    },
+                                                    "count": {
+                                                        "type": "integer"
+                                                    }
+                                                },
+                                                "required": [
+                                                    "day",
+                                                    "count"
+                                                ]
+                                            }
+                                        },
+                                        "by_unit": {
+                                            "type": "object",
+                                            "additionalProperties": {
+                                                "type": "integer"
+                                            }
+                                        }
+                                    },
+                                    "required": [
+                                        "completed",
+                                        "pending",
+                                        "overdue",
+                                        "by_day",
+                                        "by_unit"
+                                    ]
                                 }
                             }
                         }
@@ -5850,7 +6170,48 @@
                         "content": {
                             "application/json": {
                                 "schema": {
-                                    "type": "string"
+                                    "type": "object",
+                                    "properties": {
+                                        "total": {
+                                            "type": "integer"
+                                        },
+                                        "by_status": {
+                                            "type": "object",
+                                            "additionalProperties": {
+                                                "type": "integer"
+                                            }
+                                        },
+                                        "by_priority": {
+                                            "type": "object",
+                                            "additionalProperties": {
+                                                "type": "integer"
+                                            }
+                                        },
+                                        "by_day": {
+                                            "type": "array",
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "day": {
+                                                        "type": "string"
+                                                    },
+                                                    "count": {
+                                                        "type": "integer"
+                                                    }
+                                                },
+                                                "required": [
+                                                    "day",
+                                                    "count"
+                                                ]
+                                            }
+                                        }
+                                    },
+                                    "required": [
+                                        "total",
+                                        "by_status",
+                                        "by_priority",
+                                        "by_day"
+                                    ]
                                 }
                             }
                         }
@@ -5892,7 +6253,7 @@
         "/tickets": {
             "get": {
                 "operationId": "ticket.index",
-                "description": "Token ability: `tickets:read`. Required permission: `view_assigned_tickets|view_all_tickets`.",
+                "description": "Token ability: `tickets:read`. Required permissions: `view_assigned_tickets`, `view_all_tickets`.",
                 "tags": [
                     "Ticket"
                 ],
@@ -6097,7 +6458,8 @@
                     "tickets:read"
                 ],
                 "x-required-permissions": [
-                    "view_assigned_tickets|view_all_tickets"
+                    "view_assigned_tickets",
+                    "view_all_tickets"
                 ]
             },
             "post": {
@@ -6156,7 +6518,19 @@
                         "content": {
                             "application/json": {
                                 "schema": {
-                                    "type": "object"
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/TicketDetailResource"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data"
+                                    ]
                                 }
                             }
                         }
@@ -6201,7 +6575,7 @@
         "/tickets/{ticket}": {
             "get": {
                 "operationId": "ticket.show",
-                "description": "Token ability: `tickets:read`. Required permission: `view_assigned_tickets|view_all_tickets`.",
+                "description": "Token ability: `tickets:read`. Required permissions: `view_assigned_tickets`, `view_all_tickets`.",
                 "tags": [
                     "Ticket"
                 ],
@@ -6222,7 +6596,15 @@
                         "content": {
                             "application/json": {
                                 "schema": {
-                                    "type": "object"
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/components/schemas/TicketDetailResource"
+                                        }
+                                    },
+                                    "required": [
+                                        "data"
+                                    ]
                                 }
                             }
                         }
@@ -6260,7 +6642,8 @@
                     "tickets:read"
                 ],
                 "x-required-permissions": [
-                    "view_assigned_tickets|view_all_tickets"
+                    "view_assigned_tickets",
+                    "view_all_tickets"
                 ]
             },
             "put": {
@@ -6320,7 +6703,19 @@
                         "content": {
                             "application/json": {
                                 "schema": {
-                                    "type": "object"
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/TicketDetailResource"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data"
+                                    ]
                                 }
                             }
                         }
@@ -6387,7 +6782,15 @@
                         "content": {
                             "application/json": {
                                 "schema": {
-                                    "type": "object"
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        }
+                                    },
+                                    "required": [
+                                        "success"
+                                    ]
                                 }
                             }
                         }
@@ -6471,7 +6874,19 @@
                         "content": {
                             "application/json": {
                                 "schema": {
-                                    "type": "object"
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/TicketDetailResource"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data"
+                                    ]
                                 }
                             }
                         }
@@ -6540,7 +6955,19 @@
                         "content": {
                             "application/json": {
                                 "schema": {
-                                    "type": "object"
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/TicketDetailResource"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data"
+                                    ]
                                 }
                             }
                         }
@@ -6606,7 +7033,19 @@
                         "content": {
                             "application/json": {
                                 "schema": {
-                                    "type": "object"
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "$ref": "#/components/schemas/TicketDetailResource"
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data"
+                                    ]
                                 }
                             }
                         }
@@ -6651,7 +7090,7 @@
         "/tickets/{ticket}/attachments/{attachment}": {
             "get": {
                 "operationId": "tickets.attachments.download",
-                "description": "Token ability: `tickets:read`. Required permission: `view_assigned_tickets|view_all_tickets`.",
+                "description": "Token ability: `tickets:read`. Required permissions: `view_assigned_tickets`, `view_all_tickets`.",
                 "tags": [
                     "TicketAttachment"
                 ],
@@ -6720,14 +7159,15 @@
                     "tickets:read"
                 ],
                 "x-required-permissions": [
-                    "view_assigned_tickets|view_all_tickets"
+                    "view_assigned_tickets",
+                    "view_all_tickets"
                 ]
             }
         },
         "/tickets/{ticket}/comments": {
             "get": {
                 "operationId": "ticketComment.index",
-                "description": "Token ability: `tickets:read`. Required permission: `view_assigned_tickets|view_all_tickets`.",
+                "description": "Token ability: `tickets:read`. Required permissions: `view_assigned_tickets`, `view_all_tickets`.",
                 "summary": "List comments for a ticket",
                 "tags": [
                     "TicketComment"
@@ -6840,7 +7280,8 @@
                     "tickets:read"
                 ],
                 "x-required-permissions": [
-                    "view_assigned_tickets|view_all_tickets"
+                    "view_assigned_tickets",
+                    "view_all_tickets"
                 ]
             },
             "post": {
@@ -6952,7 +7393,7 @@
         "/tickets/{ticket}/comments/{comment}": {
             "get": {
                 "operationId": "ticketComment.show",
-                "description": "Token ability: `tickets:read`. Required permission: `view_assigned_tickets|view_all_tickets`.",
+                "description": "Token ability: `tickets:read`. Required permissions: `view_assigned_tickets`, `view_all_tickets`.",
                 "summary": "Show a single comment",
                 "tags": [
                     "TicketComment"
@@ -7029,7 +7470,8 @@
                     "tickets:read"
                 ],
                 "x-required-permissions": [
-                    "view_assigned_tickets|view_all_tickets"
+                    "view_assigned_tickets",
+                    "view_all_tickets"
                 ]
             },
             "put": {
@@ -7226,8 +7668,7 @@
         "/tickets/{ticket}/comments/{comment}/reactions": {
             "get": {
                 "operationId": "ticketComment.reactions",
-                "description": "Token ability: `tickets:read`. Required permission: `view_assigned_tickets|view_all_tickets`.",
-                "summary": "List reactions on a comment with counts",
+                "description": "Token ability: `tickets:read`. Required permissions: `view_assigned_tickets`, `view_all_tickets`.",
                 "tags": [
                     "TicketComment"
                 ],
@@ -7260,7 +7701,25 @@
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "type": "string"
+                                            "type": "object",
+                                            "additionalProperties": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "count": {
+                                                        "type": "integer"
+                                                    },
+                                                    "users": {
+                                                        "type": "array",
+                                                        "items": {
+                                                            "$ref": "#/components/schemas/User"
+                                                        }
+                                                    }
+                                                },
+                                                "required": [
+                                                    "count",
+                                                    "users"
+                                                ]
+                                            }
                                         }
                                     },
                                     "required": [
@@ -7269,9 +7728,6 @@
                                 }
                             }
                         }
-                    },
-                    "403": {
-                        "$ref": "#/components/responses/Forbidden"
                     },
                     "429": {
                         "description": "Too many requests",
@@ -7295,6 +7751,9 @@
                     "401": {
                         "$ref": "#/components/responses/Unauthorized"
                     },
+                    "403": {
+                        "$ref": "#/components/responses/Forbidden"
+                    },
                     "404": {
                         "$ref": "#/components/responses/NotFound"
                     }
@@ -7303,7 +7762,8 @@
                     "tickets:read"
                 ],
                 "x-required-permissions": [
-                    "view_assigned_tickets|view_all_tickets"
+                    "view_assigned_tickets",
+                    "view_all_tickets"
                 ]
             }
         },
@@ -8277,7 +8737,7 @@
         "/zabbix/traffic": {
             "get": {
                 "operationId": "traffic.index",
-                "description": "Token ability: `traffic:read`. Required permission: `map|bw`.",
+                "description": "Token ability: `traffic:read`. Required permissions: `map`, `bw`.",
                 "tags": [
                     "Traffic"
                 ],
@@ -8504,25 +8964,6 @@
                     }
                 ],
                 "responses": {
-                    "503": {
-                        "description": "",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "type": "object",
-                                    "properties": {
-                                        "error": {
-                                            "type": "string",
-                                            "const": "Service temporarily unavailable"
-                                        }
-                                    },
-                                    "required": [
-                                        "error"
-                                    ]
-                                }
-                            }
-                        }
-                    },
                     "200": {
                         "description": "",
                         "content": {
@@ -8530,8 +8971,42 @@
                                 "schema": {
                                     "type": "object",
                                     "properties": {
-                                        "out": {},
-                                        "in": {}
+                                        "out": {
+                                            "type": "array",
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "x": {
+                                                        "type": "integer"
+                                                    },
+                                                    "y": {
+                                                        "type": "number"
+                                                    }
+                                                },
+                                                "required": [
+                                                    "x",
+                                                    "y"
+                                                ]
+                                            }
+                                        },
+                                        "in": {
+                                            "type": "array",
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "x": {
+                                                        "type": "integer"
+                                                    },
+                                                    "y": {
+                                                        "type": "number"
+                                                    }
+                                                },
+                                                "required": [
+                                                    "x",
+                                                    "y"
+                                                ]
+                                            }
+                                        }
                                     },
                                     "required": [
                                         "out",
@@ -8574,7 +9049,8 @@
                     "traffic:read"
                 ],
                 "x-required-permissions": [
-                    "map|bw"
+                    "map",
+                    "bw"
                 ]
             }
         },
@@ -9632,6 +10108,152 @@
                     "updated_at"
                 ],
                 "title": "TicketCommentReaction"
+            },
+            "TicketDetailResource": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "integer"
+                    },
+                    "ticket_code": {
+                        "type": "string"
+                    },
+                    "subject": {
+                        "type": "string"
+                    },
+                    "content": {
+                        "type": "string"
+                    },
+                    "priority": {
+                        "type": "string"
+                    },
+                    "status": {
+                        "type": "string"
+                    },
+                    "status_name": {
+                        "type": "string"
+                    },
+                    "user_id": {
+                        "type": [
+                            "integer",
+                            "null"
+                        ]
+                    },
+                    "unit_id": {
+                        "type": "integer"
+                    },
+                    "current_assignee_id": {
+                        "type": [
+                            "integer",
+                            "null"
+                        ]
+                    },
+                    "deadline": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "accepted_at": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "completed_at": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "created_at": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "updated_at": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "unit": {
+                        "type": "object",
+                        "properties": {
+                            "id": {
+                                "type": "integer"
+                            },
+                            "name": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "id",
+                            "name"
+                        ]
+                    },
+                    "user": {
+                        "type": "object",
+                        "properties": {
+                            "id": {
+                                "type": "integer"
+                            },
+                            "n_code": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "id",
+                            "n_code"
+                        ]
+                    },
+                    "assignee": {
+                        "type": "object",
+                        "properties": {
+                            "id": {
+                                "type": "integer"
+                            },
+                            "n_code": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "id",
+                            "n_code"
+                        ]
+                    },
+                    "activities": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/TaskActivity"
+                        }
+                    },
+                    "attachments": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/AttachmentResource"
+                        }
+                    }
+                },
+                "required": [
+                    "id",
+                    "ticket_code",
+                    "subject",
+                    "content",
+                    "priority",
+                    "status",
+                    "status_name",
+                    "user_id",
+                    "unit_id",
+                    "current_assignee_id",
+                    "deadline",
+                    "accepted_at",
+                    "completed_at",
+                    "created_at",
+                    "updated_at"
+                ],
+                "title": "TicketDetailResource"
             },
             "TicketResource": {
                 "type": "object",

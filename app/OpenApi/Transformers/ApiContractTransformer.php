@@ -54,26 +54,24 @@ final class ApiContractTransformer implements DocumentTransformer
 
     private function registerComponents(Components $components): void
     {
+        $fieldErrors = new ObjectType;
+        $fieldErrors->setDescription('Validation errors keyed by field. Present only on 422 responses.');
+        $fieldErrors->additionalProperties((new ArrayType)->setItems($this->string('One message for this field.')));
+
         $errors = (new ObjectType)
             ->addProperty('message', $this->string('Human-readable error message. Never parse this string; branch on the HTTP status and, for 422, on the `errors` keys.'))
-            ->addProperty(
-                'errors',
-                (new ObjectType)
-                    ->setDescription('Validation errors keyed by field. Present only on 422 responses.')
-                    ->additionalProperties((new ArrayType)->setItems($this->string('One message for this field.'))),
-            )
+            ->addProperty('errors', $fieldErrors)
             ->setRequired(['message']);
 
         $components->addSchema('ErrorResponse', Schema::fromType($errors));
 
+        $requiredFieldErrors = new ObjectType;
+        $requiredFieldErrors->setDescription('Validation errors keyed by field.');
+        $requiredFieldErrors->additionalProperties((new ArrayType)->setItems($this->string('One message for this field.')));
+
         $validation = (new ObjectType)
             ->addProperty('message', $this->string('Human-readable error message.'))
-            ->addProperty(
-                'errors',
-                (new ObjectType)
-                    ->setDescription('Validation errors keyed by field.')
-                    ->additionalProperties((new ArrayType)->setItems($this->string('One message for this field.'))),
-            )
+            ->addProperty('errors', $requiredFieldErrors)
             ->setRequired(['message', 'errors']);
 
         $components->addSchema('ValidationError', Schema::fromType($validation));
