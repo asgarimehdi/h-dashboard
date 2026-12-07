@@ -6,29 +6,117 @@ use App\Http\Controllers\Controller;
 use App\Http\Resources\NotificationResource;
 use App\Models\Notification;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
 
 class NotificationController extends Controller
 {
-    public function index(): AnonymousResourceCollection
+    /**
+     * Notifications older than this are swept by CleanNotificationsJob, so a
+     * `since` cursor below the window can no longer be trusted: the client is
+     * told to resync from the newest page instead (issue #2141).
+     */
+    private const RETENTION_DAYS = 7;
+
+    /**
+     * Rows returned per poll. Fixed, exactly like the unpaged default.
+     */
+    private const POLL_LIMIT = 20;
+
+    public function index(Request $request): AnonymousResourceCollection
     {
         $userId = Auth::id();
-        $notifications = Notification::where('user_id', $userId)
-            ->orderByDesc('created_at')
-            ->paginate(20);
 
-        return NotificationResource::collection($notifications);
+        $validated = $request->validate([
+            // ISO8601 (or any strtotime-parseable) timestamp. Rejecting the
+            // future keeps a clock-skewed cursor from pinning the window open.
+            'since' => ['nullable', 'date', 'before_or_equal:now'],
+        ]);
+
+        $since = isset($validated['since'])
+            ? Carbon::parse($validated['since'])->setTimezone(config('app.timezone'))
+            : null;
+
+        // A cursor older than the retention window points at rows the sweep may
+        // already have deleted. Answer with a full resync (newest-first page 1)
+        // and flag it, so the client resets instead of silently missing rows.
+        if ($since !== null && $since->lt(now()->subDays(self::RETENTION_DAYS))) {
+            $notifications = Notification::where('user_id', $userId)
+                ->orderByDesc('created_at')
+                ->paginate(self::POLL_LIMIT);
+
+            return NotificationResource::collection($notifications)
+                ->additional(['meta' => ['resync' => true]]);
+        }
+
+        // Without `since` keep the historical contract untouched: newest first,
+        // paginated, so old clients and the existing docs stay valid.
+        if ($since === null) {
+            $notifications = Notification::where('user_id', $userId)
+                ->orderByDesc('created_at')
+                ->paginate(self::POLL_LIMIT);
+
+            return NotificationResource::collection($notifications);
+        }
+
+        // `since` mode: ascending so a client walking the cursor forward never
+        // skips rows that were older than the first page. `>=` is inclusive;
+        // created_at has second precision, so the client dedupes same-second
+        // rows by `id` (contract in references/api-endpoints.md).
+        $rows = Notification::where('user_id', $userId)
+            ->where('created_at', '>=', $since)
+            ->orderBy('created_at')
+            ->orderBy('id')
+            ->limit(self::POLL_LIMIT + 1)
+            ->get();
+
+        $hasMore = $rows->count() > self::POLL_LIMIT;
+        $rows = $rows->take(self::POLL_LIMIT)->values();
+
+        $nextSince = $rows->last()->created_at ?? $since;
+
+        return NotificationResource::collection($rows)
+            ->additional([
+                'meta' => [
+                    'next_since' => $nextSince->toISOString(),
+                    'has_more' => $hasMore,
+                ],
+            ]);
     }
 
-    public function unreadCount(): JsonResponse
+    public function unreadCount(Request $request): JsonResponse
     {
         $userId = Auth::id();
-        $count = Notification::where('user_id', $userId)
-            ->where('is_read', false)
-            ->count();
 
-        return response()->json(['count' => $count]);
+        // count alone is an unsafe validator: reading one row while another
+        // arrives keeps the number identical while the payload changed. Fold in
+        // MAX(created_at) of the unread set (issue #2141). The user id salts the
+        // hash so two users can never share a validator and steal a 304.
+        $stats = Notification::where('user_id', $userId)
+            ->where('is_read', false)
+            ->selectRaw('COUNT(*) AS aggregate, MAX(created_at) AS latest')
+            ->first();
+
+        $count = (int) ($stats?->getAttribute('aggregate') ?? 0);
+        $latest = (string) ($stats?->getAttribute('latest') ?? '');
+        $etag = sha1($userId.'|'.$count.'|'.$latest);
+
+        $response = response()
+            ->json(['count' => $count])
+            ->setEtag($etag)
+            // Per-user payload: never let a shared proxy hand one caller's
+            // 200/304 to another. A 304 still spends the caller's 60/min
+            // budget — this is a payload optimisation, not a rate-limit fix.
+            ->header('Cache-Control', 'private, must-revalidate')
+            ->header('Vary', 'Authorization');
+
+        // Symfony flips the status to 304 and drops the body when the
+        // If-None-Match validator matches; callers get a cheap empty response.
+        $response->isNotModified($request);
+
+        return $response;
     }
 
     public function markAsRead(string $id): JsonResponse
