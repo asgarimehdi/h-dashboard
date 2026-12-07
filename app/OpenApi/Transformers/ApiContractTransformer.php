@@ -1,0 +1,240 @@
+<?php
+
+namespace App\OpenApi\Transformers;
+
+use Dedoc\Scramble\Contracts\DocumentTransformer;
+use Dedoc\Scramble\OpenApiContext;
+use Dedoc\Scramble\Support\Generator\Components;
+use Dedoc\Scramble\Support\Generator\OpenApi;
+use Dedoc\Scramble\Support\Generator\Operation;
+use Dedoc\Scramble\Support\Generator\Parameter;
+use Dedoc\Scramble\Support\Generator\Reference;
+use Dedoc\Scramble\Support\Generator\Response;
+use Dedoc\Scramble\Support\Generator\Schema;
+use Dedoc\Scramble\Support\Generator\Server;
+use Dedoc\Scramble\Support\Generator\Tag;
+use Dedoc\Scramble\Support\Generator\Types\ArrayType;
+use Dedoc\Scramble\Support\Generator\Types\ObjectType;
+use Dedoc\Scramble\Support\Generator\Types\StringType;
+
+/**
+ * Adds the parts of the API contract Scramble cannot infer from the code (#2142).
+ *
+ * Phase 1 is documentation-only (owner decision on #2142): the error format
+ * documented here is what the controllers ALREADY return. No renderer or
+ * exception handler is changed, because the Flutter client depends on the
+ * current 401/403/422 bodies.
+ *
+ * - `ErrorResponse` / `ValidationError` schemas and the `Unauthorized`,
+ *   `Forbidden`, `NotFound`, `ValidationError` response components.
+ * - 401/403/404/422 wired onto every operation that can produce them.
+ * - Binary download responses for the two file endpoints Scramble cannot see
+ *   through (`Excel::download`, streamed attachments).
+ * - A relative `/api` server so the committed file is host-independent.
+ */
+final class ApiContractTransformer implements DocumentTransformer
+{
+    public function handle(OpenApi $document, OpenApiContext $context): void
+    {
+        $components = $document->components;
+
+        $this->registerComponents($components);
+        $this->registerDocumentTags($document);
+
+        // The server URL must not bake a developer's APP_URL into the committed
+        // file: the drift check in CI would then fail on every machine.
+        $document->servers = [new Server('/api')];
+
+        foreach ($document->paths as $path) {
+            foreach ($path->operations as $operation) {
+                $this->decorateOperation($operation, $path->path, $components);
+            }
+        }
+    }
+
+    private function registerComponents(Components $components): void
+    {
+        $errors = (new ObjectType)
+            ->addProperty('message', $this->string('Human-readable error message. Never parse this string; branch on the HTTP status and, for 422, on the `errors` keys.'))
+            ->addProperty(
+                'errors',
+                (new ObjectType)
+                    ->setDescription('Validation errors keyed by field. Present only on 422 responses.')
+                    ->additionalProperties((new ArrayType)->setItems($this->string('One message for this field.'))),
+            )
+            ->setRequired(['message']);
+
+        $components->addSchema('ErrorResponse', Schema::fromType($errors));
+
+        $validation = (new ObjectType)
+            ->addProperty('message', $this->string('Human-readable error message.'))
+            ->addProperty(
+                'errors',
+                (new ObjectType)
+                    ->setDescription('Validation errors keyed by field.')
+                    ->additionalProperties((new ArrayType)->setItems($this->string('One message for this field.'))),
+            )
+            ->setRequired(['message', 'errors']);
+
+        $components->addSchema('ValidationError', Schema::fromType($validation));
+
+        $errorRef = $components->getSchemaReference('ErrorResponse');
+        $validationRef = $components->getSchemaReference('ValidationError');
+
+        $components->responses['Unauthorized'] = Response::make(401)
+            ->setDescription('Unauthenticated — the bearer token is missing, invalid or revoked.')
+            ->setContent('application/json', $errorRef);
+
+        $components->responses['Forbidden'] = Response::make(403)
+            ->setDescription('Forbidden — the token abilities, role or permission do not allow this action.')
+            ->setContent('application/json', $errorRef);
+
+        $components->responses['NotFound'] = Response::make(404)
+            ->setDescription('The addressed resource does not exist or is outside the caller\'s unit scope.')
+            ->setContent('application/json', $errorRef);
+
+        $components->responses['ValidationError'] = Response::make(422)
+            ->setDescription('Validation failed. Inspect `errors.<field>`; the `message` text is not a stable contract.')
+            ->setContent('application/json', $validationRef);
+    }
+
+    private function registerDocumentTags(OpenApi $document): void
+    {
+        $existing = [];
+        foreach ($document->tags as $tag) {
+            $existing[$tag->name] = true;
+        }
+
+        foreach ($document->paths as $path) {
+            foreach ($path->operations as $operation) {
+                foreach ($operation->tags as $name) {
+                    if (isset($existing[$name])) {
+                        continue;
+                    }
+
+                    $document->tags[] = new Tag($name);
+                    $existing[$name] = true;
+                }
+            }
+        }
+    }
+
+    private function decorateOperation(Operation $operation, string $path, Components $components): void
+    {
+        /** @var array<string, Response|Reference> $responses */
+        $responses = [];
+        foreach ($operation->responses ?? [] as $response) {
+            if ($response instanceof Response && $response->code !== null) {
+                $responses[(string) $response->code] = $response;
+            }
+        }
+
+        // Every route can fail authentication; `POST /api/login` produces its
+        // own 401 ("Credentials not match") but the same envelope.
+        $responses['401'] = new Reference('responses', 'Unauthorized', $components);
+
+        $isPublic = $operation->security === [];
+        if (! $isPublic) {
+            $responses['403'] = new Reference('responses', 'Forbidden', $components);
+        }
+
+        if ($this->hasPathParameters($operation)) {
+            $responses['404'] = new Reference('responses', 'NotFound', $components);
+        }
+
+        if ($this->acceptsInput($operation)) {
+            $responses['422'] = new Reference('responses', 'ValidationError', $components);
+        }
+
+        $operation->responses = array_values($responses);
+
+        $this->documentBinaryDownloads($operation, $path);
+    }
+
+    private function hasPathParameters(Operation $operation): bool
+    {
+        foreach ($operation->parameters as $parameter) {
+            if ($parameter instanceof Parameter && $parameter->in === 'path') {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function acceptsInput(Operation $operation): bool
+    {
+        if ($operation->requestBodyObject !== null) {
+            return true;
+        }
+
+        foreach ($operation->parameters as $parameter) {
+            if ($parameter instanceof Parameter && $parameter->in === 'query') {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Both endpoints stream a file; Scramble has no return type to infer from.
+     */
+    private function documentBinaryDownloads(Operation $operation, string $path): void
+    {
+        if ($operation->method !== 'get') {
+            return;
+        }
+
+        $path = ltrim($path, '/');
+
+        if ($path === 'tickets/{ticket}/attachments/{attachment}') {
+            $operation->responses = $this->withoutSuccessResponse($operation->responses ?? []);
+            $operation->addResponse(
+                Response::make(200)
+                    ->setDescription('The attachment bytes. The concrete `Content-Type` comes from the stored file (image/jpeg, image/png, application/pdf, otherwise application/octet-stream).')
+                    ->setContent('application/octet-stream', $this->binary()),
+            );
+
+            return;
+        }
+
+        if ($path === 'hardware/{hardware}/audits/export') {
+            $operation->responses = $this->withoutSuccessResponse($operation->responses ?? []);
+            $operation->addResponse(
+                Response::make(200)
+                    ->setDescription('Audit trail export. `?format=xlsx` (default) or `?format=csv`.')
+                    ->setContent('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', $this->binary())
+                    ->setContent('text/csv', $this->binary()),
+            );
+        }
+    }
+
+    /**
+     * @param  array<int, Response|Reference>  $responses
+     * @return array<int, Response|Reference>
+     */
+    private function withoutSuccessResponse(array $responses): array
+    {
+        return array_values(array_filter(
+            $responses,
+            fn ($response): bool => ! ($response instanceof Response && $response->code === 200),
+        ));
+    }
+
+    private function string(string $description): StringType
+    {
+        $type = new StringType;
+        $type->setDescription($description);
+
+        return $type;
+    }
+
+    private function binary(): Schema
+    {
+        $type = new StringType;
+        $type->format('binary');
+
+        return Schema::fromType($type);
+    }
+}

@@ -1,0 +1,85 @@
+<?php
+
+use Dedoc\Scramble\Http\Middleware\RestrictedDocsAccess;
+use Dedoc\Scramble\OpenApiVersion;
+use Dedoc\Scramble\SecurityDocumentation\MiddlewareAuthSecurityStrategy;
+use Dedoc\Scramble\Support\Generator\SecurityScheme;
+
+return [
+    /*
+     * Every endpoint under `/api` is part of the machine-readable contract
+     * (issue #2142). `routes/api.php` is the single source of the route list;
+     * the exported document is committed at `docs/api/openapi.json` and a CI
+     * drift check keeps the two in sync.
+     */
+    'api_path' => 'api',
+
+    'api_domain' => null,
+
+    'export_path' => 'docs/api/openapi.json',
+
+    /*
+     * Scramble 0.13.x only emits OpenAPI 3.1 (the owner decision on #2142
+     * pinned 3.1 rather than falling back to Scribe/3.0.3). The Dart-model
+     * acceptance criterion is proved by a smoke test over this file, not by a
+     * live codegen download in CI.
+     */
+    'openapi_version' => OpenApiVersion::V3_1,
+
+    'info' => [
+        'version' => env('API_VERSION', '1.0.0'),
+        'description' => 'Health Dashboard API. Authenticate with `POST /api/login` and send the returned token as `Authorization: Bearer <token>`. '
+            .'Read and write access are separate token abilities; see `docs/agents/api-auth.md`. '
+            .'The error envelope is documented by the `ErrorResponse` component: validation failures (422) carry `errors`, '
+            .'while 401/403 responses carry only `message`.',
+    ],
+
+    'ui' => [
+        'title' => null,
+    ],
+
+    'dev_tools' => [
+        'enabled' => false,
+    ],
+
+    'renderer' => 'elements',
+
+    'renderers' => [
+        'elements' => [
+            'view' => 'scramble::docs',
+            'theme' => 'light',
+        ],
+    ],
+
+    'servers' => null,
+
+    'enum_cases_description_strategy' => 'description',
+
+    'enum_cases_names_strategy' => false,
+
+    'enum_cases_auto_description_strategy' => false,
+
+    'flatten_deep_query_parameters' => true,
+
+    'middleware' => [
+        'web',
+        RestrictedDocsAccess::class,
+    ],
+
+    'extensions' => [],
+
+    /*
+     * Document bearer auth from the route middleware itself. `auth:sanctum`
+     * matches the `auth:*` pattern, so every authenticated group gets the
+     * scheme and `POST /api/login` is marked public.
+     */
+    'security_strategy' => [
+        MiddlewareAuthSecurityStrategy::class,
+        [
+            'middleware' => ['auth', 'auth:*'],
+            'scheme' => SecurityScheme::http('bearer')
+                ->as('bearerAuth')
+                ->setDescription('Sanctum personal access token: send `Authorization: Bearer <token>`. Mint one with `POST /api/login`.'),
+        ],
+    ],
+];
