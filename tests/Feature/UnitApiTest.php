@@ -383,7 +383,12 @@ class UnitApiTest extends TestCase
      */
     public function test_user_cannot_delete_unit_with_accounts(): void
     {
-        ['unit' => $unit] = $this->createUserWithUnit(['organization']);
+        // The caller must be the account created by the helper, not
+        // `User::first()`: Postgres seq scan has no ORDER BY and dead tuples
+        // from earlier tests leave holes, so the second account below can come
+        // first. A staff account holds no unit, which turned the expected 422
+        // into a 403 (PHP 8.6 job, PR #2166).
+        ['unit' => $unit, 'user' => $user] = $this->createUserWithUnit(['organization']);
         $target = Unit::create(['name' => 'Assigned', 'parent_id' => $unit->id]);
         $staff = User::factory()->create();
         DB::table('user_units')->insert([
@@ -392,7 +397,6 @@ class UnitApiTest extends TestCase
             'role' => 'staff',
             'is_primary' => true,
         ]);
-        $user = User::first();
         $token = $this->createApiToken($user, ['units:read', 'units:write']);
 
         $response = $this->apiDelete("/api/units/{$target->id}", $token);
