@@ -265,6 +265,16 @@ class OpenApiSpecTest extends TestCase
         $this->assertArrayNotHasKey('x-required-permissions', $login);
     }
 
+    public function test_login_abilities_are_documented_as_a_string_array(): void
+    {
+        $abilities = $this->paths()['/login']['post']['responses']['200']['content']['application/json']['schema']['properties']['abilities'] ?? null;
+
+        $this->assertIsArray($abilities);
+        $this->assertSame('array', $abilities['type'] ?? null);
+        $this->assertSame('string', $abilities['items']['type'] ?? null);
+        $this->assertArrayNotHasKey('prefixItems', $abilities, 'The abilities are per-user, not a fixed tuple.');
+    }
+
     public function test_bearer_authentication_is_the_security_scheme(): void
     {
         $spec = $this->spec();

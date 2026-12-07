@@ -139,7 +139,7 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
                 'is_primary' => filter_var($unit->pivot->getAttribute('is_primary'), FILTER_VALIDATE_BOOLEAN),
             ])->values(),
         ]);
-    });
+    })->name('api.me');
 
     // API logout — revoke ONLY the caller's current token (Issue #1071).
     //

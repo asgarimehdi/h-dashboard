@@ -148,6 +148,40 @@ final class ApiContractTransformer implements DocumentTransformer
 
         $this->documentBinaryDownloads($operation, $path);
         $this->pinZabbixItemIdSchemas($operation, $path);
+        $this->pinLoginAbilitiesSchema($operation, $path);
+    }
+
+    /**
+     * #2137 made `POST /login` return the caller's abilities next to the token.
+     * Scramble infers that array from `getApiTokenAbilities()`, which builds it
+     * at runtime, and serialises the shape it happened to see as a fixed
+     * `prefixItems` tuple (e.g. `["reports:read","notifications:write"]`) —
+     * wrong for every other user and a source of export drift between a seeded
+     * local database and CI. Pin it to "array of strings"; the values are
+     * per-user and documented by `/me` and the ability table.
+     */
+    private function pinLoginAbilitiesSchema(Operation $operation, string $path): void
+    {
+        if ($operation->method !== 'post' || ltrim($path, '/') !== 'login') {
+            return;
+        }
+
+        foreach ($operation->responses ?? [] as $response) {
+            if (! $response instanceof Response || $response->code !== 200) {
+                continue;
+            }
+
+            $schema = $response->getContent('application/json');
+
+            if (! $schema instanceof Schema || ! $schema->type instanceof ObjectType) {
+                continue;
+            }
+
+            $abilities = new ArrayType;
+            $abilities->setItems(new StringType);
+
+            $schema->type->addProperty('abilities', $abilities);
+        }
     }
 
     /**
