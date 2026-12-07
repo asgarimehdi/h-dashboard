@@ -47,6 +47,8 @@ class DiseaseMapController extends Controller
      * Cached under `disease_maps` for 60 minutes; every disease-domain model
      * write bumps the namespace (Task 6), so a stale range is unreachable
      * rather than served.
+     *
+     * @response array{cases: int, population: int|null, rate: float|null}
      */
     public function stats(DiseasePeriodRequest $request, DiseaseAggregationService $aggregation): JsonResponse
     {
@@ -80,6 +82,8 @@ class DiseaseMapController extends Controller
      * The GeoJSON layer: region choropleth below the zoom switch, unit markers
      * above it. Cached under `disease_maps`; the mode and bbox are part of the
      * key so a viewport never serves another viewport's payload.
+     *
+     * @response array{type: string, features: list<array<string, mixed>>, meta: array{level: string, zoom_switch: int, classes: int, breaks: list<float>, fallback_provinces: int, unmapped_cases: int}}
      */
     public function map(DiseaseMapRequest $request, DiseaseMapService $service): JsonResponse
     {

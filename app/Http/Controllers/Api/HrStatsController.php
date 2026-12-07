@@ -252,6 +252,8 @@ class HrStatsController extends Controller
     /**
      * GET /api/hr/personnel/{n_code} — personnel detail; PII fields only for
      * `kargozini|manage_personnel` readers (#1802).
+     *
+     * @response array{data: Person}
      */
     public function personDetail(UnitScopedRequest $request, string $nCode): JsonResponse
     {
