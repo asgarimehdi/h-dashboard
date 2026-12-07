@@ -37,7 +37,10 @@ use Illuminate\Support\Facades\DB;
  *  - The per-method status rule is preserved exactly:
  *      accept  — locked status equals the status that was read, and that
  *                status is one of `created`/`forwarded`;
- *      complete — locked status is `accepted`.
+ *      complete — locked status is `accepted`;
+ *      reject  — locked status is one of `Ticket::OPEN_STATUSES` (#1609);
+ *      forward — only the closed guard (#929); no status rule, matching the
+ *                two single-ticket web paths it replaces.
  *  - The service never calls `auth()`, `session()` or `Storage`. The actor id
  *    is a parameter (#836); the adapters keep permission checks, request
  *    validation, scoped reads, file storage and user-facing messages.
