@@ -227,7 +227,7 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
             'expires_at' => $newExpiresAt->toIso8601ZuluString(),
             'expires_in' => $expiration * 60,
         ]);
-    });
+    })->name('api.token.refresh');
 
     // Unit API routes — ability:units:read (Issue #690)
     Route::middleware(['ability:units:read', 'role_or_permission:organization'])->group(function () {
