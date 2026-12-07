@@ -86,6 +86,28 @@ class HardwareController extends Controller
 
     public function index(UnitScopedRequest $request): array
     {
+        // Issue #2152: `search[]=x` used to blow up inside the typed filter
+        // scopes (TypeError) and `sort_dir[]=x` inside strtolower(), both 500s.
+        // This is the same failure mode #1777 fixed on PersonController; the
+        // hardware list was missed. `sort_by` stays unvalidated on purpose: an
+        // unknown value already falls back to `id` and never reaches orderBy(),
+        // so rejecting it would be a contract change.
+        $request->validate([
+            'search' => ['sometimes', 'nullable', 'string'],
+            'type' => ['sometimes', 'nullable', 'string'],
+            'os' => ['sometimes', 'nullable', 'string'],
+            'cpu' => ['sometimes', 'nullable', 'string'],
+            'ram' => ['sometimes', 'nullable', 'string'],
+            'hdd' => ['sometimes', 'nullable', 'string'],
+            'shutdown' => ['sometimes', 'nullable', 'string'],
+            'net_type' => ['sometimes', 'nullable', 'string'],
+            'mark' => ['sometimes', 'nullable', 'string'],
+            'person' => ['sometimes', 'nullable', 'string'],
+            'unit' => ['sometimes', 'nullable', 'string'],
+            'semat' => ['sometimes', 'nullable', 'string'],
+            'sort_dir' => ['sometimes', 'nullable', 'string'],
+        ]);
+
         $accessibleIds = $request->accessibleIds();
 
         // Issue #1015: no SELECT DISTINCT here. The join key `persons.n_code` is
