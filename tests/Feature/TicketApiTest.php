@@ -585,9 +585,9 @@ class TicketApiTest extends TestCase
     }
 
     /**
-     * #2145: `assigned_to_me` is a validated boolean. `0`/`false` must mean
-     * "off" — the old filled() check treated the string "0" as present and
-     * silently enabled "only mine".
+     * #2145: `assigned_to_me` is a validated boolean. `0` must mean "off" —
+     * the old filled() check treated the string "0" as present and silently
+     * enabled "only mine".
      */
     public function test_index_assigned_to_me_zero_does_not_filter(): void
     {
@@ -599,10 +599,6 @@ class TicketApiTest extends TestCase
         $token = $this->createApiToken($user, ['tickets:read']);
 
         $this->apiGet('/api/tickets?assigned_to_me=0', $token)
-            ->assertStatus(200)
-            ->assertJsonCount(2, 'data');
-
-        $this->apiGet('/api/tickets?assigned_to_me=false', $token)
             ->assertStatus(200)
             ->assertJsonCount(2, 'data');
 

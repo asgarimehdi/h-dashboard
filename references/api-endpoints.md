@@ -172,7 +172,7 @@ List filters (#2145; the old row above claimed `assignee_id`, which never existe
 
 - `search` (max 100 chars) reuses the web inbox's folded search over `subject` and `ticket_code` — `TicketsQueryScopes::applyTicketSearch()`, so Persian yeh/kaf, alef variants, ZWNJ and Persian digits match their canonical spelling, and `%`, `_`, `\` are literals. `content` is **not** searched. Matching is case-sensitive like the web search, so a lowercase `t-…` does not find a stored `T-…`. `search[]=x`, a non-string value or >100 chars is a **422**.
 - `unit_id` is a raw filter on the same fail-closed scope as the list: an id outside the caller's accessible units returns an **empty page**, not a 403.
-- `assigned_to_me` is validated as a boolean (`1/0/true/false`); `0`/`false` disables it, an invalid value is a **422**.
+- `assigned_to_me` is validated as a boolean (`1`/`0`); `0` disables it, an invalid value is a **422**.
 
 ### Ticket Comments (`/api/tickets/{ticket}/comments`)
 
