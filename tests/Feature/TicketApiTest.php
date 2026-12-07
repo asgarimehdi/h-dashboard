@@ -283,6 +283,13 @@ class TicketApiTest extends TestCase
     public function test_ticket_write_responses_expose_actor_names(): void
     {
         ['user' => $user, 'unit' => $unit] = $this->createUserWithReceivingUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+        // #2139: the caller's own unit is no longer a valid destination (the
+        // store endpoint rejects it, matching the web picker). Target a child
+        // of the caller's unit: still inside both the creator's and the
+        // assignee's accessible scope (descendants are included), so the
+        // update/assign/accept/complete writes this test exercises stay valid.
+        $target = Unit::create(['name' => 'Actor Target', 'parent_id' => $unit->id]);
+        $target->update(['is_active' => true, 'can_receive_tickets' => true]);
         $assignee = $this->createSecondUserInUnit($unit);
 
         $creatorName = trim($user->person->f_name.' '.$user->person->l_name);
@@ -290,7 +297,7 @@ class TicketApiTest extends TestCase
         $assigneeToken = $this->createApiToken($assignee, ['tickets:read', 'tickets:write']);
 
         $created = $this->apiPost('/api/tickets', [
-            'subject' => 'Names', 'content' => 'Body', 'priority' => 'normal', 'unit_id' => $unit->id,
+            'subject' => 'Names', 'content' => 'Body', 'priority' => 'normal', 'unit_id' => $target->id,
         ], $creatorToken);
         $created->assertStatus(201)
             ->assertJsonPath('data.user.name', $creatorName)
