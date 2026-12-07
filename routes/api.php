@@ -271,41 +271,28 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
         });
     });
 
-    // Ticket API routes — reads: ability:tickets:read (Issue #690)
-    //
-    // Issue #895: the six write routes used to sit INSIDE this group, and
-    // nested middleware is AND. `getApiTokenAbilities()` grants `tickets:read`
-    // only from `view_assigned_tickets|view_all_tickets`, so the `user` role —
-    // which holds `create_ticket` alone — minted a token that could satisfy
-    // `abilities:tickets:write` and never `ability:tickets:read`, and every
-    // write 403'd with "Invalid ability provided." while the same account
-    // worked on the web UI (`routes/web.php` gates `tickets/new` on
-    // `create_ticket` alone). The writes have their own group below.
-    //
-    // Only the redundant read ability came off. Every `permission:*` gate stays
-    // exactly where it was, so no write becomes newly permitted — and each
-    // handler is `UnitScopedRequest`-based and re-checks the unit itself.
-    Route::middleware('ability:tickets:read')->group(function () {
-        Route::get('/tickets', [TicketController::class, 'index'])
-            ->middleware('role_or_permission:view_assigned_tickets|view_all_tickets');
-        Route::get('/tickets/{ticket}', [TicketController::class, 'show'])
-            ->middleware('role_or_permission:view_assigned_tickets|view_all_tickets');
-        // Issue #1276 — the web download route sits behind `unit_context`,
-        // which redirects a token-only (sessionless) request to
-        // `/select-context`, so the app gets its own authenticated route.
-        Route::get('/tickets/{ticket}/attachments/{attachment}', [TicketAttachmentController::class, 'show'])
-            ->middleware('role_or_permission:view_assigned_tickets|view_all_tickets')
-            ->name('api.tickets.attachments.download');
-    });
-
     // Ticket API writes — abilities:tickets:write, no read ability required
     // (issue #895). Every `permission:*` gate is unchanged from before.
+    //
+    // #2139: this group is registered BEFORE the read group below on purpose.
+    // `GET /tickets/target-units` and `GET /tickets/meta` would otherwise be
+    // swallowed by the earlier `GET /tickets/{ticket}` wildcard — the `user`
+    // role would get a 403 from the read gate and an admin a 404 from implicit
+    // binding, and neither route would ever reach its handler. `assignees` has
+    // an extra segment and does not collide. The write verbs on `/tickets/{ticket}`
+    // are unaffected because they match different methods than the read GET.
     Route::middleware('abilities:tickets:write')->group(function () {
+        Route::get('/tickets/target-units', [TicketController::class, 'targetUnits'])
+            ->middleware('permission:create_ticket');
+        Route::get('/tickets/meta', [TicketController::class, 'meta'])
+            ->middleware('permission:create_ticket');
         Route::post('/tickets', [TicketController::class, 'store'])
             ->middleware('permission:create_ticket');
         Route::put('/tickets/{ticket}', [TicketController::class, 'update'])
             ->middleware('permission:manage_unit_tickets');
         Route::delete('/tickets/{ticket}', [TicketController::class, 'destroy'])
+            ->middleware('permission:manage_unit_tickets');
+        Route::get('/tickets/{ticket}/assignees', [TicketController::class, 'assignees'])
             ->middleware('permission:manage_unit_tickets');
         Route::post('/tickets/{ticket}/assign', [TicketController::class, 'assign'])
             ->middleware('permission:manage_unit_tickets');
@@ -323,6 +310,33 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
         Route::post('/tickets/{ticket}/attachments', [TicketAttachmentController::class, 'store'])
             ->middleware('permission:manage_unit_tickets')
             ->name('api.tickets.attachments.store');
+    });
+
+    // Ticket API routes — reads: ability:tickets:read (Issue #690)
+    //
+    // Issue #895: the six write routes used to sit INSIDE this group, and
+    // nested middleware is AND. `getApiTokenAbilities()` grants `tickets:read`
+    // only from `view_assigned_tickets|view_all_tickets`, so the `user` role —
+    // which holds `create_ticket` alone — minted a token that could satisfy
+    // `abilities:tickets:write` and never `ability:tickets:read`, and every
+    // write 403'd with "Invalid ability provided." while the same account
+    // worked on the web UI (`routes/web.php` gates `tickets/new` on
+    // `create_ticket` alone). The writes have their own group above.
+    //
+    // Only the redundant read ability came off. Every `permission:*` gate stays
+    // exactly where it was, so no write becomes newly permitted — and each
+    // handler is `UnitScopedRequest`-based and re-checks the unit itself.
+    Route::middleware('ability:tickets:read')->group(function () {
+        Route::get('/tickets', [TicketController::class, 'index'])
+            ->middleware('role_or_permission:view_assigned_tickets|view_all_tickets');
+        Route::get('/tickets/{ticket}', [TicketController::class, 'show'])
+            ->middleware('role_or_permission:view_assigned_tickets|view_all_tickets');
+        // Issue #1276 — the web download route sits behind `unit_context`,
+        // which redirects a token-only (sessionless) request to
+        // `/select-context`, so the app gets its own authenticated route.
+        Route::get('/tickets/{ticket}/attachments/{attachment}', [TicketAttachmentController::class, 'show'])
+            ->middleware('role_or_permission:view_assigned_tickets|view_all_tickets')
+            ->name('api.tickets.attachments.download');
     });
 
     // Ticket Comments — reads: ability:tickets:read (Issue #690)

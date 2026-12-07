@@ -5,6 +5,7 @@ namespace App\Rules;
 use App\Models\Unit;
 use Closure;
 use Illuminate\Contracts\Validation\ValidationRule;
+use Illuminate\Database\Eloquent\Builder;
 
 /**
  * The destination unit of a ticket — for both `tickets.create::saveTicket()`
@@ -25,6 +26,23 @@ use Illuminate\Contracts\Validation\ValidationRule;
  */
 class TicketTargetUnit implements ValidationRule
 {
+    /**
+     * The one destination predicate (#2139): a unit may receive a ticket when
+     * it BOTH accepts tickets and is active.
+     *
+     * `GET /api/tickets/target-units` builds its picker from this exact query,
+     * so the list and the validator cannot drift apart. Do not inline the two
+     * flags anywhere else — call this method.
+     *
+     * @return Builder<Unit>
+     */
+    public static function eligibleUnits(): Builder
+    {
+        return Unit::query()
+            ->where('can_receive_tickets', true)
+            ->where('is_active', true);
+    }
+
     public function validate(string $attribute, mixed $value, Closure $fail): void
     {
         // Absence is `required`'s job, not ours — do not double-report it.
@@ -40,13 +58,15 @@ class TicketTargetUnit implements ValidationRule
             return;
         }
 
-        if (! $unit->can_receive_tickets) {
-            $fail('این واحد امکان دریافت تیکت ندارد.');
+        // Re-run the shared predicate (one definition) instead of copying its
+        // two flags here; the per-flag messages below keep the 422 contract.
+        if (! self::eligibleUnits()->whereKey($unit->getKey())->exists()) {
+            if (! $unit->can_receive_tickets) {
+                $fail('این واحد امکان دریافت تیکت ندارد.');
 
-            return;
-        }
+                return;
+            }
 
-        if (! $unit->is_active) {
             $fail('این واحد غیرفعال است.');
         }
     }

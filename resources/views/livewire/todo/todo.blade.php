@@ -223,7 +223,7 @@ return new class extends Component
                 ->get()
                 ->map(function ($ticket) {
                     $priorityColors = ['urgent' => '#ef4444', 'normal' => '#f59e0b', 'low' => '#6b7280'];
-                    $priorityLabels = ['urgent' => 'فوری', 'normal' => 'عادی', 'low' => 'کم‌اهمیت'];
+                    $priorityLabels = Ticket::PRIORITY_LABELS;
 
                     return [
                         'id' => 'ticket-'.$ticket->id,

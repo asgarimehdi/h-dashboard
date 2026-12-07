@@ -51,9 +51,9 @@ test.describe('tickets inbox', () => {
     const firstRow = page.locator('table tbody tr').first();
     // creator + ticket code shown in the first data cell
     await expect(firstRow).toContainText(/#TCK-|#[A-Z0-9-]+/);
-    // priority badges: فوری / معمولی / کم‌اهمیت
+    // priority badges: فوری / عادی / کم‌اهمیت
     const rowText = await firstRow.innerText();
-    const hasPriority = /فوری|معمولی|کم‌اهمیت/.test(rowText);
+    const hasPriority = /فوری|عادی|کم‌اهمیت/.test(rowText);
     expect(hasPriority).toBe(true);
   });
 });

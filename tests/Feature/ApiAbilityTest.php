@@ -284,6 +284,11 @@ class ApiAbilityTest extends TestCase
 
         // #1523: the destination must be active and receiving.
         $unit->update(['is_active' => true, 'can_receive_tickets' => true]);
+        // #2139: the caller's own unit is rejected; use a different eligible
+        // unit — exactly the case a `user`-role token could not discover
+        // before `GET /api/tickets/target-units` existed.
+        $target = Unit::factory()->create();
+        $target->update(['is_active' => true, 'can_receive_tickets' => true]);
 
         $token = $user->createToken('flutter-app', $user->getApiTokenAbilities())->plainTextToken;
 
@@ -294,7 +299,7 @@ class ApiAbilityTest extends TestCase
             'subject' => 'Created by a user-role token',
             'content' => 'Body',
             'priority' => 'normal',
-            'unit_id' => $unit->id,
+            'unit_id' => $target->id,
         ], $token)->assertCreated();
     }
 
@@ -325,10 +330,16 @@ class ApiAbilityTest extends TestCase
     /**
      * Lifting `ability:tickets:read` off the write group makes five ticket
      * handlers and one comment handler reachable by a token that previously
-     * could not reach them at all. Each one is `UnitScopedRequest`-based and
-     * re-checks the unit itself, so a foreign `unit_id` must still be rejected
-     * — this block pins that, because a request shape that was previously
+     * could not reach them at all. Each of `assign`/`accept`/`complete` and
+     * comment-store is `UnitScopedRequest`-based and re-checks the unit
+     * itself, so a foreign `unit_id`/ticket must still be rejected — this
+     * block pins that, because a request shape that was previously
      * impossible is exactly where a fail-open scope check would hide.
+     *
+     * `store` is the deliberate exception (#2139): it no longer scope-checks
+     * the destination, because ticket forwarding is cross-unit by design
+     * (#818) and `target-units` must agree with it. That contract is pinned
+     * by `test_ticket_store_allows_foreign_eligible_unit_with_write_only_ability`.
      *
      * The token is minted from `getApiTokenAbilities()` (what login issues) and
      * carries only `tickets:write` — never `tickets:read`.
@@ -365,30 +376,27 @@ class ApiAbilityTest extends TestCase
         ], $overrides));
     }
 
-    public function test_ticket_store_rejects_foreign_unit_with_write_only_ability(): void
+    public function test_ticket_store_allows_foreign_eligible_unit_with_write_only_ability(): void
     {
         ['user' => $user, 'token' => $token] = $this->createTicketWriterInOwnUnit();
         $foreignUnit = Unit::factory()->create();
-        // #1523: eligibility runs before scope — the foreign unit must be a
-        // valid destination so the 403 under test is the scope rejection.
+        // #1523: the foreign unit must be a valid destination.
         $foreignUnit->update(['is_active' => true, 'can_receive_tickets' => true]);
 
+        // #2139: cross-unit referral is intentional (#818); a write-only token
+        // that reaches the handler may target any eligible unit. It must still
+        // be the eligibility rule — not the ability gate — that decides.
         $this->apiPost('/api/tickets', [
             'subject' => 'Foreign unit',
             'content' => 'Body',
             'priority' => 'normal',
             'unit_id' => $foreignUnit->id,
         ], $token)
-            ->assertForbidden()
-            // 'Unit not accessible.' is the SCOPE check. Sanctum's ability gate
-            // answers 'Invalid ability provided.' instead, so this message is
-            // what proves the request reached the handler at all — a bare 403
-            // would still pass while the ability gate rejected it earlier, and
-            // the assertion would pin nothing.
-            ->assertJson(['message' => 'Unit not accessible.']);
+            ->assertCreated()
+            ->assertJsonPath('data.unit.id', $foreignUnit->id);
 
-        $this->assertDatabaseMissing('tickets', ['subject' => 'Foreign unit']);
-        $this->assertSame(0, Ticket::count());
+        $this->assertDatabaseHas('tickets', ['subject' => 'Foreign unit', 'unit_id' => $foreignUnit->id]);
+        $this->assertSame(1, Ticket::count());
         $this->assertNotNull($user->id);
     }
 

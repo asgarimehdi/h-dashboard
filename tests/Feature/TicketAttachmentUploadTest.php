@@ -262,8 +262,10 @@ class TicketAttachmentUploadTest extends TestCase
 
     public function test_create_accepts_files_and_attaches_them_to_the_created_activity(): void
     {
-        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['create_ticket']);
-        $unit->update(['is_active' => true, 'can_receive_tickets' => true]);
+        ['user' => $user] = $this->createUserWithUnit(['create_ticket']);
+        // #2139: the store endpoint rejects the caller's own unit (same rule
+        // as the web picker), so target a distinct eligible unit.
+        $target = Unit::factory()->create(['is_active' => true, 'can_receive_tickets' => true]);
 
         $token = $this->createApiToken($user, ['tickets:write']);
 
@@ -271,7 +273,7 @@ class TicketAttachmentUploadTest extends TestCase
             'subject' => 'خرابی دستگاه',
             'content' => 'عکس خرابی پیوست شد',
             'priority' => 'normal',
-            'unit_id' => $unit->id,
+            'unit_id' => $target->id,
             'files' => [
                 UploadedFile::fake()->create('damage.jpg', 10, 'image/jpeg'),
                 UploadedFile::fake()->create('report.pdf', 10, 'application/pdf'),
@@ -307,8 +309,10 @@ class TicketAttachmentUploadTest extends TestCase
 
     public function test_create_rejects_more_than_five_files(): void
     {
-        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['create_ticket']);
-        $unit->update(['is_active' => true, 'can_receive_tickets' => true]);
+        ['user' => $user] = $this->createUserWithUnit(['create_ticket']);
+        // #2139: the store endpoint rejects the caller's own unit (same rule
+        // as the web picker), so target a distinct eligible unit.
+        $target = Unit::factory()->create(['is_active' => true, 'can_receive_tickets' => true]);
 
         $files = [];
         for ($i = 0; $i < 6; $i++) {
@@ -321,7 +325,7 @@ class TicketAttachmentUploadTest extends TestCase
             'subject' => 'تیکت بیش از حد پیوست',
             'content' => 'شش فایل',
             'priority' => 'normal',
-            'unit_id' => $unit->id,
+            'unit_id' => $target->id,
             'files' => $files,
         ], $token)
             ->assertUnprocessable()
@@ -334,8 +338,10 @@ class TicketAttachmentUploadTest extends TestCase
 
     public function test_create_rejects_a_disallowed_file_type(): void
     {
-        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['create_ticket']);
-        $unit->update(['is_active' => true, 'can_receive_tickets' => true]);
+        ['user' => $user] = $this->createUserWithUnit(['create_ticket']);
+        // #2139: the store endpoint rejects the caller's own unit (same rule
+        // as the web picker), so target a distinct eligible unit.
+        $target = Unit::factory()->create(['is_active' => true, 'can_receive_tickets' => true]);
 
         $token = $this->createApiToken($user, ['tickets:write']);
 
@@ -343,7 +349,7 @@ class TicketAttachmentUploadTest extends TestCase
             'subject' => 'فایل غیرمجاز',
             'content' => 'پیوست غیرمجاز',
             'priority' => 'normal',
-            'unit_id' => $unit->id,
+            'unit_id' => $target->id,
             'files' => [
                 UploadedFile::fake()->create('shell.php', 4, 'text/x-php'),
             ],
@@ -357,8 +363,10 @@ class TicketAttachmentUploadTest extends TestCase
 
     public function test_create_rejects_an_oversized_file(): void
     {
-        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['create_ticket']);
-        $unit->update(['is_active' => true, 'can_receive_tickets' => true]);
+        ['user' => $user] = $this->createUserWithUnit(['create_ticket']);
+        // #2139: the store endpoint rejects the caller's own unit (same rule
+        // as the web picker), so target a distinct eligible unit.
+        $target = Unit::factory()->create(['is_active' => true, 'can_receive_tickets' => true]);
 
         $token = $this->createApiToken($user, ['tickets:write']);
 
@@ -366,7 +374,7 @@ class TicketAttachmentUploadTest extends TestCase
             'subject' => 'فایل بزرگ',
             'content' => 'پیوست بزرگ',
             'priority' => 'normal',
-            'unit_id' => $unit->id,
+            'unit_id' => $target->id,
             'files' => [
                 UploadedFile::fake()->create('big.pdf', 6000, 'application/pdf'),
             ],

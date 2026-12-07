@@ -75,6 +75,18 @@ class TicketApiTest extends TestCase
         return ['user' => $user, 'unit' => $unit];
     }
 
+    /**
+     * #2139: a destination that is NOT the caller's own unit (the web picker
+     * and `store()` both reject that) but is a valid ticket target.
+     */
+    protected function createReceivingUnit(): Unit
+    {
+        $unit = Unit::factory()->create();
+        $unit->update(['is_active' => true, 'can_receive_tickets' => true]);
+
+        return $unit;
+    }
+
     public function test_unauthenticated_user_cannot_access_tickets(): void
     {
         $response = $this->getJson('/api/tickets');
@@ -271,6 +283,13 @@ class TicketApiTest extends TestCase
     public function test_ticket_write_responses_expose_actor_names(): void
     {
         ['user' => $user, 'unit' => $unit] = $this->createUserWithReceivingUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+        // #2139: the caller's own unit is no longer a valid destination (the
+        // store endpoint rejects it, matching the web picker). Target a child
+        // of the caller's unit: still inside both the creator's and the
+        // assignee's accessible scope (descendants are included), so the
+        // update/assign/accept/complete writes this test exercises stay valid.
+        $target = Unit::create(['name' => 'Actor Target', 'parent_id' => $unit->id]);
+        $target->update(['is_active' => true, 'can_receive_tickets' => true]);
         $assignee = $this->createSecondUserInUnit($unit);
 
         $creatorName = trim($user->person->f_name.' '.$user->person->l_name);
@@ -278,7 +297,7 @@ class TicketApiTest extends TestCase
         $assigneeToken = $this->createApiToken($assignee, ['tickets:read', 'tickets:write']);
 
         $created = $this->apiPost('/api/tickets', [
-            'subject' => 'Names', 'content' => 'Body', 'priority' => 'normal', 'unit_id' => $unit->id,
+            'subject' => 'Names', 'content' => 'Body', 'priority' => 'normal', 'unit_id' => $target->id,
         ], $creatorToken);
         $created->assertStatus(201)
             ->assertJsonPath('data.user.name', $creatorName)
@@ -348,6 +367,16 @@ class TicketApiTest extends TestCase
         };
 
         $token = $this->createApiToken($user, ['tickets:read']);
+
+        // Sanctum stamps `personal_access_tokens.last_used_at` (second
+        // precision) on every authenticated request whose stored value differs
+        // from `now()`. With a live clock and CI's coverage overhead, the
+        // first measured request can cross a second boundary and pick up that
+        // UPDATE while the second does not, so the two counts differ by an
+        // auth write that has nothing to do with the row count (the 9-vs-8
+        // flake). A frozen clock makes the warm-up stamp the token once and
+        // keeps both measurements clean.
+        $this->freezeTime();
 
         $create(1);
         // Warm the route/permission caches so both measured requests share the
@@ -472,14 +501,17 @@ class TicketApiTest extends TestCase
 
     public function test_user_can_create_ticket(): void
     {
-        ['user' => $user, 'unit' => $unit] = $this->createUserWithReceivingUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+        ['user' => $user] = $this->createUserWithReceivingUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+        // #2139: the caller's own unit is rejected (same as the web picker);
+        // a different receiving unit is the valid destination.
+        $target = $this->createReceivingUnit();
 
         $token = $this->createApiToken($user, ['tickets:read', 'tickets:write']);
         $response = $this->apiPost('/api/tickets', [
             'subject' => 'New Ticket',
             'content' => 'Description',
             'priority' => 'normal',
-            'unit_id' => $unit->id,
+            'unit_id' => $target->id,
         ], $token);
 
         // #1189: the created ticket is a detail response, so `content` is present.
@@ -492,14 +524,15 @@ class TicketApiTest extends TestCase
 
     public function test_user_can_create_ticket_with_medium_priority(): void
     {
-        ['user' => $user, 'unit' => $unit] = $this->createUserWithReceivingUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+        ['user' => $user] = $this->createUserWithReceivingUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+        $target = $this->createReceivingUnit();
 
         $token = $this->createApiToken($user, ['tickets:read', 'tickets:write']);
         $response = $this->apiPost('/api/tickets', [
             'subject' => 'Urgent Priority',
             'content' => 'Description',
             'priority' => 'urgent',
-            'unit_id' => $unit->id,
+            'unit_id' => $target->id,
         ], $token);
 
         $response->assertStatus(201)
@@ -584,10 +617,14 @@ class TicketApiTest extends TestCase
     }
 
     /**
-     * #1523: eligibility is not accessibility — a valid destination outside
-     * the caller's scope keeps the existing 403 contract.
+     * #2139 (owner decision): `store()` no longer calls
+     * `assertAccessibleUnit()` for `unit_id`. Eligibility is the only gate, so
+     * an eligible destination outside the caller's scope is accepted — this is
+     * the same cross-unit referral the web picker has always allowed (#818),
+     * and it is what makes `GET /api/tickets/target-units` a usable picker for
+     * a `user`-role token that cannot call `GET /api/units`.
      */
-    public function test_cannot_create_ticket_for_an_eligible_unit_outside_the_scope(): void
+    public function test_can_create_ticket_for_an_eligible_unit_outside_the_scope(): void
     {
         ['user' => $user] = $this->createUserWithUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
         $otherUnit = Unit::create(['name' => 'Elsewhere']);
@@ -601,10 +638,34 @@ class TicketApiTest extends TestCase
             'unit_id' => $otherUnit->id,
         ], $token);
 
-        $response->assertStatus(403)
-            ->assertJson(['message' => 'Unit not accessible.']);
+        $response->assertStatus(201)
+            ->assertJsonPath('data.unit.id', $otherUnit->id);
 
-        $this->assertDatabaseMissing('tickets', ['subject' => 'Out of Scope']);
+        $this->assertDatabaseHas('tickets', ['subject' => 'Out of Scope', 'unit_id' => $otherUnit->id]);
+    }
+
+    /**
+     * #2139: the caller's own unit is rejected, matching the web picker
+     * (`tickets.create`). A caller with no HR unit (`person.u_id = null`) is
+     * unaffected — this test's user always has one.
+     */
+    public function test_cannot_create_ticket_for_the_callers_own_unit(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithReceivingUnit(['create_ticket']);
+
+        $token = $this->createApiToken($user, ['tickets:write']);
+        $response = $this->apiPost('/api/tickets', [
+            'subject' => 'Own Unit',
+            'content' => 'Description',
+            'priority' => 'normal',
+            'unit_id' => $unit->id,
+        ], $token);
+
+        $response->assertStatus(422)
+            ->assertJsonValidationErrors('unit_id')
+            ->assertJsonPath('errors.unit_id.0', 'شما نمی‌توانید به واحد خودتان تیکت ارسال کنید.');
+
+        $this->assertDatabaseMissing('tickets', ['subject' => 'Own Unit']);
     }
 
     /**
@@ -1733,7 +1794,8 @@ class TicketApiTest extends TestCase
 
     public function test_store_accepts_content_at_exactly_max_length(): void
     {
-        ['user' => $user, 'unit' => $unit] = $this->createUserWithReceivingUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+        ['user' => $user] = $this->createUserWithReceivingUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+        $target = $this->createReceivingUnit();
         $content = str_repeat('ا', 20000);
 
         $token = $this->createApiToken($user, ['tickets:read', 'tickets:write']);
@@ -1741,7 +1803,7 @@ class TicketApiTest extends TestCase
             'subject' => 'Boundary',
             'content' => $content,
             'priority' => 'normal',
-            'unit_id' => $unit->id,
+            'unit_id' => $target->id,
         ], $token);
 
         // Proves `max` counts characters, not bytes: 20000 Persian letters

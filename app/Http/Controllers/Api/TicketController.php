@@ -9,12 +9,15 @@ use App\Http\Resources\TicketResource;
 use App\Jobs\SendNotificationJob;
 use App\Models\Attachment;
 use App\Models\Ticket;
+use App\Models\Unit;
 use App\Models\User;
 use App\Rules\TicketTargetUnit;
 use App\Services\ActivityLogService;
 use App\Services\TicketTransitionFailure;
 use App\Services\TicketTransitionService;
 use App\Support\ActorLabel;
+use Closure;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Support\Facades\DB;
@@ -64,6 +67,102 @@ class TicketController extends Controller
      * purpose; hoisting it to a shared class is a follow-up, not this fix.
      */
     private const ACTIVITY_HISTORY_LIMIT = 50;
+
+    /**
+     * #2139: the destination picker for a token that cannot call
+     * `GET /api/units` (a `user`-role token holds `create_ticket` only).
+     *
+     * Eligibility only — the same shared predicate as `TicketTargetUnit`, NOT
+     * the caller's scope — because forwarding is deliberately cross-unit
+     * (#818). The caller's own unit is hidden exactly as the web picker hides
+     * it, and `store()` rejects it for the same reason. The compatibility test
+     * pins that every id this returns is accepted by `POST /api/tickets`.
+     */
+    public function targetUnits(UnitScopedRequest $request): JsonResponse
+    {
+        $ownUnitId = $request->user()->person?->u_id;
+
+        $query = TicketTargetUnit::eligibleUnits();
+
+        if ($ownUnitId) {
+            $query->whereKeyNot($ownUnitId);
+        }
+
+        $units = $query
+            ->orderBy('name')
+            ->get(['id', 'name'])
+            ->map(fn (Unit $unit): array => [
+                'id' => $unit->id,
+                'name' => $unit->name,
+            ])
+            ->values();
+
+        return response()->json(['data' => $units]);
+    }
+
+    /**
+     * #2139: the assignable-user picker for `POST /api/tickets/{ticket}/assign`.
+     *
+     * Membership is `user_units` only (#1830) and the scope is the caller's
+     * (`assign()` checks the same intersection), so a listed id is always
+     * accepted. Person rows are eager-loaded and the display name is built
+     * from `f_name`/`l_name` — never `User::name`, which caches into the
+     * caller's session and costs one query per user.
+     */
+    public function assignees(UnitScopedRequest $request, Ticket $ticket): JsonResponse
+    {
+        $result = $request->assertAccessibleUnit($ticket->unit_id);
+        if ($result !== true) {
+            return $result;
+        }
+
+        $accessibleIds = $request->accessibleIds();
+
+        $users = User::query()
+            ->select(['users.id', 'users.n_code'])
+            ->whereHas('units', fn (Builder $query) => $query->whereIn('units.id', $accessibleIds))
+            // A user row without a Person cannot produce a display name; it is
+            // not a usable assignee either (the name would be a placeholder).
+            ->whereHas('person')
+            ->with(['person:id,n_code,f_name,l_name'])
+            ->orderBy('users.id')
+            ->get()
+            ->map(fn (User $user): array => [
+                'id' => $user->id,
+                'name' => trim($user->person->f_name.' '.$user->person->l_name) ?: 'کاربر بدون پروفایل',
+            ])
+            ->values();
+
+        return response()->json(['data' => $users]);
+    }
+
+    /**
+     * #2139: the canonical priority and status vocabularies with their Persian
+     * labels, so the app does not hard-code either list. Both maps live on the
+     * model, next to the values they label.
+     */
+    public function meta(): JsonResponse
+    {
+        return response()->json([
+            'priorities' => $this->labelOptions(Ticket::PRIORITY_LABELS),
+            'statuses' => $this->labelOptions(Ticket::STATUS_LABELS),
+        ]);
+    }
+
+    /**
+     * @param  array<string, string>  $labels
+     * @return array<int, array{value: string, label: string}>
+     */
+    private function labelOptions(array $labels): array
+    {
+        $options = [];
+
+        foreach ($labels as $value => $label) {
+            $options[] = ['value' => $value, 'label' => $label];
+        }
+
+        return $options;
+    }
 
     public function index(UnitScopedRequest $request): AnonymousResourceCollection
     {
@@ -130,11 +229,25 @@ class TicketController extends Controller
      */
     public function store(UnitScopedRequest $request): JsonResponse
     {
+        $ownUnitId = $request->user()->person?->u_id;
+
         $validated = $request->validate([
             'subject' => 'required|string|max:255',
             'content' => 'required|string|max:20000',
             'priority' => ['required', Rule::in(Ticket::PRIORITIES)],
-            'unit_id' => ['required', 'integer', new TicketTargetUnit],
+            'unit_id' => [
+                'required',
+                'integer',
+                new TicketTargetUnit,
+                // #2139: same rule as the web picker — you cannot open a
+                // ticket on your own unit. Sending to another eligible unit
+                // is intentional and cross-unit (#818).
+                function (string $attribute, mixed $value, Closure $fail) use ($ownUnitId): void {
+                    if ($ownUnitId && (int) $value === (int) $ownUnitId) {
+                        $fail('شما نمی‌توانید به واحد خودتان تیکت ارسال کنید.');
+                    }
+                },
+            ],
             'deadline' => 'nullable|date',
             // #2140: the reporter's only path to send a photo. Same allowlist
             // and 5MB cap as the web create form; a new ticket has no existing
@@ -143,10 +256,10 @@ class TicketController extends Controller
             'files.*' => 'file|mimes:jpg,jpeg,png,pdf,zip,rar|max:5120',
         ]);
 
-        $result = $request->assertAccessibleUnit($validated['unit_id']);
-        if ($result !== true) {
-            return $result;
-        }
+        // #2139: `assertAccessibleUnit()` was removed from this write.
+        // Eligibility (the shared `TicketTargetUnit` rule) is the only gate, so
+        // `GET /api/tickets/target-units` and this endpoint agree: forwarding
+        // is intentionally cross-unit (#818), and the web path never scoped it.
 
         $files = $request->file('files') ?? [];
         unset($validated['files']);
@@ -309,9 +422,11 @@ class TicketController extends Controller
             return response()->json(['message' => 'Assignee is deactivated or does not exist.'], 422);
         }
 
-        // Issue #205: the assignee must belong to the ticket's organizational scope
+        // Issue #205: the assignee must belong to the caller's organizational
+        // scope. #2139: `user_units` is the only source (#1830) — a person's HR
+        // `u_id` is not a grant, and `GET /api/tickets/{ticket}/assignees`
+        // lists exactly this intersection.
         $assigneeUnitIds = $assignee->units()->pluck('units.id')->toArray();
-        $assigneeUnitIds[] = $assignee->person?->u_id;
 
         if (empty(array_intersect($assigneeUnitIds, $request->accessibleIds()))) {
             return response()->json(['message' => 'Assignee is not in an accessible unit.'], 403);
