@@ -520,7 +520,7 @@ class TodoApiTest extends TestCase
         $this->assertGreaterThan($dashboardVersion, $cache->getVersion('dashboard'));
     }
 
-    public function test_todo_list_respects_jalali_date_filtering(): void
+    public function test_todo_list_respects_date_filtering(): void
     {
         ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['calendar']);
 
@@ -706,6 +706,217 @@ class TodoApiTest extends TestCase
         // ConvertEmptyStringsToNull turns `?date=` into null; without a
         // `nullable` rule this becomes a 422 where it is a 200 no-op today.
         $response = $this->apiGet('/api/todos?date=', $token);
+
+        $response->assertStatus(200);
+        $ids = array_column($response->json('data'), 'id');
+        sort($ids);
+        $this->assertSame([$first->id, $second->id], $ids);
+    }
+
+    // --- Issue #2146: inclusive Gregorian from/to window on start_at ---
+
+    public function test_todo_list_filters_by_inclusive_from_to_range(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['calendar']);
+
+        $before = Todo::factory()->create([
+            'unit_id' => $unit->id,
+            'start_at' => '2026-07-14 23:59:59',
+        ]);
+        $fromBoundary = Todo::factory()->create([
+            'unit_id' => $unit->id,
+            'start_at' => '2026-07-15 00:00:00',
+        ]);
+        $middle = Todo::factory()->create([
+            'unit_id' => $unit->id,
+            'start_at' => '2026-08-01 10:00:00',
+        ]);
+        $toBoundary = Todo::factory()->create([
+            'unit_id' => $unit->id,
+            'start_at' => '2026-08-15 23:59:59',
+        ]);
+        $after = Todo::factory()->create([
+            'unit_id' => $unit->id,
+            'start_at' => '2026-08-16 00:00:00',
+        ]);
+
+        $token = $this->createApiToken($user, ['todos:read']);
+
+        // Mid-July to mid-August is the shape of a Persian month split across
+        // two Gregorian months: one request, only the rows inside the window.
+        $response = $this->apiGet('/api/todos?from=2026-07-15&to=2026-08-15', $token);
+
+        $response->assertStatus(200);
+
+        $ids = array_column($response->json('data'), 'id');
+        sort($ids);
+        $expected = [$fromBoundary->id, $middle->id, $toBoundary->id];
+        sort($expected);
+
+        $this->assertSame($expected, $ids);
+        $this->assertNotContains($before->id, $ids);
+        $this->assertNotContains($after->id, $ids);
+    }
+
+    public function test_todo_list_range_filters_on_start_at_only(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['calendar']);
+
+        // Owner decision for #2146: the window means "started inside", not
+        // "overlaps". A multi-day todo that began before `from` stays out even
+        // though it is still live inside the window.
+        Todo::factory()->create([
+            'unit_id' => $unit->id,
+            'start_at' => '2026-07-10 08:00:00',
+            'end_at' => '2026-07-20 17:00:00',
+        ]);
+        $inside = Todo::factory()->create([
+            'unit_id' => $unit->id,
+            'start_at' => '2026-07-15 08:00:00',
+            'end_at' => '2026-08-20 17:00:00',
+        ]);
+
+        $token = $this->createApiToken($user, ['todos:read']);
+
+        $response = $this->apiGet('/api/todos?from=2026-07-15&to=2026-07-20', $token);
+
+        $response->assertStatus(200);
+        $this->assertSame([$inside->id], array_column($response->json('data'), 'id'));
+    }
+
+    public function test_todo_list_rejects_inverted_from_to_range(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['calendar']);
+        $token = $this->createApiToken($user, ['todos:read']);
+
+        foreach (['from=2026-08-15&to=2026-07-15', 'from=2026-07-15&to=2026-07-14'] as $query) {
+            $this->apiGet("/api/todos?{$query}", $token)
+                ->assertStatus(422)
+                ->assertJsonValidationErrors('to');
+        }
+    }
+
+    public function test_todo_list_accepts_maximum_62_day_inclusive_range(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['calendar']);
+
+        $firstDay = Todo::factory()->create([
+            'unit_id' => $unit->id,
+            'start_at' => '2026-01-01 00:00:00',
+        ]);
+        $lastDay = Todo::factory()->create([
+            'unit_id' => $unit->id,
+            'start_at' => '2026-03-03 23:59:59',
+        ]);
+        Todo::factory()->create([
+            'unit_id' => $unit->id,
+            'start_at' => '2026-03-04 00:00:00',
+        ]);
+
+        $token = $this->createApiToken($user, ['todos:read']);
+
+        // 2026-01-01 .. 2026-03-03 is 61 days apart: 62 calendar days counting
+        // both ends, exactly the cap.
+        $response = $this->apiGet('/api/todos?from=2026-01-01&to=2026-03-03', $token);
+
+        $response->assertStatus(200);
+
+        $ids = array_column($response->json('data'), 'id');
+        sort($ids);
+        $expected = [$firstDay->id, $lastDay->id];
+        sort($expected);
+
+        $this->assertSame($expected, $ids);
+    }
+
+    public function test_todo_list_rejects_from_to_range_longer_than_62_days(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['calendar']);
+        $token = $this->createApiToken($user, ['todos:read']);
+
+        // One more day past the cap (2026-03-04 is 63 inclusive days).
+        $this->apiGet('/api/todos?from=2026-01-01&to=2026-03-04', $token)
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('to');
+    }
+
+    public function test_todo_list_rejects_half_supplied_from_to_range(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['calendar']);
+        $token = $this->createApiToken($user, ['todos:read']);
+
+        // Unlike a lone `month`/`year` (documented 200 no-op), a lone bound is
+        // refused rather than silently opening the other end.
+        $this->apiGet('/api/todos?from=2026-07-15', $token)
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('to');
+
+        $this->apiGet('/api/todos?to=2026-08-15', $token)
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('from');
+    }
+
+    public function test_todo_list_rejects_from_to_combined_with_legacy_filters(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['calendar']);
+        $token = $this->createApiToken($user, ['todos:read']);
+
+        // Two start-date windows in one request have no obvious meaning, so the
+        // combination is refused instead of silently ANDed or ignored.
+        $cases = [
+            'from=2026-07-15&to=2026-08-15&date=2026-07-20',
+            'from=2026-07-15&to=2026-08-15&month=7&year=2026',
+            'from=2026-07-15&to=2026-08-15&year=2026',
+            'from=2026-07-15&to=2026-08-15&month=7',
+        ];
+
+        foreach ($cases as $query) {
+            $this->apiGet("/api/todos?{$query}", $token)
+                ->assertStatus(422)
+                ->assertJsonValidationErrors('from');
+        }
+    }
+
+    public function test_todo_list_rejects_non_gregorian_or_non_ymd_range_bounds(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['calendar']);
+        $token = $this->createApiToken($user, ['todos:read']);
+
+        // The legacy `date` filter silently returns 200 with 0 rows for a Jalali
+        // date or a loose format; the new pair must say why instead of looking
+        // like an empty calendar.
+        $bad = ['1405/08/02', '2026-7-5', '26-07-15', '2026-02-30', '2026-13-01', '2026-07-15T00:00:00Z'];
+
+        foreach ($bad as $value) {
+            $encoded = urlencode($value);
+
+            $this->apiGet("/api/todos?from={$encoded}&to=2026-08-15", $token)
+                ->assertStatus(422)
+                ->assertJsonValidationErrors('from');
+
+            $this->apiGet("/api/todos?from=2026-07-15&to={$encoded}", $token)
+                ->assertStatus(422)
+                ->assertJsonValidationErrors('to');
+        }
+    }
+
+    public function test_todo_list_treats_empty_from_to_as_noop(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['calendar']);
+
+        $first = Todo::factory()->create([
+            'unit_id' => $unit->id,
+            'start_at' => '2026-07-15 10:00:00',
+        ]);
+        $second = Todo::factory()->create([
+            'unit_id' => $unit->id,
+            'start_at' => '2026-08-15 10:00:00',
+        ]);
+        $token = $this->createApiToken($user, ['todos:read']);
+
+        // ConvertEmptyStringsToNull + `nullable` keep `?from=&to=` the same
+        // no-op as `?date=` instead of a 422.
+        $response = $this->apiGet('/api/todos?from=&to=', $token);
 
         $response->assertStatus(200);
         $ids = array_column($response->json('data'), 'id');

@@ -3,10 +3,10 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Http\Requests\TodoIndexRequest;
 use App\Http\Requests\UnitScopedRequest;
 use App\Http\Resources\TodoResource;
 use App\Models\Todo;
-use App\Rules\PerPage;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -14,20 +14,13 @@ use Illuminate\Support\Facades\DB;
 
 class TodoController extends Controller
 {
-    public function index(UnitScopedRequest $request): AnonymousResourceCollection
+    public function index(TodoIndexRequest $request): AnonymousResourceCollection
     {
         // Issue #1750: `date`, `month` and `year` used to reach the query
         // builder unvalidated — a garbage `date`/`year` became an invalid
         // Postgres literal (500), and a garbage `month` was silently padded to
-        // `00` (200 with 0 rows). Validate them here, before the query runs.
-        // `nullable` keeps an empty `?date=` the no-op it is today.
-        // `month` must stay numeric-based: the `integer` rule rejects '08'.
-        $validated = $request->validate([
-            'date' => ['sometimes', 'nullable', 'date'],
-            'month' => ['sometimes', 'nullable', 'numeric', 'between:1,12', 'digits_between:1,2'],
-            'year' => ['sometimes', 'nullable', 'numeric', 'between:1,9999'],
-            'per_page' => ['sometimes', new PerPage(100)],
-        ]);
+        // `00` (200 with 0 rows). Validation now lives in TodoIndexRequest.
+        $validated = $request->validated();
 
         $accessibleIds = $request->accessibleIds();
         $userId = $request->user()->id;
@@ -58,6 +51,16 @@ class TodoController extends Controller
             // pair is required, as before. Garbage alone is a 422 above.
             $query->whereMonth('start_at', $validated['month'])
                 ->whereYear('start_at', $validated['year']);
+        }
+
+        // Issue #2146: inclusive Gregorian day window on `start_at` only — the
+        // client converts Persian month boundaries once and sends a single
+        // request. `whereBetween` keeps `todos_start_at_idx` usable, unlike
+        // `whereDate`/`whereYear` which wrap the column. Pair completeness,
+        // ordering, the 62-day cap and the conflict with the legacy filters are
+        // enforced in TodoIndexRequest.
+        if (($range = $request->rangeBounds()) !== null) {
+            $query->whereBetween('start_at', [$range['from'], $range['to']]);
         }
 
         if ($request->filled('is_completed')) {
