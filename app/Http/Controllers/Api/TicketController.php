@@ -14,6 +14,7 @@ use App\Rules\TicketTargetUnit;
 use App\Services\ActivityLogService;
 use App\Services\TicketTransitionFailure;
 use App\Services\TicketTransitionService;
+use App\Support\ActorLabel;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Support\Facades\DB;
@@ -73,9 +74,17 @@ class TicketController extends Controller
 
         $user = $request->user();
 
+        // #2144: actor relations go through ActorLabel so every row carries a
+        // flat display name and a soft-deleted account still resolves (with its
+        // real name + `is_active: false`). Both eager loads are column-bounded
+        // and stay a constant number of queries regardless of the row count.
         $query = Ticket::whereIn('unit_id', $request->accessibleIds())
             ->select(self::TICKET_LIST_COLUMNS)
-            ->with(['unit:id,name', 'user:id,n_code', 'assignee:id,n_code']);
+            ->with([
+                'unit:id,name',
+                'user' => fn ($q) => ActorLabel::eagerLoadActor($q),
+                'assignee' => fn ($q) => ActorLabel::eagerLoadActor($q),
+            ]);
 
         if ($request->filled('status')) {
             $query->where('status', $request->status);
@@ -104,9 +113,10 @@ class TicketController extends Controller
         return response()->json([
             'data' => new TicketDetailResource($ticket->load([
                 'unit:id,name',
-                'user:id,n_code',
-                'assignee:id,n_code',
-                'activities' => fn ($q) => $q->latest('id')->limit(self::ACTIVITY_HISTORY_LIMIT)->with('user:id,n_code'),
+                'user' => fn ($q) => ActorLabel::eagerLoadActor($q),
+                'assignee' => fn ($q) => ActorLabel::eagerLoadActor($q),
+                'activities' => fn ($q) => $q->latest('id')->limit(self::ACTIVITY_HISTORY_LIMIT),
+                'activities.user' => fn ($q) => ActorLabel::eagerLoadActor($q),
                 'attachments',
             ])),
         ]);
@@ -195,7 +205,10 @@ class TicketController extends Controller
 
         return response()->json([
             'success' => true,
-            'data' => new TicketDetailResource($ticket),
+            'data' => new TicketDetailResource($ticket->load([
+                'user' => fn ($q) => ActorLabel::eagerLoadActor($q),
+                'assignee' => fn ($q) => ActorLabel::eagerLoadActor($q),
+            ])),
         ], 201);
     }
 
@@ -228,7 +241,11 @@ class TicketController extends Controller
 
         return response()->json([
             'success' => true,
-            'data' => new TicketDetailResource($ticket->fresh()->load(['unit:id,name'])),
+            'data' => new TicketDetailResource($ticket->fresh()->load([
+                'unit:id,name',
+                'user' => fn ($q) => ActorLabel::eagerLoadActor($q),
+                'assignee' => fn ($q) => ActorLabel::eagerLoadActor($q),
+            ])),
         ]);
     }
 
@@ -322,7 +339,11 @@ class TicketController extends Controller
 
         return response()->json([
             'success' => true,
-            'data' => new TicketDetailResource($ticket->fresh()->load(['unit:id,name', 'assignee:id,n_code'])),
+            'data' => new TicketDetailResource($ticket->fresh()->load([
+                'unit:id,name',
+                'user' => fn ($q) => ActorLabel::eagerLoadActor($q),
+                'assignee' => fn ($q) => ActorLabel::eagerLoadActor($q),
+            ])),
         ]);
     }
 
@@ -351,7 +372,11 @@ class TicketController extends Controller
 
         return response()->json([
             'success' => true,
-            'data' => new TicketDetailResource($ticket->fresh()->load(['unit:id,name', 'assignee:id,n_code'])),
+            'data' => new TicketDetailResource($ticket->fresh()->load([
+                'unit:id,name',
+                'user' => fn ($q) => ActorLabel::eagerLoadActor($q),
+                'assignee' => fn ($q) => ActorLabel::eagerLoadActor($q),
+            ])),
         ]);
     }
 
@@ -375,7 +400,11 @@ class TicketController extends Controller
 
         return response()->json([
             'success' => true,
-            'data' => new TicketDetailResource($ticket->fresh()->load(['unit:id,name', 'assignee:id,n_code'])),
+            'data' => new TicketDetailResource($ticket->fresh()->load([
+                'unit:id,name',
+                'user' => fn ($q) => ActorLabel::eagerLoadActor($q),
+                'assignee' => fn ($q) => ActorLabel::eagerLoadActor($q),
+            ])),
         ]);
     }
 

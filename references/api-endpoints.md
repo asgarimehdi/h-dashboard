@@ -159,6 +159,8 @@ Unified field-level audit trail (merged with the old `/history` system; `hardwar
 | POST | `/api/tickets/{ticket}/accept` | Accept assigned ticket |
 | POST | `/api/tickets/{ticket}/complete` | Mark complete |
 
+- **Actor payload (#2144):** every `user` / `assignee` object — list, details, `activities[].user`, and the `store`/`update`/`assign`/`accept`/`complete` responses — is `{id, n_code, name, is_active}`. `name` is the flat display name resolved session-free through `ActorLabel::name()` (never the session-cached `User::name` accessor); it is `null` when the account has no person record. Soft-deleted accounts are eager-loaded with `ActorLabel::eagerLoadActor()` and keep their real `name` with `is_active: false`. `n_code` stays unmasked (the `@n_code` mention syntax keys on it; masking is a separate PII decision). No nested `person` object is returned (#1689).
+
 ### Ticket Comments (`/api/tickets/{ticket}/comments`)
 
 | Method | URL | Description |
@@ -173,6 +175,7 @@ Unified field-level audit trail (merged with the old `/history` system; `hardwar
 | GET | `.../comments/{comment}/reactions` | List reactions grouped with counts + users |
 
 Web UI: `TicketComments` Livewire modal on the tickets inbox page (add/reply/edit/delete/reactions).
+**Actor payload (#2144):** the root author, every reply author, and `reactions[].users` all use the same flat `{id, n_code, name, is_active}` shape as the ticket actor payload above. Root and replies are resolved by the same `ActorLabel::eagerLoadActor()` eager load.
 **Gotchas:** notifications use `NotificationService::send()` (static; NOT `create()`) and `route('tickets.inbox')` — `tickets.show` does not exist.
 
 ### Todo CRUD (`/api/todos`)

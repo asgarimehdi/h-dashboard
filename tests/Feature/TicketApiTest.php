@@ -192,6 +192,187 @@ class TicketApiTest extends TestCase
             ->assertJsonPath('data.0.assignee.n_code', $assignee->n_code);
     }
 
+    /**
+     * #2144: every ticket actor payload carries a flat display `name` resolved
+     * without a session, and `n_code` stays unmasked (the #863 mention syntax
+     * keys on it). Both the list and the detail shape are pinned here.
+     */
+    public function test_index_and_show_expose_actor_names_and_keep_n_code(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+        $assignee = $this->createSecondUserInUnit($unit);
+
+        $ticket = Ticket::create([
+            'ticket_code' => 'T-NAMES', 'user_id' => $user->id, 'unit_id' => $unit->id,
+            'subject' => 'Names', 'content' => 'Body', 'priority' => 'normal', 'status' => 'created',
+            'current_assignee_id' => $assignee->id,
+        ]);
+
+        $creatorName = trim($user->person->f_name.' '.$user->person->l_name);
+
+        $token = $this->createApiToken($user, ['tickets:read']);
+
+        $this->apiGet('/api/tickets', $token)
+            ->assertStatus(200)
+            ->assertJsonPath('data.0.user.name', $creatorName)
+            ->assertJsonPath('data.0.user.n_code', $user->n_code)
+            ->assertJsonPath('data.0.user.is_active', true)
+            ->assertJsonPath('data.0.assignee.name', 'A B')
+            ->assertJsonPath('data.0.assignee.n_code', $assignee->n_code)
+            ->assertJsonPath('data.0.assignee.is_active', true)
+            ->assertJsonMissingPath('data.0.user.person')
+            ->assertJsonMissingPath('data.0.assignee.person');
+
+        $this->apiGet("/api/tickets/{$ticket->id}", $token)
+            ->assertStatus(200)
+            ->assertJsonPath('data.user.name', $creatorName)
+            ->assertJsonPath('data.user.n_code', $user->n_code)
+            ->assertJsonPath('data.assignee.name', 'A B')
+            ->assertJsonPath('data.assignee.n_code', $assignee->n_code)
+            ->assertJsonMissingPath('data.user.person')
+            ->assertJsonMissingPath('data.assignee.person');
+    }
+
+    /**
+     * #2144: `activities[].user` is one of the actor payloads that used to only
+     * expose `id, n_code`; it must now carry the same flat display name.
+     */
+    public function test_show_activity_actor_exposes_a_flat_name(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+        $ticket = Ticket::create(['ticket_code' => 'T-ACT-NAME', 'user_id' => $user->id, 'unit_id' => $unit->id, 'subject' => 'Activity', 'content' => 'Body', 'priority' => 'normal', 'status' => 'created']);
+
+        TaskActivity::create([
+            'ticket_id' => $ticket->id,
+            'user_id' => $user->id,
+            'action' => 'created',
+            'description' => 'x',
+        ]);
+
+        $creatorName = trim($user->person->f_name.' '.$user->person->l_name);
+        $token = $this->createApiToken($user, ['tickets:read']);
+
+        $response = $this->apiGet("/api/tickets/{$ticket->id}", $token);
+
+        $response->assertStatus(200)
+            ->assertJsonPath('data.activities.0.user.name', $creatorName)
+            ->assertJsonPath('data.activities.0.user.n_code', $user->n_code)
+            ->assertJsonPath('data.activities.0.user.is_active', true);
+
+        $this->assertArrayNotHasKey('person', $response->json('data.activities.0.user'));
+    }
+
+    /**
+     * #2144: store/update/assign/accept/complete return the detail resource, so
+     * each of them must eager-load the actor relations — otherwise `name` is
+     * silently absent from five of the six ticket write responses.
+     */
+    public function test_ticket_write_responses_expose_actor_names(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithReceivingUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+        $assignee = $this->createSecondUserInUnit($unit);
+
+        $creatorName = trim($user->person->f_name.' '.$user->person->l_name);
+        $creatorToken = $this->createApiToken($user, ['tickets:read', 'tickets:write']);
+        $assigneeToken = $this->createApiToken($assignee, ['tickets:read', 'tickets:write']);
+
+        $created = $this->apiPost('/api/tickets', [
+            'subject' => 'Names', 'content' => 'Body', 'priority' => 'normal', 'unit_id' => $unit->id,
+        ], $creatorToken);
+        $created->assertStatus(201)
+            ->assertJsonPath('data.user.name', $creatorName)
+            ->assertJsonPath('data.user.n_code', $user->n_code);
+
+        $ticketId = (int) $created->json('data.id');
+
+        $this->apiPut("/api/tickets/{$ticketId}", ['subject' => 'Renamed'], $creatorToken)
+            ->assertStatus(200)
+            ->assertJsonPath('data.user.name', $creatorName);
+
+        $this->apiPost("/api/tickets/{$ticketId}/assign", ['assignee_id' => $assignee->id], $creatorToken)
+            ->assertStatus(200)
+            ->assertJsonPath('data.user.name', $creatorName)
+            ->assertJsonPath('data.assignee.name', 'A B')
+            ->assertJsonPath('data.assignee.n_code', $assignee->n_code);
+
+        $this->apiPost("/api/tickets/{$ticketId}/accept", [], $assigneeToken)
+            ->assertStatus(200)
+            ->assertJsonPath('data.assignee.name', 'A B')
+            ->assertJsonPath('data.assignee.is_active', true);
+
+        $this->apiPost("/api/tickets/{$ticketId}/complete", [], $assigneeToken)
+            ->assertStatus(200)
+            ->assertJsonPath('data.assignee.name', 'A B')
+            ->assertJsonPath('data.assignee.is_active', true);
+    }
+
+    /**
+     * #2144 owner decision: a soft-deleted actor is returned through
+     * `ActorLabel::eagerLoadActor` with the real name and `is_active: false`,
+     * instead of disappearing from the payload.
+     */
+    public function test_soft_deleted_creator_keeps_the_real_name_and_reports_inactive(): void
+    {
+        ['user' => $creator, 'unit' => $unit] = $this->createUserWithUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+        $viewer = $this->createSecondUserInUnit($unit);
+
+        $ticket = Ticket::create(['ticket_code' => 'T-DEL-ACTOR', 'user_id' => $creator->id, 'unit_id' => $unit->id, 'subject' => 'Deleted actor', 'content' => 'Body', 'priority' => 'normal', 'status' => 'created']);
+        $creatorName = trim($creator->person->f_name.' '.$creator->person->l_name);
+
+        $creator->delete();
+
+        $token = $this->createApiToken($viewer, ['tickets:read']);
+
+        $this->apiGet("/api/tickets/{$ticket->id}", $token)
+            ->assertStatus(200)
+            ->assertJsonPath('data.user.name', $creatorName)
+            ->assertJsonPath('data.user.n_code', $creator->n_code)
+            ->assertJsonPath('data.user.is_active', false);
+    }
+
+    /**
+     * #2144 acceptance: the query count for the list must not grow with the
+     * number of rows. A per-row `person` lookup (the shape a regression would
+     * take) shows up here as +19 queries.
+     */
+    public function test_index_query_count_is_constant_as_rows_grow(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+
+        $create = function (int $i) use ($user, $unit): void {
+            Ticket::create([
+                'ticket_code' => 'T-N+1-'.$i, 'user_id' => $user->id, 'unit_id' => $unit->id,
+                'subject' => "Row {$i}", 'content' => 'Body', 'priority' => 'normal', 'status' => 'created',
+            ]);
+        };
+
+        $token = $this->createApiToken($user, ['tickets:read']);
+
+        $create(1);
+        // Warm the route/permission caches so both measured requests share the
+        // same fixed overhead.
+        $this->apiGet('/api/tickets', $token)->assertStatus(200);
+
+        DB::flushQueryLog();
+        DB::enableQueryLog();
+        $this->apiGet('/api/tickets', $token)->assertStatus(200);
+        $oneRow = count(DB::getQueryLog());
+        DB::disableQueryLog();
+
+        foreach (range(2, 20) as $i) {
+            $create($i);
+        }
+
+        DB::flushQueryLog();
+        DB::enableQueryLog();
+        $this->apiGet('/api/tickets', $token)->assertStatus(200);
+        $twentyRows = count(DB::getQueryLog());
+        DB::disableQueryLog();
+
+        $this->assertSame($oneRow, $twentyRows, "The list query count grew from {$oneRow} to {$twentyRows} with 20 rows.");
+        $this->assertLessThanOrEqual(10, $twentyRows, "The list does more fixed queries than expected: {$twentyRows}.");
+    }
+
     public function test_user_can_show_ticket(): void
     {
         ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
