@@ -40,6 +40,7 @@
  */
 
 import { ApiAuthError, apiFetch, isAuthFailed } from './api-fetch';
+import { configureHighcharts } from './highcharts-setup';
 
 function ensureGaugeState() {
   // Shared state: whoever runs first creates it; gauges may be
@@ -240,6 +241,8 @@ export function registerTrafficChart(Alpine) {
         }
 
         container.innerHTML = '';
+
+        configureHighcharts(Highcharts);
 
         this.chart = Highcharts.chart(container, {
           chart: {

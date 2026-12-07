@@ -32,6 +32,8 @@
  * this module re-runs setup on `livewire:init` / `livewire:navigated`.
  */
 
+import { configureHighcharts } from './highcharts-setup';
+
 const themeListenersRegistered = new Set();
 const hrHooksRegistered = new Set();
 /** @type {any} */
@@ -90,6 +92,7 @@ function chartPalette() {
  */
 function waitForHighcharts(callback, attempts = 0) {
   if (typeof window.Highcharts !== 'undefined') {
+    configureHighcharts(window.Highcharts);
     callback();
     return;
   }
@@ -354,6 +357,7 @@ function renderHrCharts() {
 /** @param {() => void} fn */
 function waitForHighchartsHr(fn) {
   if (typeof Highcharts !== 'undefined') {
+    configureHighcharts(Highcharts);
     return fn();
   }
   setTimeout(() => waitForHighchartsHr(fn), 100);

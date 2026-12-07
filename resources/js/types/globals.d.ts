@@ -99,6 +99,7 @@ declare const Highcharts: {
     chart(target: string | HTMLElement, options: Record<string, any>): any;
     charts?: Array<{ renderTo: HTMLElement } | undefined>;
     color(value: string): { setOpacity(opacity: number): { get(format: string): string } };
+    setOptions(options: Record<string, any>): void;
 };
 
 /** jalaliDatepicker (public/js/other/jalalidatepicker.min.js). */

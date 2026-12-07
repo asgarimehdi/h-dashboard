@@ -1,5 +1,21 @@
 @import "tailwindcss";
 
+/**
+   Highcharts 13 palette variables (#2151).
+
+   Highcharts 13 draws every chart colour from `--highcharts-color-*`,
+   `--highcharts-neutral-color-*` and friends. By default the library
+   injects those variables into a `<style>` element at runtime — with a
+   hard-coded nonce that never matches ours, so CSP enforcing blocks it
+   (style-src-elem violation) and every default fill resolves to black.
+   We ship the same variables through the normal app stylesheet and turn
+   the injection off in `resources/js/highcharts-setup.js`, which is the
+   documented CSP-safe path (`palette.injectCSS: false`). The file comes
+   from the `highcharts` canary package, pinned to the vendored version by
+   `VendoredAssetsVersionTest`.
+*/
+@import "../../node_modules/highcharts/css/highcharts-palette.css";
+
 @source '../../vendor/laravel/framework/src/Illuminate/Pagination/resources/views/*.blade.php';
 @source '../../storage/framework/views/*.php';
 @source '../**/*.blade.php';

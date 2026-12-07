@@ -32,6 +32,8 @@
  * once per component id.
  */
 
+import { configureHighcharts } from './highcharts-setup';
+
 const PIE_COLORS_10 = [
   '#6366f1',
   '#f59e0b',
@@ -65,6 +67,7 @@ function componentFor(element) {
  */
 function waitForHighcharts(callback, attempts = 0) {
   if (typeof window.Highcharts !== 'undefined') {
+    configureHighcharts(window.Highcharts);
     callback();
     return;
   }

@@ -57,17 +57,17 @@ final class VendoredAssetsVersionTest extends TestCase
     private const MANIFEST = [
         'public/js/chart/highcharts.js' => [
             'lib' => 'highcharts',
-            'version' => '12.6.2',
-            'min_safe' => '12.6.2',
-            'sha256' => '5cd17583a100a7755aaa4363f5d612eaa7e180e2bde4b8c943705f8fd6c01533',
+            'version' => '13.1.1',
+            'min_safe' => '13.1.1',
+            'sha256' => 'd8eff087665964775f068b2ebc7d54f23458e7a4dc18c519697365b1800f5732',
             'pattern' => '/Highcharts JS v(\d+\.\d+\.\d+)/',
             'accepted_advisories' => [],
         ],
         'public/js/chart/accessibility.js' => [
             'lib' => 'highcharts',
-            'version' => '12.6.2',
-            'min_safe' => '12.6.2',
-            'sha256' => '67e1c41d0215d19fcacd3f2397df816647ae5a934250ac10d953a856ae65804b',
+            'version' => '13.1.1',
+            'min_safe' => '13.1.1',
+            'sha256' => '951eb02055cfc9e61db04eabba6cdfe258c8eb80998209640dea30c0613f7c87',
             'pattern' => '/Highcharts JS v(\d+\.\d+\.\d+)/',
             'accepted_advisories' => [],
         ],
