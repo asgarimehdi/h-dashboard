@@ -22,6 +22,10 @@
   `amnuts/opcache-gui`, `vendor/amnuts/opcache-gui/index.php`) pulls
   React, ReactDOM and axios from cdnjs — and that route exists **only** when
   `APP_ENV=local` (`routes/web.php:195` guard, route at `:201`).
+- **API docs (#2142):** Scramble's bundled HTML UI loads Stoplight Elements from
+  `unpkg.com`, so it is **not registered** (`OpenApiServiceProvider` exposes only
+  the gate-protected `/docs/api.json` document). There is no external runtime
+  load from the API contract; browse `docs/api/openapi.json` locally instead.
 - **Server egress:** nothing reaches the public internet by default. Zabbix
   (`ZABBIX_URL`), OSRM (`ROUTING_SERVER_*`) and Nominatim (`GEOCODING_SERVER_*`) are
   expected to be internal (`127.0.0.1`); Sentry and mail only egress when configured.

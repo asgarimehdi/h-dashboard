@@ -22,6 +22,7 @@
         "spatie/laravel-permission": "^8.0"
     },
     "require-dev": {
+        "dedoc/scramble": "0.13.*",
         "fakerphp/faker": "^1.23",
         "fruitcake/laravel-debugbar": "^4.0",
         "infection/infection": "^0.35.3",
@@ -86,6 +87,7 @@
             "bash scripts/verify.sh --fast"
         ],
         "hooks:install": "bash scripts/install-hooks.sh",
+    "openapi": "php artisan scramble:export --path=docs/api/openapi.json",
         "phpstan": "phpstan analyse --no-progress",
         "phpstan-baseline": "phpstan analyse --generate-baseline",
         "pint": "pint --dirty --format agent",

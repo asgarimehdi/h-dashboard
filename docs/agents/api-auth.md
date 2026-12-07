@@ -52,6 +52,8 @@ Every `/api/*` route group additionally requires a **token ability** — `auth:s
 
 Sanctum middleware semantics: **`ability:a,b` = ANY one of them**, **`abilities:a,b` = ALL of them** (`CheckForAnyAbility` vs `CheckAbilities`).
 
+**Machine-readable contract (issue #2142):** every route and every `ability:` / `role_or_permission:` on it is also published in the committed OpenAPI 3.1 document `docs/api/openapi.json` (as `x-required-abilities` / `x-required-permissions`). The table below stays the human-readable summary and must not drift from `routes/api.php`; see `docs/agents/api-contract.md` for regeneration and the error envelope.
+
 | Route group | Read (GET) | Write (POST/PUT/DELETE) |
 |---|---|---|
 | `/api/login`, `/api/user`, `/api/me`, `/api/logout`, `/api/token/refresh` | **none** — `POST /api/login` is public (no `auth:sanctum`); `GET /api/user`, `GET /api/me` (#2137) + `POST /api/logout`, `POST /api/token/refresh` are `auth:sanctum` only (self-scoped; logout by #1071, refresh by #2138) | — |

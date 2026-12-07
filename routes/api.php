@@ -95,13 +95,13 @@ Route::post('/login', function (Request $request) {
         'expires_at' => $expiresAt?->toIso8601ZuluString(),
         'expires_in' => $expiresAt ? $expiration * 60 : null,
     ]);
-})->middleware('throttle:api-login');
+})->middleware('throttle:api-login')->name('api.login');
 
 // Authenticated routes — global rate limit: 60 req/min
 Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
     Route::get('/user', function (Request $request) {
         return $request->user();
-    });
+    })->name('api.user');
 
     // Self-scoped capabilities (#2137). No ability, like `/user` and `/logout`:
     // it describes the caller, never a resource. The Flutter client needs the
@@ -139,7 +139,7 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
                 'is_primary' => filter_var($unit->pivot->getAttribute('is_primary'), FILTER_VALIDATE_BOOLEAN),
             ])->values(),
         ]);
-    });
+    })->name('api.me');
 
     // API logout — revoke ONLY the caller's current token (Issue #1071).
     //
@@ -159,7 +159,7 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
         }
 
         return response()->noContent();
-    });
+    })->name('api.logout');
 
     // API token refresh — rotate ONLY the caller's current token (Issue #2138).
     //
@@ -227,7 +227,7 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
             'expires_at' => $newExpiresAt->toIso8601ZuluString(),
             'expires_in' => $expiration * 60,
         ]);
-    });
+    })->name('api.token.refresh');
 
     // Unit API routes — ability:units:read (Issue #690)
     Route::middleware(['ability:units:read', 'role_or_permission:organization'])->group(function () {

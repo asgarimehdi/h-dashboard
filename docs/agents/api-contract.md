@@ -1,0 +1,115 @@
+# OpenAPI contract (issue #2142)
+
+| Canonical repo: https://github.com/asgarimehdi/h-dashboard (base branch `beta`).
+| Every clone of it is a fork — never hardcode a fork URL or branch, read
+| `git remote -v` / `git branch --show-current` first.
+
+The machine-readable contract for every `/api/*` route lives at
+**`docs/api/openapi.json`** (OpenAPI 3.1). It is generated from the routes,
+FormRequests, controllers and Resources by [Scramble](https://scramble.dedoc.co)
+`0.13.x` — pinned exactly in `composer.json` — and **committed**: the file is the
+source of truth for API clients (the Flutter app), not a build artifact.
+
+`references/api-endpoints.md` stays the human-readable reference. If the two
+disagree, the spec is right and the prose is stale.
+
+## Regenerate
+
+```bash
+composer openapi
+# same as: php artisan scramble:export --path=docs/api/openapi.json
+git diff -- docs/api/openapi.json
+```
+
+The `test` job in `.github/workflows/test.yml` runs the same export and fails on
+any diff, so a route/response change without a re-export cannot merge. This is
+the drift guard, not a formatting check — always commit the regenerated file in
+the same PR that changes an endpoint.
+
+## What is generated vs. hand-maintained
+
+- **Generated:** paths, HTTP methods, parameters, request bodies, response
+  schemas from Resources/models/`@response` docblocks, operationIds from route
+  names (`api.*`).
+- **`App\OpenApi\Transformers\ApiContractTransformer`:** the error contract and
+  document-level metadata Scramble cannot infer:
+  - `ErrorResponse` (`message`, optional `errors`) and `ValidationError`
+    (`message` + required `errors`) schemas;
+  - `Unauthorized` (401), `Forbidden` (403), `NotFound` (404) and
+    `ValidationError` (422) response components, wired onto every operation that
+    can produce them;
+  - the two binary download responses (`/tickets/{ticket}/attachments/{attachment}`,
+    `/hardware/{hardware}/audits/export`);
+  - a relative `/api` server so the committed file is host-independent.
+- **`App\OpenApi\Transformers\ApiAccessMetadataTransformer`:** copies the route's
+  `ability:` / `abilities:` / `role_or_permission:` / `permission:` middleware
+  into `x-required-abilities` / `x-required-permissions` and a short access line
+  in the operation description. Sanctum semantics still apply: `ability:a,b` is
+  ANY, `abilities:a,b` is ALL.
+
+## Phase-1 error contract is documentation-only
+
+The documented 401/403/404/422 bodies are what the controllers **already**
+return; no exception renderer was changed (owner decision on #2142). The Flutter
+client depends on the current codes and on `errors.<field>` for 422, so a
+behavioural unification of the envelope is a separate, breaking change.
+
+`ErrorResponse` is the one envelope to model:
+
+```json
+{ "message": "…", "errors": { "unit_id": ["…"] } }
+```
+
+`errors` is present only on 422. Clients must branch on the status code and
+`errors` keys, never on the `message` text.
+
+## Schema quality
+
+Most routes are typed through their Resource or model. Endpoints that build
+arrays by hand carry a `@response array{…}` docblock on the controller method;
+add or update one when a response shape changes. `scramble:export
+--fail-on-unknown` reports the remaining unknown types — it is **not** a CI gate
+yet (owner decision: gradual rollout).
+
+## Dart client smoke test (manual)
+
+The acceptance criterion is "the Flutter app can generate models from the
+contract". That is proved by running a generator against the committed file —
+it is **not** a CI step: OpenAPI Generator's Dart generators only have beta
+support for 3.1, and CI must not download a generator on every run.
+
+```bash
+# one-off, on a machine with the generator available
+openapi-generator-cli generate -i docs/api/openapi.json -g dart -o build/dart_api
+```
+
+CI proves the two preconditions instead: the file is valid JSON and every
+`/api/*` route and all 13 groups are covered (`OpenApiSpecTest`). If the Dart
+smoke test fails on 3.1, the agreed fallback is Scribe with 3.0.3 output
+(owner decision on #2142) — do not silently downgrade Scramble.
+
+## No examples
+
+The spec contains no `example`/`examples` values — hospital data is PII. A test
+(`OpenApiSpecTest`) fails if one is added.
+
+## Docs UI is local-only
+
+Scramble's bundled UI loads Stoplight Elements from `unpkg.com`, which violates
+the offline rule (`docs/agents/offline.md`). `OpenApiServiceProvider` therefore
+exposes only the JSON document route (`/docs/api.json`, local env or the
+`viewApiDocs` Gate) and **not** the HTML UI. To browse the contract, open
+`docs/api/openapi.json` in any OpenAPI viewer on your machine.
+
+## Tests
+
+`tests/Feature/OpenApiSpecTest.php` pins:
+
+- OpenAPI 3.1.2, relative server, no example values;
+- every `/api/*` route (all methods) has an operation — the 13 route groups are
+  checked explicitly;
+- `ErrorResponse` / `ValidationError` components and 401/403/404/422 wiring on
+  every applicable operation;
+- bearer security scheme, unique route-derived operationIds, and the
+  `x-required-*` access metadata for representative routes;
+- binary download responses.

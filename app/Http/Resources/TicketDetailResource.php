@@ -29,6 +29,8 @@ use Illuminate\Http\Resources\Json\JsonResource;
  * @property-read string|null $completed_at
  * @property-read string $created_at
  * @property-read string $updated_at
+ *
+ * @mixin Ticket
  */
 class TicketDetailResource extends JsonResource
 {

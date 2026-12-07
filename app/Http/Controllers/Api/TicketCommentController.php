@@ -315,6 +315,9 @@ class TicketCommentController extends Controller
     /**
      * List reactions on a comment with counts.
      */
+    /**
+     * @response array{data: array<string, array{count: int, users: list<User>}>}
+     */
     public function reactions(UnitScopedRequest $request, Ticket $ticket, TicketComment $comment): JsonResponse
     {
         $accessibleIds = $request->accessibleIds();

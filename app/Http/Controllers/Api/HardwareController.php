@@ -241,6 +241,9 @@ class HardwareController extends Controller
         return response()->json(['success' => true, 'message' => 'حذف شد']);
     }
 
+    /**
+     * @response array{success: true, data: array{total: int, by_type: array<string, int>, shutdown: int}}
+     */
     public function stats(UnitScopedRequest $request): JsonResponse
     {
         $accessibleIds = $request->accessibleIds();

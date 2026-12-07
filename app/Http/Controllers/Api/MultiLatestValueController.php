@@ -15,6 +15,9 @@ use Throwable;
 
 class MultiLatestValueController extends Controller
 {
+    /**
+     * @response array<string, float|null>
+     */
     public function index(Request $request, ZabbixClient $zabbix): JsonResponse
     {
         // #1019: item ids feed the cache key (`multi_latest_<sorted ids>`), so
