@@ -179,7 +179,7 @@ Web UI: `TicketComments` Livewire modal on the tickets inbox page (add/reply/edi
 
 | Method | URL | Description |
 |---|---|---|
-| GET | `/api/todos` | List with filters: `unit_id`, `is_completed` |
+| GET | `/api/todos` | List with filters: `date`, `month`+`year`, `from`+`to`, `is_completed`, `per_page` (all date filters are Gregorian and match `start_at`) |
 | POST | `/api/todos` | Create |
 | GET | `/api/todos/{todo}` | Show |
 | PUT | `/api/todos/{todo}` | Update |
@@ -187,6 +187,11 @@ Web UI: `TicketComments` Livewire modal on the tickets inbox page (add/reply/edi
 | POST | `/api/todos/{todo}/toggle-complete` | Toggle completion |
 
 Null-unit contract (#838, #917): a todo with `unit_id = null` belongs to its creator — the list, profile, search, and ticket picker show it only to the creator, and it serializes with `"unit": null` (key present, value null).
+
+Date filters (all Gregorian, all on `start_at`):
+- `?date=Y-m-d` — one day.
+- `?month=1..12&year=YYYY` — one Gregorian month; a lone `month` or `year` is a 200 no-op.
+- `?from=Y-m-d&to=Y-m-d` (#2146) — inclusive range, for a Persian month that spans two Gregorian months. Both bounds are required together, the format is strictly `Y-m-d`, `to >= from`, at most 62 calendar days counting both ends, and it cannot be combined with `date`/`month`/`year` — each violation is a 422. A Jalali date such as `1405/08/02` is a 422 here (the legacy `date` filter still returns 200 with 0 rows for it).
 
 ### Reports (`/api/reports`)
 
