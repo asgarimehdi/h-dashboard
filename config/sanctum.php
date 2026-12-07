@@ -75,8 +75,11 @@ return [
     |--------------------------------------------------------------------------
     |
     | This value controls the number of minutes until an issued token will be
-    | considered expired. This will override any values set in the token's
-    | "expires_at" attribute, but first-party sessions are not affected.
+    | considered expired. The guard ANDs it with the token's "expires_at"
+    | attribute: the token is rejected once EITHER `created_at` is older than
+    | this window OR `expires_at` is in the past. It therefore does NOT
+    | override a farther "expires_at" — extending that column alone cannot
+    | extend a token's life (#2138). First-party sessions are not affected.
     |
     */
 

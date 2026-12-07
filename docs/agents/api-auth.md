@@ -20,12 +20,13 @@
 
 ### Token lifecycle & pruning (#1820)
 
-`POST /api/login` mints a fresh `flutter-app` token on every call and keeps at most `SANCTUM_MAX_TOKENS_PER_USER` (default `10`) live tokens per user: mint and prune run in one transaction, and the prune deletes the user's oldest rows by `id` beyond that cap, so the token just returned is never the one deleted (#1837). A single-live-token policy is still an open product decision — set the env var to `1` to opt in without a code change. The 24-hour lifetime is enforced by the **guard** off `created_at`, not by `expires_at`: `createToken()` is called without the third argument, so every token this app mints has `expires_at = NULL`.
+`POST /api/login` mints a fresh `flutter-app` token on every call and keeps at most `SANCTUM_MAX_TOKENS_PER_USER` (default `10`) live tokens per user: mint and prune run in one transaction, and the prune deletes the user's oldest rows by `id` beyond that cap, so the token just returned is never the one deleted (#1837). A single-live-token policy is still an open product decision — set the env var to `1` to opt in without a code change. Tokens are minted with `expires_at = now + SANCTUM_TOKEN_EXPIRATION` when the configured expiration is positive, and `expires_at = NULL` when it is `0`. That column is **metadata for the client**, not the hard deadline on its own: the guard ANDs `created_at + expiration` with `expires_at`, so no token outlives 24h from its own creation and setting a farther `expires_at` cannot extend it (#2138, see `config/sanctum.php`). Login returns `expires_at` (ISO-8601 UTC) and `expires_in` (seconds) beside `token` so the client can refresh before a 401.
 
-- `sanctum:prune-expired` runs daily at 05:30 (between `imports:prune-sheets` 05:15 and `reports:generate-daily` 06:00) with Sanctum's default 24-hour grace, so a row is deleted once `expires_at` is more than 24h past **or** `created_at` is more than `expiration + 24h` old — 48 hours with the default `SANCTUM_TOKEN_EXPIRATION=1440`.
-- Password change deletes **all** of the user's tokens (#678/#1030); logout deletes only the caller's current token (#1071). Neither path is a substitute for the prune.
-- The #1837 cap bounds the **live** set at login only. It is not a session inventory and does not change logout (#1071) or the revoke-all paths (#678/#1030/#1823).
-- `SANCTUM_TOKEN_EXPIRATION=0` disables guard expiry, and the command then skips the config-based branch with a warning (the `expires_at` branch still runs).
+- `sanctum:prune-expired` runs daily at 05:30 (between `imports:prune-sheets` 05:15 and `reports:generate-daily` 06:00) with Sanctum's default 24-hour grace, so a row is deleted once `expires_at` is more than 24h past **or** `created_at` is more than `expiration + 24h` old — 48 hours with the default `SANCTUM_TOKEN_EXPIRATION=1440`. Since #2138 login/refresh write `expires_at = created_at + expiration`, both branches fire at the same 48-hour mark.
+- `POST /api/token/refresh` (#2138) **rotates** only the caller's current token: it mints a new `flutter-app` token with abilities rebuilt from `getApiTokenAbilities()` (never copied from the old row, so a #1823 grant/revoke is reflected) and then deletes the old row in one transaction — mint first, so a mint failure never leaves the caller tokenless. Token count is unchanged, so `SANCTUM_MAX_TOKENS_PER_USER` still holds. Refresh is allowed only in the **last 60 minutes** of the token's life; earlier is `400`, and an expired or revoked token is `401` at the guard. Each token keeps its own absolute 24h cap — refresh never extends an existing row in place. The response carries `token`, `expires_at` and `expires_in` like login.
+- Password change deletes **all** of the user's tokens (#678/#1030); logout deletes only the caller's current token (#1071); refresh rotates only the caller's current token (#2138). None of these paths is a substitute for the prune.
+- The #1837 cap bounds the **live** set at login only. It is not a session inventory and does not change logout (#1071), refresh (#2138) or the revoke-all paths (#678/#1030/#1823).
+- `SANCTUM_TOKEN_EXPIRATION=0` disables guard expiry: login returns `expires_at: null` and `expires_in: null`, `POST /api/token/refresh` answers `400`, and the command skips the config-based branch with a warning (the `expires_at` branch still runs).
 
 ### Cookie-authenticated `/api/*` calls from the web UI (#1399, #1532)
 
@@ -47,13 +48,13 @@ Sanctum tokens are opaque, so `GET /api/user` cannot tell the Flutter client whi
 
 ### API Token Abilities (issue #690)
 
-Every `/api/*` route group additionally requires a **token ability** — `auth:sanctum` alone is not enough (403 otherwise) — **except four intentionally exempt routes**: `POST /api/login` (public; it mints the token), and the self-scoped `GET /api/user`, `GET /api/me` (#2137) and `POST /api/logout` (self-scoped; they act on the caller, not on a resource — logout by #1071, following the pre-existing `/api/user` precedent).
+Every `/api/*` route group additionally requires a **token ability** — `auth:sanctum` alone is not enough (403 otherwise) — **except five intentionally exempt routes**: `POST /api/login` (public; it mints the token), and the self-scoped `GET /api/user`, `GET /api/me` (#2137), `POST /api/logout` and `POST /api/token/refresh` (#2138) that act on the caller, not on a resource — logout by #1071, refresh by #2138, following the pre-existing `/api/user` precedent.
 
 Sanctum middleware semantics: **`ability:a,b` = ANY one of them**, **`abilities:a,b` = ALL of them** (`CheckForAnyAbility` vs `CheckAbilities`).
 
 | Route group | Read (GET) | Write (POST/PUT/DELETE) |
 |---|---|---|
-| `/api/login`, `/api/user`, `/api/me`, `/api/logout` | **none** — `POST /api/login` is public (no `auth:sanctum`); `GET /api/user`, `GET /api/me` (#2137) + `POST /api/logout` are `auth:sanctum` only (self-scoped; logout by #1071) | — |
+| `/api/login`, `/api/user`, `/api/me`, `/api/logout`, `/api/token/refresh` | **none** — `POST /api/login` is public (no `auth:sanctum`); `GET /api/user`, `GET /api/me` (#2137) + `POST /api/logout`, `POST /api/token/refresh` are `auth:sanctum` only (self-scoped; logout by #1071, refresh by #2138) | — |
 | `/api/units` | `ability:units:read` + `role_or_permission:organization` | `abilities:units:write` + `role_or_permission:organization` |
 | `/api/zabbix/traffic`, `/api/zabbix/multi-latest` | `ability:traffic:read` + `role_or_permission:map\|bw`; item IDs must also be registered on an active `zabbix_devices` row (#1621, 422 otherwise) | — |
 | `/api/hardware/*` | `ability:hardware:read` + `role_or_permission:manage_hardware` | `abilities:hardware:write` + `role_or_permission:manage_hardware` |
@@ -173,4 +174,4 @@ Controller: `App\Http\Controllers\Api\NotificationController`. Requires Sanctum 
 `since`/ETag contract (including the fact that **a 304 still spends the 60/min budget**) is in
 `references/api-endpoints.md` → "Notifications".
 
-> **Sanctum token expiration** is 24 hours (1440 min), configurable via the `SANCTUM_TOKEN_EXPIRATION` env var. Expiry is applied by the guard off `created_at`, and expired rows are pruned daily — see [Token lifecycle & pruning](#token-lifecycle--pruning-1820).
+> **Sanctum token expiration** is 24 hours (1440 min), configurable via the `SANCTUM_TOKEN_EXPIRATION` env var. Expiry is applied by the guard off `created_at`, ANDed with the metadata `expires_at`; login and refresh responses expose `expires_at`/`expires_in`, `POST /api/token/refresh` rotates inside the last 60 minutes, and expired rows are pruned daily — see [Token lifecycle & pruning](#token-lifecycle--pruning-1820).
