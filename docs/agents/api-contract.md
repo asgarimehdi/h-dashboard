@@ -71,6 +71,23 @@ add or update one when a response shape changes. `scramble:export
 --fail-on-unknown` reports the remaining unknown types — it is **not** a CI gate
 yet (owner decision: gradual rollout).
 
+## Dart client smoke test (manual)
+
+The acceptance criterion is "the Flutter app can generate models from the
+contract". That is proved by running a generator against the committed file —
+it is **not** a CI step: OpenAPI Generator's Dart generators only have beta
+support for 3.1, and CI must not download a generator on every run.
+
+```bash
+# one-off, on a machine with the generator available
+openapi-generator-cli generate -i docs/api/openapi.json -g dart -o build/dart_api
+```
+
+CI proves the two preconditions instead: the file is valid JSON and every
+`/api/*` route and all 13 groups are covered (`OpenApiSpecTest`). If the Dart
+smoke test fails on 3.1, the agreed fallback is Scribe with 3.0.3 output
+(owner decision on #2142) — do not silently downgrade Scramble.
+
 ## No examples
 
 The spec contains no `example`/`examples` values — hospital data is PII. A test

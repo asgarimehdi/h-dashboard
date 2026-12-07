@@ -241,7 +241,7 @@ jobs:
       # (owner decision: it is a gradual rollout, not a day-one gate).
       - name: Assert the committed OpenAPI document is current
         run: |
-          php artisan scramble:export --path=docs/api/openapi.json
+          php artisan scramble:export --path=docs/api/openapi.json --env=testing
           git diff --exit-code -- docs/api/openapi.json
 
       - name: Run tests with coverage

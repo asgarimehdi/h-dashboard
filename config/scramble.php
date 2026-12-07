@@ -21,8 +21,9 @@ return [
     /*
      * Scramble 0.13.x only emits OpenAPI 3.1 (the owner decision on #2142
      * pinned 3.1 rather than falling back to Scribe/3.0.3). The Dart-model
-     * acceptance criterion is proved by a smoke test over this file, not by a
-     * live codegen download in CI.
+     * acceptance criterion is validated structurally against this file
+     * (JSON validity + full route/group coverage); a live generator run stays
+     * a manual check so CI needs no network download.
      */
     'openapi_version' => OpenApiVersion::V3_1,
 

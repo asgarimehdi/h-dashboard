@@ -290,6 +290,25 @@ class OpenApiSpecTest extends TestCase
         $this->assertArrayHasKey('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', $export);
     }
 
+    public function test_only_the_json_document_route_is_exposed(): void
+    {
+        $uris = collect(app('router')->getRoutes()->getRoutes())
+            ->map(fn ($route): string => $route->uri())
+            ->all();
+
+        $this->assertContains('docs/api.json', $uris);
+
+        // The bundled HTML UI pulls Stoplight Elements from unpkg.com; the
+        // offline rule forbids that, so only the JSON document is routed.
+        $this->assertNotContains('docs/api', $uris);
+        $this->assertNotContains('docs/api/{path?}', $uris);
+
+        // Outside `local`, the document route is behind `RestrictedDocsAccess`
+        // (the `viewApiDocs` Gate); the suite runs in `testing`, so it must
+        // not leak the document.
+        $this->get('/docs/api.json')->assertForbidden();
+    }
+
     public function test_operation_ids_are_unique_and_named(): void
     {
         $ids = [];
