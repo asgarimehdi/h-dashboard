@@ -151,7 +151,7 @@ Unified field-level audit trail (merged with the old `/history` system; `hardwar
 
 | Method | URL | Description |
 |---|---|---|
-| GET | `/api/tickets` | List with filters: `status`, `priority`, `unit_id`, `assignee_id` |
+| GET | `/api/tickets` | List with filters: `status`, `priority`, `search`, `unit_id`, `assigned_to_me` |
 | GET | `/api/tickets/meta` | Priority and status vocabularies as `{value, label}` pairs (`Ticket::PRIORITY_LABELS` / `Ticket::STATUS_LABELS`). In the write group, `permission:create_ticket` (#2139). |
 | GET | `/api/tickets/target-units` | Destination picker: units with `can_receive_tickets && is_active`, minus the caller's own unit (`person.u_id`), as `{id, name}`. Eligibility only — cross-unit referral is intentional (#818). `permission:create_ticket` (#2139). |
 | POST | `/api/tickets` | Create ticket. The target unit must be both `is_active` and `can_receive_tickets`; otherwise **422** with `errors.unit_id`. The caller's own unit is rejected like the web picker; any other eligible unit is accepted even outside the caller's scope (#2139). Clients should key on `errors.unit_id`, not on the message text. `PUT` never retargets `unit_id`. Accepts optional `files[]` (same `jpg,jpeg,png,pdf,zip,rar` allowlist, 5MB each, at most 5) — files are attached to the ticket's `created` activity (#2140). |
@@ -167,6 +167,12 @@ Unified field-level audit trail (merged with the old `/history` system; `hardwar
 | POST | `/api/tickets/{ticket}/forward` | Forward the ticket to another unit. `unit_id` required and must be an eligible destination (`is_active` + `can_receive_tickets`, same `TicketTargetUnit` rule as the web inbox; its Persian validation message is under `errors.unit_id`); optional `note` (string, max 500). **422** for a closed/vanished ticket (`Closed tickets cannot be forwarded.` / `Ticket no longer exists.`); **403** when the source unit is outside the caller's scope. The destination unit is notified; no creator notification and no `activity_logs` row. |
 
 - **Actor payload (#2144):** every `user` / `assignee` object — list, details, `activities[].user`, and the `store`/`update`/`assign`/`accept`/`complete` responses — is `{id, n_code, name, is_active}`. `name` is the flat display name resolved session-free through `ActorLabel::name()` (never the session-cached `User::name` accessor); it is `null` when the account has no person record. Soft-deleted accounts are eager-loaded with `ActorLabel::eagerLoadActor()` and keep their real `name` with `is_active: false`. `n_code` stays unmasked (the `@n_code` mention syntax keys on it; masking is a separate PII decision). No nested `person` object is returned (#1689).
+
+List filters (#2145; the old row above claimed `assignee_id`, which never existed):
+
+- `search` (max 100 chars) reuses the web inbox's folded search over `subject` and `ticket_code` — `TicketsQueryScopes::applyTicketSearch()`, so Persian yeh/kaf, alef variants, ZWNJ and Persian digits match their canonical spelling, and `%`, `_`, `\` are literals. `content` is **not** searched. Matching is case-sensitive like the web search, so a lowercase `t-…` does not find a stored `T-…`. `search[]=x`, a non-string value or >100 chars is a **422**.
+- `unit_id` is a raw filter on the same fail-closed scope as the list: an id outside the caller's accessible units returns an **empty page**, not a 403.
+- `assigned_to_me` is validated as a boolean (`1`/`0`); `0` disables it, an invalid value is a **422**.
 
 ### Ticket Comments (`/api/tickets/{ticket}/comments`)
 

@@ -16,6 +16,7 @@ use App\Services\ActivityLogService;
 use App\Services\TicketTransitionFailure;
 use App\Services\TicketTransitionService;
 use App\Support\ActorLabel;
+use App\Traits\TicketsQueryScopes;
 use Closure;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
@@ -27,6 +28,8 @@ use Illuminate\Validation\Rule;
 
 class TicketController extends Controller
 {
+    use TicketsQueryScopes;
+
     /**
      * #1608: outcomes of atomicTransition(). The caller maps them to the
      * existing 403/422 responses — the Flutter app depends on those codes and
@@ -166,9 +169,17 @@ class TicketController extends Controller
 
     public function index(UnitScopedRequest $request): AnonymousResourceCollection
     {
-        $request->validate([
+        // #2145: `assigned_to_me` is validated as a boolean so `?assigned_to_me=0`
+        // means "off" — the old filled() check treated the string "0" as
+        // present and activated "only mine". `unit_id` stays a raw filter on the
+        // fail-closed scope below (empty page, never a 403), matching
+        // PersonController. `search` reuses the web ticket search.
+        $validated = $request->validate([
             'status' => ['sometimes', Rule::in(Ticket::STATUSES)],
             'priority' => ['sometimes', Rule::in(Ticket::PRIORITIES)],
+            'search' => ['sometimes', 'nullable', 'string', 'max:100'],
+            'unit_id' => ['sometimes', 'nullable', 'integer'],
+            'assigned_to_me' => ['sometimes', 'nullable', 'boolean'],
         ]);
 
         $user = $request->user();
@@ -193,7 +204,21 @@ class TicketController extends Controller
             $query->where('priority', $request->priority);
         }
 
-        if ($request->filled('assigned_to_me')) {
+        if ($request->filled('search')) {
+            // #2145: exactly the web inbox arms — `applyTicketSearch()` folds
+            // both the term and the stored columns (ZWNJ, Arabic yeh/kaf,
+            // Persian digits) and escapes LIKE wildcards. `content` is
+            // deliberately not searched: it is not in the list payload, and
+            // the web monitoring page does not search it either. Case stays
+            // byte-sensitive like the web search, so a lowercase code misses.
+            $this->applyTicketSearch($query, (string) $validated['search'], ['subject', 'ticket_code']);
+        }
+
+        if ($request->filled('unit_id')) {
+            $query->where('unit_id', $validated['unit_id']);
+        }
+
+        if ($request->boolean('assigned_to_me')) {
             $query->where('current_assignee_id', $user->id);
         }
 
