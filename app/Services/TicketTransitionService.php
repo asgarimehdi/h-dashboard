@@ -5,6 +5,8 @@ namespace App\Services;
 use App\Jobs\SendNotificationJob;
 use App\Models\Ticket;
 use App\Models\Todo;
+use App\Models\Unit;
+use App\Models\User;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -14,8 +16,8 @@ use Illuminate\Support\Facades\DB;
  * Before this service, `Api\TicketController::accept()/complete()` and
  * `TicketsInboxFlow::acceptTicket()` / the completed branch of
  * `submitAction()` carried the same guards twice, kept in step only by
- * "mirrors" comments (#1564, #1609, #1620, #1675, #1686, #1662). Phase 2 moves
- * reject/forward/assign/update here too.
+ * "mirrors" comments (#1564, #1609, #1620, #1675, #1686, #1662). Phase 2 moved
+ * reject/forward here in #2143; assign/update remain a follow-up.
  *
  * Contract (binding, see issue #1699 gate):
  *  - The lock is the SAME raw spelling both test harnesses intercept:
@@ -153,6 +155,156 @@ final class TicketTransitionService
             $this->notifyCreator($ticket, $actorId, 'ticket_completed', 'تیکت شما مختومه شد', 'مختومه شد');
 
             return TicketTransitionResult::success($ticket, $todoCompleted);
+        });
+    }
+
+    /**
+     * Reject an open ticket. The web inbox and `POST /api/tickets/{id}/reject`
+     * share this method (#2143).
+     *
+     * Status rule: the LOCKED row must not be closed (#929: `completed`,
+     * `rejected` or an `archived_at` stamp) and must still be one of
+     * `Ticket::OPEN_STATUSES`. `current_assignee_id`, `accepted_at` and
+     * `completed_at` are deliberately left untouched (#1609) — the activity
+     * row's `user_id` is the rejecter record.
+     *
+     * #1990 survives the move: rejecting the last open ticket completes its
+     * parent task through the same locked decision completion uses, and the
+     * `Todo` model update (not a mass update) keeps `Todo::updated` firing.
+     *
+     * `reason` is API-only (owner decision on #2143): the web sends null and
+     * the description stays byte-identical to the pre-service text. No creator
+     * notification and no `ActivityLog` — exactly the web behaviour this
+     * replaces.
+     */
+    public function reject(Ticket $ticket, int $actorId, ?string $reason = null): TicketTransitionResult
+    {
+        return DB::transaction(function () use ($ticket, $actorId, $reason): TicketTransitionResult {
+            $row = self::lockTicket($ticket->id);
+
+            $failures = $this->rejectFailures($row);
+
+            if ($failures !== []) {
+                return TicketTransitionResult::failed($failures);
+            }
+
+            $ticket->update(['status' => 'rejected']);
+
+            $todoCompleted = false;
+
+            // #1990: the parent-task decision is taken under the parent row's
+            // lock after the closing status is written.
+            if ($ticket->task_id) {
+                $doneTaskIds = $this->completableTaskIds([(int) $ticket->task_id]);
+
+                if ($doneTaskIds !== []) {
+                    // Model update, not a mass update: `Todo::updated` must
+                    // fire so the report/dashboard caches are invalidated.
+                    Todo::query()
+                        ->whereIn('id', $doneTaskIds)
+                        ->get()
+                        ->each(fn (Todo $task) => $task->update(['is_completed' => true]));
+
+                    $todoCompleted = true;
+                }
+            }
+
+            $description = 'تیکت توسط واحد '.$this->actorUnitName($actorId).' رد شد.';
+
+            if ($reason !== null && $reason !== '') {
+                $description .= ' دلیل: '.$reason;
+            }
+
+            $ticket->activities()->create([
+                'user_id' => $actorId,
+                'action' => 'rejected',
+                'description' => $description,
+            ]);
+
+            return TicketTransitionResult::success($ticket, $todoCompleted);
+        });
+    }
+
+    /**
+     * Forward a ticket to another unit. Both single-ticket web paths (the
+     * `forward()` method and the forward branch of `submitAction()`) and
+     * `POST /api/tickets/{id}/forward` share this method (#2143). The bulk
+     * path is out of scope.
+     *
+     * Status rule: only the closed guard (#929) applies — forwarding is
+     * deliberately allowed from every open status, matching the web paths this
+     * replaces. The destination's eligibility (`is_active` and
+     * `can_receive_tickets`) is the adapter's `TicketTargetUnit` rule.
+     *
+     * The destination name is resolved here from the database, never taken
+     * from the caller (#818): it lands in the activity description. The
+     * destination unit is notified inside the same transaction, and the
+     * attachments the adapter already stored are recorded against the new
+     * activity row. No `ActivityLog` and no creator notification.
+     *
+     * @param  list<array{path: string, file_name: string, file_size: int}>  $attachments
+     */
+    public function forward(
+        Ticket $ticket,
+        int $actorId,
+        int $targetUnitId,
+        ?string $note = null,
+        array $attachments = [],
+    ): TicketTransitionResult {
+        return DB::transaction(function () use ($ticket, $actorId, $targetUnitId, $note, $attachments): TicketTransitionResult {
+            $row = self::lockTicket($ticket->id);
+
+            if ($row === null) {
+                return TicketTransitionResult::failed([TicketTransitionFailure::Missing]);
+            }
+
+            if (self::isClosed($row)) {
+                return TicketTransitionResult::failed([TicketTransitionFailure::Closed]);
+            }
+
+            $targetUnitName = (string) (Unit::query()->whereKey($targetUnitId)->value('name') ?? '');
+
+            $ticket->update([
+                'unit_id' => $targetUnitId,
+                'status' => 'forwarded',
+                'current_assignee_id' => null,
+            ]);
+
+            $description = 'ارجاع تیکت به واحد: '.$targetUnitName;
+
+            if ($note !== null && $note !== '') {
+                $description .= ' | توضیحات: '.$note;
+            }
+
+            $activity = $ticket->activities()->create([
+                'user_id' => $actorId,
+                'action' => 'forwarded',
+                'description' => $description,
+                'to_unit_id' => $targetUnitId,
+            ]);
+
+            // #818/#2143: notify the destination unit inside the transaction,
+            // so a failed fan-out rolls the move back instead of leaving a
+            // ticket forwarded silently.
+            NotificationService::notifyUnit(
+                $targetUnitId,
+                'ticket_forwarded',
+                'تیکت ارجاع شد',
+                "تیکت #{$ticket->ticket_code} به واحد شما ارجاع شد - موضوع: {$ticket->subject}",
+                '/tickets/inbox'
+            );
+
+            foreach ($attachments as $stored) {
+                $ticket->attachments()->create([
+                    'user_id' => $actorId,
+                    'activity_id' => $activity->id,
+                    'file_path' => $stored['path'],
+                    'file_name' => $stored['file_name'],
+                    'file_size' => $stored['file_size'],
+                ]);
+            }
+
+            return TicketTransitionResult::success($ticket);
         });
     }
 
@@ -355,5 +507,42 @@ final class TicketTransitionService
         }
 
         return $failures;
+    }
+
+    /**
+     * The reject status rule (#1609): closed wins as its own failure, and a
+     * locked status outside `Ticket::OPEN_STATUSES` is a status mismatch.
+     *
+     * @return list<TicketTransitionFailure>
+     */
+    private function rejectFailures(?object $row): array
+    {
+        if ($row === null) {
+            return [TicketTransitionFailure::Missing];
+        }
+
+        $failures = [];
+
+        if (self::isClosed($row)) {
+            $failures[] = TicketTransitionFailure::Closed;
+        }
+
+        if (! in_array((string) $row->status, Ticket::OPEN_STATUSES, true)) {
+            $failures[] = TicketTransitionFailure::StatusMismatch;
+        }
+
+        return $failures;
+    }
+
+    /**
+     * #818: the reject activity names the actor's unit. The web path used
+     * `auth()->user()->person?->unit?->name`; the service resolves the same
+     * value from the actor id (#836) and falls back to «بدون واحد».
+     */
+    private function actorUnitName(int $actorId): string
+    {
+        $name = User::query()->find($actorId)?->person?->unit?->name;
+
+        return (string) ($name ?? 'بدون واحد');
     }
 }

@@ -389,4 +389,101 @@ class TicketTransitionParityTest extends TestCase
         $this->assertSame((int) $teammate->id, $api['assignee']);
         $this->assertSame([], $api['activities']);
     }
+
+    public function test_reject_reaches_the_same_state_from_web_and_api(): void
+    {
+        ['user' => $actor, 'unit' => $unit] = $this->actor();
+
+        $apiTodo = Todo::create([
+            'title' => 'API reject todo',
+            'start_at' => Carbon::now(),
+            'is_completed' => false,
+            'unit_id' => $unit->id,
+        ]);
+        $webTodo = Todo::create([
+            'title' => 'Web reject todo',
+            'start_at' => Carbon::now(),
+            'is_completed' => false,
+            'unit_id' => $unit->id,
+        ]);
+
+        $apiTicket = $this->ticket($actor, $unit, ['status' => 'accepted', 'task_id' => $apiTodo->id]);
+        $webTicket = $this->ticket($actor, $unit, ['status' => 'accepted', 'task_id' => $webTodo->id]);
+
+        $this->apiPost("/api/tickets/{$apiTicket->id}/reject", [], $this->token($actor))
+            ->assertStatus(200);
+
+        $this->actingAs($actor);
+        Livewire::test('tickets.inbox')
+            ->call('rejectTicket', $webTicket->id)
+            ->assertDispatched('swal', function ($name, $params) {
+                return ($params[0]['title'] ?? '') === 'تیکت با موفقیت رد شد';
+            });
+
+        $api = $this->snapshot($apiTicket);
+        $web = $this->snapshot($webTicket);
+
+        $this->assertSame($api, $web, 'Reject must leave the same durable state on both entry points.');
+        $this->assertSame('rejected', $api['status']);
+        $this->assertSame((int) $actor->id, $api['assignee']);
+        $this->assertSame([['action' => 'rejected', 'to_unit_id' => null]], $api['activities']);
+        // #1990: rejecting the last open ticket completes the parent task on
+        // both entry points.
+        $this->assertTrue($api['task_completed']);
+        // No notification and no audit row on either entry point.
+        $this->assertSame(0, $api['notifications']);
+        $this->assertSame(0, $this->auditRows($apiTicket));
+        $this->assertSame(0, $this->auditRows($webTicket));
+    }
+
+    public function test_forward_reaches_the_same_state_from_web_and_api(): void
+    {
+        ['user' => $actor, 'unit' => $unit] = $this->actor();
+
+        $target = Unit::create([
+            'name' => 'Parity destination',
+            'is_active' => true,
+            'can_receive_tickets' => true,
+        ]);
+        $recipient = $this->teammateOnUnit($target);
+
+        $apiTicket = $this->ticket($actor, $unit, ['status' => 'created']);
+        $webTicket = $this->ticket($actor, $unit, ['status' => 'created']);
+
+        $this->apiPost("/api/tickets/{$apiTicket->id}/forward", [
+            'unit_id' => $target->id,
+            'note' => 'API note',
+        ], $this->token($actor))->assertStatus(200);
+
+        $this->actingAs($actor);
+        Livewire::test('tickets.inbox')
+            ->call('showTicket', $webTicket->id)
+            ->set('targetUnitId', $target->id)
+            ->set('targetUnitName', $target->name)
+            ->set('forwardNote', 'Web note')
+            ->call('forward')
+            ->assertDispatched('swal', function ($name, $params) {
+                return ($params[0]['title'] ?? '') === 'تیکت با موفقیت ارجاع شد';
+            });
+
+        $api = $this->snapshot($apiTicket);
+        $web = $this->snapshot($webTicket);
+
+        $this->assertSame($api, $web, 'Forward must leave the same durable state on both entry points.');
+        $this->assertSame('forwarded', $api['status']);
+        $this->assertSame((int) $target->id, $api['unit_id']);
+        $this->assertNull($api['assignee']);
+        $this->assertSame([['action' => 'forwarded', 'to_unit_id' => (int) $target->id]], $api['activities']);
+
+        // Only the destination is notified — once per entry point.
+        $this->assertSame(2, DB::table('notifications')
+            ->where('user_id', $recipient->id)
+            ->where('type', 'ticket_forwarded')
+            ->count());
+        $this->assertSame(0, DB::table('notifications')
+            ->where('user_id', $actor->id)
+            ->count());
+        $this->assertSame(0, $this->auditRows($apiTicket));
+        $this->assertSame(0, $this->auditRows($webTicket));
+    }
 }

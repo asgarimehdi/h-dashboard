@@ -438,6 +438,51 @@ class ApiAbilityTest extends TestCase
         $this->assertSame('accepted', $ticket->fresh()->status);
     }
 
+    public function test_ticket_reject_rejects_foreign_unit_with_write_only_ability(): void
+    {
+        ['token' => $token] = $this->createTicketWriterInOwnUnit(['manage_unit_tickets']);
+        $foreignUnit = Unit::factory()->create();
+        $ticket = $this->createTicketInUnit($foreignUnit->id);
+
+        $this->apiPost("/api/tickets/{$ticket->id}/reject", [], $token)
+            ->assertForbidden()
+            ->assertJson(['message' => 'Unit not accessible.']);
+
+        $this->assertSame('created', $ticket->fresh()->status);
+    }
+
+    public function test_ticket_forward_rejects_foreign_unit_with_write_only_ability(): void
+    {
+        ['token' => $token] = $this->createTicketWriterInOwnUnit(['manage_unit_tickets']);
+        $foreignUnit = Unit::factory()->create();
+        $target = Unit::factory()->create(['is_active' => true, 'can_receive_tickets' => true]);
+        $ticket = $this->createTicketInUnit($foreignUnit->id);
+
+        $this->apiPost("/api/tickets/{$ticket->id}/forward", [
+            'unit_id' => $target->id,
+        ], $token)
+            ->assertForbidden()
+            ->assertJson(['message' => 'Unit not accessible.']);
+
+        $this->assertSame($foreignUnit->id, $ticket->fresh()->unit_id);
+    }
+
+    public function test_ticket_reject_and_forward_denied_without_write_ability(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['manage_unit_tickets'], 'admin');
+        $target = Unit::factory()->create(['is_active' => true, 'can_receive_tickets' => true]);
+        $ticket = $this->createTicketInUnit($unit->id);
+
+        $token = $user->createToken('read-only', ['tickets:read'])->plainTextToken;
+
+        $this->apiPost("/api/tickets/{$ticket->id}/reject", [], $token)->assertForbidden();
+        $this->apiPost("/api/tickets/{$ticket->id}/forward", ['unit_id' => $target->id], $token)->assertForbidden();
+
+        $fresh = $ticket->fresh();
+        $this->assertSame('created', $fresh->status);
+        $this->assertSame($unit->id, $fresh->unit_id);
+    }
+
     public function test_ticket_comment_store_rejects_foreign_unit_with_write_only_ability(): void
     {
         ['user' => $user, 'token' => $token] = $this->createTicketWriterInOwnUnit();

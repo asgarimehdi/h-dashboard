@@ -8,6 +8,7 @@ use App\Models\Person;
 use App\Models\TaskActivity;
 use App\Models\Ticket;
 use App\Models\TicketComment;
+use App\Models\Todo;
 use App\Models\Unit;
 use App\Models\User;
 use Database\Seeders\PermissionSeeder;
@@ -1568,5 +1569,264 @@ class TicketApiTest extends TestCase
             ->assertJsonPath('data.content', $content);
 
         $this->assertDatabaseHas('tickets', ['subject' => 'Boundary']);
+    }
+
+    // =====================================================================
+    // #2143 — reject and forward are shared with the web inbox
+    // =====================================================================
+
+    public function test_reject_returns_200_records_reason_and_completes_last_task(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+        $assignee = $this->createSecondUserInUnit($unit);
+
+        $todo = Todo::create([
+            'title' => 'Reject parity todo',
+            'start_at' => now(),
+            'is_completed' => false,
+            'unit_id' => $unit->id,
+        ]);
+
+        $ticket = $this->createAssignedTicket($user, $unit, 'accepted', [
+            'task_id' => $todo->id,
+            'current_assignee_id' => $assignee->id,
+        ]);
+
+        $token = $this->createApiToken($user, ['tickets:write']);
+        $response = $this->apiPost("/api/tickets/{$ticket->id}/reject", [
+            'reason' => 'اطلاعات ناقص است',
+        ], $token);
+
+        $response->assertStatus(200)
+            ->assertJsonPath('data.status', 'rejected');
+
+        $fresh = $ticket->fresh();
+        $this->assertSame('rejected', $fresh->status);
+        // #1609: the rejecter never overwrites the recorded assignee.
+        $this->assertSame($assignee->id, $fresh->current_assignee_id);
+
+        $activity = TaskActivity::query()
+            ->where('ticket_id', $ticket->id)
+            ->where('action', 'rejected')
+            ->firstOrFail();
+        $this->assertStringContainsString('اطلاعات ناقص است', (string) $activity->description);
+
+        // #1990: the last open ticket completes its parent task.
+        $this->assertTrue($todo->fresh()->is_completed);
+
+        // Reject sends no notification and writes no audit row.
+        $this->assertSame(0, DB::table('notifications')->count());
+        $this->assertSame(0, DB::table('activity_logs')->count());
+    }
+
+    public function test_reject_closed_ticket_returns_422(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+        $ticket = $this->createAssignedTicket($user, $unit, 'completed', [
+            'accepted_at' => now(),
+            'completed_at' => now(),
+        ]);
+
+        $token = $this->createApiToken($user, ['tickets:write']);
+        $response = $this->apiPost("/api/tickets/{$ticket->id}/reject", [], $token);
+
+        $response->assertStatus(422)
+            ->assertJson(['message' => 'Only open tickets can be rejected.']);
+
+        $this->assertSame('completed', $ticket->fresh()->status);
+        $this->assertDatabaseMissing('task_activities', [
+            'ticket_id' => $ticket->id,
+            'action' => 'rejected',
+        ]);
+    }
+
+    public function test_reject_returns_422_when_row_vanished_under_lock(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+        $ticket = $this->createAssignedTicket($user, $unit, 'created');
+
+        $this->fakeLockedTicketRow(null);
+
+        $token = $this->createApiToken($user, ['tickets:write']);
+        $response = $this->apiPost("/api/tickets/{$ticket->id}/reject", [], $token);
+
+        $response->assertStatus(422)
+            ->assertJson(['message' => 'Ticket no longer exists.']);
+
+        $this->assertSame('created', $ticket->fresh()->status);
+    }
+
+    public function test_reject_ticket_in_foreign_unit_returns_403(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+        $foreignUnit = Unit::factory()->create();
+        $ticket = $this->createTicketInForeignUnit($foreignUnit, 'created');
+
+        $token = $this->createApiToken($user, ['tickets:write']);
+        $response = $this->apiPost("/api/tickets/{$ticket->id}/reject", [], $token);
+
+        $response->assertStatus(403)
+            ->assertJson(['message' => 'Unit not accessible.']);
+
+        $this->assertSame('created', $ticket->fresh()->status);
+    }
+
+    public function test_reject_without_permission_is_forbidden(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['view_assigned_tickets']);
+        $ticket = $this->createAssignedTicket($user, $unit, 'created');
+
+        $token = $this->createApiToken($user, ['tickets:write']);
+        $response = $this->apiPost("/api/tickets/{$ticket->id}/reject", [], $token);
+
+        $response->assertStatus(403);
+
+        $this->assertSame('created', $ticket->fresh()->status);
+    }
+
+    public function test_forward_returns_200_moves_ticket_and_notifies_destination(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+        $target = Unit::factory()->create(['is_active' => true, 'can_receive_tickets' => true]);
+        $recipient = $this->createSecondUserInUnit($target);
+
+        $ticket = $this->createAssignedTicket($user, $unit, 'created');
+
+        $token = $this->createApiToken($user, ['tickets:write']);
+        $response = $this->apiPost("/api/tickets/{$ticket->id}/forward", [
+            'unit_id' => $target->id,
+            'note' => 'لطفاً بررسی شود',
+        ], $token);
+
+        $response->assertStatus(200)
+            ->assertJsonPath('data.status', 'forwarded')
+            ->assertJsonPath('data.unit_id', $target->id);
+
+        $fresh = $ticket->fresh();
+        $this->assertSame('forwarded', $fresh->status);
+        $this->assertSame($target->id, $fresh->unit_id);
+        $this->assertNull($fresh->current_assignee_id);
+
+        $activity = TaskActivity::query()
+            ->where('ticket_id', $ticket->id)
+            ->where('action', 'forwarded')
+            ->firstOrFail();
+        $this->assertSame($target->id, $activity->to_unit_id);
+        $this->assertStringContainsString('لطفاً بررسی شود', (string) $activity->description);
+
+        // Only the destination is notified; no creator notification, no audit.
+        $this->assertSame(1, DB::table('notifications')
+            ->where('user_id', $recipient->id)
+            ->where('type', 'ticket_forwarded')
+            ->count());
+        $this->assertSame(0, DB::table('activity_logs')->count());
+    }
+
+    public function test_forward_closed_ticket_returns_422(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+        $target = Unit::factory()->create(['is_active' => true, 'can_receive_tickets' => true]);
+        $ticket = $this->createAssignedTicket($user, $unit, 'rejected');
+
+        $token = $this->createApiToken($user, ['tickets:write']);
+        $response = $this->apiPost("/api/tickets/{$ticket->id}/forward", [
+            'unit_id' => $target->id,
+        ], $token);
+
+        $response->assertStatus(422)
+            ->assertJson(['message' => 'Closed tickets cannot be forwarded.']);
+
+        $fresh = $ticket->fresh();
+        $this->assertSame($unit->id, $fresh->unit_id);
+        $this->assertSame('rejected', $fresh->status);
+    }
+
+    public function test_forward_returns_422_when_destination_is_ineligible(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+        // UnitFactory defaults: active, but `can_receive_tickets = false`.
+        $target = Unit::factory()->create(['is_active' => true, 'can_receive_tickets' => false]);
+        $ticket = $this->createAssignedTicket($user, $unit, 'created');
+
+        $token = $this->createApiToken($user, ['tickets:write']);
+        $response = $this->apiPost("/api/tickets/{$ticket->id}/forward", [
+            'unit_id' => $target->id,
+        ], $token);
+
+        // The destination validation message is Persian, under errors.unit_id.
+        $response->assertStatus(422)
+            ->assertJsonValidationErrors('unit_id')
+            ->assertJsonPath('errors.unit_id.0', 'این واحد امکان دریافت تیکت ندارد.');
+
+        $this->assertSame($unit->id, $ticket->fresh()->unit_id);
+    }
+
+    public function test_forward_returns_422_when_row_vanished_under_lock(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+        $target = Unit::factory()->create(['is_active' => true, 'can_receive_tickets' => true]);
+        $ticket = $this->createAssignedTicket($user, $unit, 'created');
+
+        $this->fakeLockedTicketRow(null);
+
+        $token = $this->createApiToken($user, ['tickets:write']);
+        $response = $this->apiPost("/api/tickets/{$ticket->id}/forward", [
+            'unit_id' => $target->id,
+        ], $token);
+
+        $response->assertStatus(422)
+            ->assertJson(['message' => 'Ticket no longer exists.']);
+
+        $this->assertSame($unit->id, $ticket->fresh()->unit_id);
+    }
+
+    public function test_forward_ticket_in_foreign_unit_returns_403(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+        $foreignUnit = Unit::factory()->create();
+        $target = Unit::factory()->create(['is_active' => true, 'can_receive_tickets' => true]);
+        $ticket = $this->createTicketInForeignUnit($foreignUnit, 'created');
+
+        $token = $this->createApiToken($user, ['tickets:write']);
+        $response = $this->apiPost("/api/tickets/{$ticket->id}/forward", [
+            'unit_id' => $target->id,
+        ], $token);
+
+        $response->assertStatus(403)
+            ->assertJson(['message' => 'Unit not accessible.']);
+
+        $this->assertSame($foreignUnit->id, $ticket->fresh()->unit_id);
+    }
+
+    public function test_forward_without_permission_is_forbidden(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['view_assigned_tickets']);
+        $target = Unit::factory()->create(['is_active' => true, 'can_receive_tickets' => true]);
+        $ticket = $this->createAssignedTicket($user, $unit, 'created');
+
+        $token = $this->createApiToken($user, ['tickets:write']);
+        $response = $this->apiPost("/api/tickets/{$ticket->id}/forward", [
+            'unit_id' => $target->id,
+        ], $token);
+
+        $response->assertStatus(403);
+
+        $this->assertSame($unit->id, $ticket->fresh()->unit_id);
+    }
+
+    /**
+     * A ticket in someone else's unit, for the source-scope 403 probes.
+     */
+    private function createTicketInForeignUnit(Unit $unit, string $status): Ticket
+    {
+        return Ticket::create([
+            'ticket_code' => 'T-'.fake()->unique()->numerify('######'),
+            'user_id' => null,
+            'unit_id' => $unit->id,
+            'subject' => 'Foreign scope probe',
+            'content' => 'Body',
+            'priority' => 'normal',
+            'status' => $status,
+        ]);
     }
 }
