@@ -160,6 +160,8 @@ Unified field-level audit trail (merged with the old `/history` system; `hardwar
 | POST | `/api/tickets/{ticket}/assign` | Assign to user |
 | POST | `/api/tickets/{ticket}/accept` | Accept assigned ticket |
 | POST | `/api/tickets/{ticket}/complete` | Mark complete |
+| POST | `/api/tickets/{ticket}/reject` | Reject an open ticket (`created`/`forwarded`/`accepted`, not archived). Optional `reason` (string, max 500) is recorded in the activity. **422** for a closed/vanished ticket (`Only open tickets can be rejected.` / `Ticket no longer exists.`); **403** when the ticket's source unit is outside the caller's scope. |
+| POST | `/api/tickets/{ticket}/forward` | Forward the ticket to another unit. `unit_id` required and must be an eligible destination (`is_active` + `can_receive_tickets`, same `TicketTargetUnit` rule as the web inbox; its Persian validation message is under `errors.unit_id`); optional `note` (string, max 500). **422** for a closed/vanished ticket (`Closed tickets cannot be forwarded.` / `Ticket no longer exists.`); **403** when the source unit is outside the caller's scope. The destination unit is notified; no creator notification and no `activity_logs` row. |
 
 ### Ticket Comments (`/api/tickets/{ticket}/comments`)
 

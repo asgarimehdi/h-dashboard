@@ -7,13 +7,11 @@ use App\Models\Todo;
 use App\Models\Unit;
 use App\Rules\TicketTargetUnit;
 use App\Services\AccessService;
-use App\Services\NotificationService;
 use App\Services\TicketTransitionFailure;
 use App\Services\TicketTransitionService;
 use App\Support\ActorLabel;
 use Illuminate\Contracts\Validation\ValidationRule;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Livewire\Attributes\Computed;
@@ -322,75 +320,17 @@ trait TicketsInboxFlow
             'forwardNote' => 'nullable|string|max:500',
         ]);
 
-        // Re-resolve server-side: targetUnitName is display state the client can
-        // still set, and it lands in the audit trail.
-        $targetUnitName = $this->resolveTargetUnitName();
-
+        // #2143: the lock, the closed guard, the activity row and the
+        // destination notification live in TicketTransitionService. This
+        // adapter keeps validation, the scoped lookup and the user-facing
+        // messages.
         try {
-            $outcome = DB::transaction(function () use ($ticket, $targetUnitName): string {
-                // #1608: this write sets status = 'forwarded' and clears the
-                // assignee, which on a closed ticket resurrects it and leaves
-                // stale completed_at / archived_at behind. Archiving is one-way
-                // (#929), so the guard reads the LOCKED row — a pre-check on the
-                // bound model leaves the same check-then-act window as the API.
-                $locked = DB::select(
-                    'SELECT id, status, archived_at FROM tickets WHERE id = ? FOR UPDATE',
-                    [$ticket->id]
-                );
-
-                if ($locked === []) {
-                    return 'missing';
-                }
-
-                if ($this->isClosedTicketRow($locked[0])) {
-                    return 'closed';
-                }
-
-                $ticket->update([
-                    'unit_id' => $this->targetUnitId,
-                    'status' => 'forwarded',
-                    'current_assignee_id' => null,
-                ]);
-
-                $ticket->activities()->create([
-                    'user_id' => auth()->id(),
-                    'action' => 'forwarded',
-                    'description' => 'ارجاع تیکت به واحد: '.$targetUnitName.' - توضیحات: '.$this->forwardNote,
-                    // Issue #818: the destination was only in the description;
-                    // nothing recorded it structurally on this path.
-                    'to_unit_id' => $this->targetUnitId,
-                ]);
-
-                // Issue #818 (correction 5): forward() sent no notification while
-                // submitAction() did, so two ways of doing the same thing behaved
-                // differently. Both paths now notify the destination unit, and both
-                // do it inside the transaction — so a failed fan-out rolls the
-                // move back instead of leaving a ticket forwarded silently.
-                NotificationService::notifyUnit(
-                    $this->targetUnitId,
-                    'ticket_forwarded',
-                    'تیکت ارجاع شد',
-                    "تیکت #{$ticket->ticket_code} به واحد شما ارجاع شد - موضوع: {$ticket->subject}",
-                    '/tickets/inbox'
-                );
-
-                return 'ok';
-            });
-
-            if ($outcome === 'missing') {
-                $this->dispatch('swal', ['title' => 'تیکت یافت نشد.', 'icon' => 'error']);
-
-                return;
-            }
-
-            if ($outcome !== 'ok') {
-                $this->dispatch('swal', ['title' => 'تیکت بسته قابل ارجاع مجدد نیست.', 'icon' => 'error']);
-
-                return;
-            }
-
-            $this->dispatch('swal', ['title' => 'تیکت با موفقیت ارجاع شد', 'icon' => 'success']);
-            $this->closeDetail();
+            $transition = app(TicketTransitionService::class)->forward(
+                $ticket,
+                (int) Auth::id(),
+                (int) $this->targetUnitId,
+                $this->forwardNote,
+            );
         } catch (\Exception $e) {
             // #1980: a failed forward used to vanish — no report, no log. The
             // operator keeps the generic toast; the details go to log + Sentry.
@@ -404,16 +344,24 @@ trait TicketsInboxFlow
             ]);
 
             $this->dispatch('swal', ['title' => 'خطا در انجام عملیات', 'icon' => 'error']);
-        }
-    }
 
-    /**
-     * #1608: a ticket is closed once its status is terminal or it is archived
-     * (#929: archiving is a timestamp on a `completed` row, one-way).
-     */
-    protected function isClosedTicketRow(object $row): bool
-    {
-        return in_array($row->status, ['completed', 'rejected'], true) || $row->archived_at !== null;
+            return;
+        }
+
+        if (! $transition->ok) {
+            if ($transition->has(TicketTransitionFailure::Missing)) {
+                $this->dispatch('swal', ['title' => 'تیکت یافت نشد.', 'icon' => 'error']);
+
+                return;
+            }
+
+            $this->dispatch('swal', ['title' => 'تیکت بسته قابل ارجاع مجدد نیست.', 'icon' => 'error']);
+
+            return;
+        }
+
+        $this->dispatch('swal', ['title' => 'تیکت با موفقیت ارجاع شد', 'icon' => 'success']);
+        $this->closeDetail();
     }
 
     /**
@@ -492,69 +440,19 @@ trait TicketsInboxFlow
             return;
         }
 
-        // #1609: the write used to be unconditional, so rejecting a
-        // `completed`/`rejected` ticket silently resurrected a closed row
-        // (`completed_at`/`archived_at` left behind) — archiving is one-way
-        // (#929). The decision now rides on a locked re-read, exactly like
-        // acceptTicket() (#1564): a status that moved, an archived row, or a
-        // deleted one is a loss, not a write.
-        $rejected = DB::transaction(function () use ($ticket) {
-            $locked = DB::select(
-                'SELECT id, status, archived_at FROM tickets WHERE id = ? FOR UPDATE',
-                [$ticket->id]
-            );
+        // #2143: the lock, the terminal-state guard, the #1990 parent-task
+        // decision and the TaskActivity all live in TicketTransitionService.
+        // The web path sends no reason (that parameter is API-only).
+        $transition = app(TicketTransitionService::class)->reject($ticket, (int) Auth::id());
 
-            $lockedRow = $locked[0] ?? null;
-
-            if ($lockedRow === null
-                || $lockedRow->archived_at !== null
-                || ! in_array($lockedRow->status, ['created', 'forwarded', 'accepted'], true)) {
-                $this->dispatch('swal', [
-                    'title' => 'تیکت قابل رد شدن نیست',
-                    'icon' => 'warning',
-                ]);
-
-                return false;
-            }
-
-            // #1609: `current_assignee_id` is deliberately NOT rewritten with
-            // the rejecter — the activity row's `user_id` is the rejecter
-            // record, and overwriting the assignment erased who held the
-            // ticket.
-            $ticket->update(['status' => 'rejected']);
-
-            // #1990: rejecting the last open ticket leaves the parent with zero
-            // open tickets, so the same locked decision that completion uses
-            // must run here too. Deterministic, not a race — but without it the
-            // parent stays open for good, and nothing later re-checks it.
-            if ($ticket->task_id) {
-                $doneTaskIds = app(TicketTransitionService::class)
-                    ->completableTaskIds([(int) $ticket->task_id]);
-
-                if ($doneTaskIds !== []) {
-                    // Model update, not a mass update: `Todo::updated` must fire
-                    // so the report/dashboard caches are invalidated.
-                    Todo::query()
-                        ->whereIn('id', $doneTaskIds)
-                        ->get()
-                        ->each(fn (Todo $task) => $task->update(['is_completed' => true]));
-                }
-            }
-
-            $ticket->activities()->create([
-                'user_id' => auth()->id(),
-                'action' => 'rejected',
-                'description' => 'تیکت توسط واحد '.(auth()->user()->person?->unit?->name ?? 'بدون واحد').' رد شد.',
+        // A lost transition keeps the existing single warning: the pre-service
+        // path did not distinguish a vanished row from a closed one either.
+        if (! $transition->ok) {
+            $this->dispatch('swal', [
+                'title' => 'تیکت قابل رد شدن نیست',
+                'icon' => 'warning',
             ]);
 
-            return true;
-        });
-
-        // The losing branch already dispatched its warning. Running the success
-        // toast and closeDetail() unconditionally would replace that warning
-        // before it renders and reset modal state for a write that never
-        // happened (#1564).
-        if (! $rejected) {
             return;
         }
 
@@ -634,26 +532,17 @@ trait TicketsInboxFlow
         // or the notification body.
         $targetUnitName = $this->resolveTargetUnitName();
 
-        // #1615: files are written BEFORE the transaction, off the row lock —
-        // the same split #1303 made in `saveTicket()`. The `finally` below
-        // deletes them on every exit path that does not commit, and that is not
-        // optional: five early `rollBack()` returns further down run before the
-        // attachment rows are written, so moving `store()` up without the
-        // cleanup would orphan a file on each of them. The loop stays inside the
-        // `try` on purpose — a failure while storing the Nth file must still
-        // delete the N-1 files already written to disk.
+        // #1615: files are written BEFORE the service transition, off the row
+        // lock — the same split #1303 made in `saveTicket()`. The `finally`
+        // below deletes them on every exit path that does not commit: an early
+        // refusal return before the attachment rows are written would otherwise
+        // orphan a file. The loop stays inside the `try` on purpose — a failure
+        // while storing the Nth file must still delete the N-1 files already
+        // written to disk.
         /** @var list<array{path: string, file_name: string, file_size: int}> $storedFiles */
         $storedFiles = [];
 
         $committed = false;
-
-        // #1699: `submitAction()` only owns a transaction on the forward
-        // branch; the completed branch hands that to TicketTransitionService,
-        // which opens and rolls back its own. The catch must not roll back a
-        // transaction this method never started (in a test that is
-        // RefreshDatabase's outer transaction, and rolling it back would erase
-        // the fixtures).
-        $startedTransaction = false;
 
         try {
             foreach ($this->completionFiles ?: [] as $file) {
@@ -714,106 +603,34 @@ trait TicketsInboxFlow
                 return;
             }
 
-            DB::beginTransaction();
-            $startedTransaction = true;
-
-            // #1609: the pre-check above reads a row that can move before this
-            // write — `assign()`/`forward()`/`acceptTicket()` all mutate it,
-            // and with `targetUnitId` set the pre-check was skipped entirely,
-            // so the forwarded branch ran for ANY status (a closed ticket could
-            // be moved and reopened as `forwarded`). Mirror acceptTicket()'s
-            // locked re-read (#1564): the transition decision is made on the
-            // row this transaction will write. `archived_at` rides along
-            // because an archived row is terminal (#929). The completed branch
-            // no longer reaches this code — it is TicketTransitionService now
-            // (#1699) — so both probes below serve forwarding only.
-            $locked = DB::select(
-                'SELECT id, status, current_assignee_id, archived_at FROM tickets WHERE id = ? FOR UPDATE',
-                [$ticket->id]
+            // #2143: the forward write — locked closed guard, unit/status/
+            // assignee update, TaskActivity, destination notification and
+            // attachment rows — is owned by TicketTransitionService. This
+            // adapter still stores the files and owns the messages; the
+            // service's own transaction rolls the write back on failure, so
+            // the `finally` deletes the already-stored files.
+            $transition = app(TicketTransitionService::class)->forward(
+                $ticket,
+                (int) Auth::id(),
+                (int) $this->targetUnitId,
+                $this->completionNote,
+                $storedFiles,
             );
 
-            $lockedRow = $locked[0] ?? null;
-
-            // A deleted row is a loss, not an undefined-offset 500.
-            if ($lockedRow === null
-                || $lockedRow->archived_at !== null
-                || in_array($lockedRow->status, ['completed', 'rejected'], true)) {
-                DB::rollBack();
-                $this->addError('completionNote', 'تیکت بسته را نمی‌توان مجدداً ارجاع داد یا مختومه کرد.');
+            if (! $transition->ok) {
+                if ($transition->has(TicketTransitionFailure::Missing)) {
+                    $this->addError('completionNote', 'تیکت یافت نشد.');
+                } else {
+                    $this->addError('completionNote', 'تیکت بسته را نمی‌توان مجدداً ارجاع داد یا مختومه کرد.');
+                }
 
                 return;
             }
 
-            // #1608: same locked terminal-state guard as forward(). The
-            // status check above runs on the bound model, so a closed ticket
-            // forwarded through this modal used to be resurrected as
-            // `forwarded`.
-            $locked = DB::select(
-                'SELECT id, status, archived_at FROM tickets WHERE id = ? FOR UPDATE',
-                [$ticket->id]
-            );
-
-            if ($locked === []) {
-                DB::rollBack();
-                $this->addError('completionNote', 'تیکت یافت نشد.');
-
-                return;
-            }
-
-            if ($this->isClosedTicketRow($locked[0])) {
-                DB::rollBack();
-                $this->addError('completionNote', 'تیکت بسته قابل ارجاع مجدد نیست.');
-
-                return;
-            }
-
-            $ticket->update([
-                'unit_id' => $this->targetUnitId,
-                'status' => 'forwarded',
-                'current_assignee_id' => null,
-            ]);
-            $description = "ارجاع تیکت به واحد: {$targetUnitName}";
-            if ($this->completionNote) {
-                $description .= " | توضیحات: {$this->completionNote}";
-            }
-            $message = "تیکت با موفقیت به واحد {$targetUnitName} ارجاع شد.";
-
-            // ارسال اعلان به واحد مقصد
-            NotificationService::notifyUnit(
-                $this->targetUnitId,
-                'ticket_forwarded',
-                'تیکت ارجاع شد',
-                "تیکت #{$ticket->ticket_code} به واحد شما ارجاع شد - موضوع: {$ticket->subject}",
-                '/tickets/inbox'
-            );
-
-            $newActivity = $ticket->activities()->create([
-                'user_id' => auth()->id(),
-                'action' => $actionType,
-                'description' => $description,
-                'to_unit_id' => $this->targetUnitId ?? $ticket->unit_id,
-            ]);
-
-            // #1615: the files are already on disk (see the top of this method);
-            // this loop only records them. Nothing here touches the disk, so a
-            // rollback can never strand a file on its own.
-            foreach ($storedFiles as $stored) {
-                $ticket->attachments()->create([
-                    'user_id' => auth()->id(),
-                    'activity_id' => $newActivity->id,
-                    'file_path' => $stored['path'],
-                    'file_name' => $stored['file_name'],
-                    'file_size' => $stored['file_size'],
-                ]);
-            }
-
-            DB::commit();
-            $startedTransaction = false;
-
-            // Only a commit makes the files permanent. Set it immediately —
-            // before the UI resets below, which live inside this `try` — so a
-            // post-commit failure never deletes the files of durable rows.
+            // Only a committed service transition makes the files permanent.
             $committed = true;
+
+            $message = "تیکت با موفقیت به واحد {$targetUnitName} ارجاع شد.";
 
             // #1176: `showingTicket` became a computed — resetting it meant
             // writing to a computed and blowing up. The id reset covers the
@@ -830,19 +647,13 @@ trait TicketsInboxFlow
         } catch (\Throwable $e) {
             // #1615: \Throwable, not \Exception — a PHP `Error` (TypeError,
             // ErrorException) is not an \Exception, so it escaped the old catch
-            // and left the transaction and its writes open. #1699: only roll
-            // back a transaction this method opened; the completed branch's
-            // service already rolled its own back, and the level guard covers a
-            // failure that happened before `beginTransaction()` (a disk error
-            // above) where `rollBack()` would throw.
-            if ($startedTransaction && DB::transactionLevel() > 0) {
-                DB::rollBack();
-                $startedTransaction = false;
-            }
-
+            // and left the write open. Both transition branches now run their
+            // own service transaction, so this method never rolls one back: a
+            // rollback here would hit RefreshDatabase's outer transaction in
+            // tests and erase the fixtures.
             // #1980: report + a structured log; the user gets a generic message.
             // `committed` tells a lost write apart from a post-commit UI failure
-            // (:786-799 runs inside this try).
+            // (the dispatch below runs inside this try).
             report($e);
             Log::error('TicketsInboxFlow::submitAction failed', [
                 'ticket_id' => $ticket->id,
@@ -854,8 +665,8 @@ trait TicketsInboxFlow
 
             $this->addError('completionNote', 'خطایی در ثبت عملیات رخ داد. لطفاً دوباره تلاش کنید.');
         } finally {
-            // Every non-committing exit — the five early returns, the catch, and
-            // a future `throw` — lands here. One cleanup point, not seven.
+            // Every non-committing exit — the early returns, the catch, and a
+            // future `throw` — lands here. One cleanup point, not many.
             if (! $committed) {
                 Storage::disk('local')->delete(array_column($storedFiles, 'path'));
             }

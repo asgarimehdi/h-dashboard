@@ -401,6 +401,82 @@ class TicketController extends Controller
     }
 
     /**
+     * #2143: reject an open ticket. `reason` is API-only; the web path sends
+     * null. Failures keep the accept/complete 422 style: vanished row and
+     * closed/terminal status. The source unit's scope check is the 403.
+     */
+    public function reject(UnitScopedRequest $request, Ticket $ticket): JsonResponse
+    {
+        $result = $request->assertAccessibleUnit($ticket->unit_id);
+        if ($result !== true) {
+            return $result;
+        }
+
+        $validated = $request->validate([
+            'reason' => ['nullable', 'string', 'max:500'],
+        ]);
+
+        $transition = app(TicketTransitionService::class)->reject(
+            $ticket,
+            (int) $request->user()->id,
+            $validated['reason'] ?? null,
+        );
+
+        if (! $transition->ok) {
+            if ($transition->has(TicketTransitionFailure::Missing)) {
+                return response()->json(['message' => 'Ticket no longer exists.'], 422);
+            }
+
+            return response()->json(['message' => 'Only open tickets can be rejected.'], 422);
+        }
+
+        return response()->json([
+            'success' => true,
+            'data' => new TicketDetailResource($ticket->fresh()->load(['unit:id,name', 'assignee:id,n_code'])),
+        ]);
+    }
+
+    /**
+     * #2143: forward a ticket to another unit. `unit_id` uses the same
+     * `TicketTargetUnit` eligibility rule as the web inbox (its validation
+     * messages are Persian and land under `errors.unit_id`); `note` is
+     * optional. Failures are the 422 accept/complete style, and the source
+     * unit's scope check is the 403.
+     */
+    public function forward(UnitScopedRequest $request, Ticket $ticket): JsonResponse
+    {
+        $result = $request->assertAccessibleUnit($ticket->unit_id);
+        if ($result !== true) {
+            return $result;
+        }
+
+        $validated = $request->validate([
+            'unit_id' => ['required', new TicketTargetUnit],
+            'note' => ['nullable', 'string', 'max:500'],
+        ]);
+
+        $transition = app(TicketTransitionService::class)->forward(
+            $ticket,
+            (int) $request->user()->id,
+            (int) $validated['unit_id'],
+            $validated['note'] ?? null,
+        );
+
+        if (! $transition->ok) {
+            if ($transition->has(TicketTransitionFailure::Missing)) {
+                return response()->json(['message' => 'Ticket no longer exists.'], 422);
+            }
+
+            return response()->json(['message' => 'Closed tickets cannot be forwarded.'], 422);
+        }
+
+        return response()->json([
+            'success' => true,
+            'data' => new TicketDetailResource($ticket->fresh()->load(['unit:id,name', 'assignee:id,n_code'])),
+        ]);
+    }
+
+    /**
      * #1608: perform a ticket write atomically.
      *
      * The controller validates the bound model first (fast path, and the source
