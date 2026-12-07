@@ -21,7 +21,7 @@
         "eslint-config-prettier": "^10.1.9",
         "fullcalendar": "7.1.5",
         "globals": "^17.15.0",
-        "highcharts": "12.6.2",
+        "highcharts": "13.1.1",
         "laravel-vite-plugin": "^3.2",
         "leaflet": "1.9.4",
         "prettier": "^3.10.1",
