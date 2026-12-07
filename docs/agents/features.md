@@ -60,6 +60,10 @@ Free-text, `string(20)`, **nullable**, migration `2026_09_30_000001_add_phone_to
 
 > Deliberately **no format validation** — the form rule is `'phone' => 'nullable|string|max:20'`. Real Iranian numbers arrive as `0912…`, `+98…`, or `0912 345 6789`; a strict pattern would silently reject valid rows. Do not "tighten" it into a regex.
 
+## Event listeners (issue #2136)
+
+**Laravel event discovery (`app/Listeners`) is the only listener-registration path.** Do not add an `EventServiceProvider::$listen` map or register that provider in `bootstrap/providers.php` — `Dispatcher::listen()` appends without dedupe, so a second registration runs the handler twice. The empty `App\Providers\EventServiceProvider` was deleted in #2136; `StoreSessionEpoch` (#2112) is discovered, as pinned by `SessionEpochRevocationTest`'s raw-listener assertion.
+
 ## Reusable unit tree (issue #704)
 
 The tree UI is generic and shared: `resources/views/livewire/unit/tree.blade.php` + `tree-node.blade.php` (single-file Livewire component `unit.tree`), backed by `app/Services/UnitTreeService.php` (scope-rooted `roots()`, `childrenOf()`, `search()`, `ancestorChain()` — all take `$accessibleIds` as an argument, never read `auth()`).
