@@ -147,6 +147,55 @@ final class ApiContractTransformer implements DocumentTransformer
         $operation->responses = array_values($responses);
 
         $this->documentBinaryDownloads($operation, $path);
+        $this->pinZabbixItemIdSchemas($operation, $path);
+    }
+
+    /**
+     * The Zabbix item-id query parameters are validated with
+     * `Rule::in(ZabbixDevice::registeredItemIds())`, i.e. against the *live*
+     * registry. Scramble reflects that rule into an OpenAPI `enum`, so the
+     * committed contract would embed whatever item IDs happen to be in the
+     * database where the spec is generated — and `[""]` where the registry is
+     * empty, as in CI. The runtime rule stays exactly as-is (fail-closed on an
+     * empty registry); only the documented schema is pinned to "numeric
+     * string" so a seeded local database and CI's empty registry export the
+     * same bytes.
+     */
+    private function pinZabbixItemIdSchemas(Operation $operation, string $path): void
+    {
+        if ($operation->method !== 'get') {
+            return;
+        }
+
+        $names = match (ltrim($path, '/')) {
+            'zabbix/multi-latest' => ['item_ids', 'item_ids[]'],
+            'zabbix/traffic' => ['out_item_id', 'in_item_id'],
+            default => [],
+        };
+
+        if ($names === []) {
+            return;
+        }
+
+        foreach ($operation->parameters as $parameter) {
+            if (! $parameter instanceof Parameter
+                || $parameter->in !== 'query'
+                || ! in_array($parameter->name, $names, true)) {
+                continue;
+            }
+
+            $schema = $parameter->schema;
+            if (! $schema instanceof Schema) {
+                continue;
+            }
+
+            $type = $schema->type;
+            if ($type instanceof ArrayType) {
+                $type->items->enum([]);
+            } else {
+                $type->enum([]);
+            }
+        }
     }
 
     private function hasPathParameters(Operation $operation): bool
