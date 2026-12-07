@@ -403,6 +403,217 @@ class TicketApiTest extends TestCase
         $this->assertLessThanOrEqual(10, $twentyRows, "The list does more fixed queries than expected: {$twentyRows}.");
     }
 
+    /**
+     * #2145: a helper for the list-search tests — the field defaults keep each
+     * test focused on the predicate under test.
+     */
+    private function makeTicket(User $user, Unit $unit, array $attributes = []): Ticket
+    {
+        return Ticket::create([
+            'ticket_code' => 'T-'.fake()->unique()->bothify('???###'),
+            'user_id' => $user->id,
+            'unit_id' => $unit->id,
+            'subject' => 'Subject',
+            'content' => 'Body',
+            'priority' => 'normal',
+            'status' => 'created',
+            ...$attributes,
+        ]);
+    }
+
+    /**
+     * #2145: `search` matches the full code and any part of it. The web
+     * `applyTicketSearch()` contract is `contains`, not prefix.
+     */
+    public function test_index_search_matches_full_and_partial_ticket_code(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['view_assigned_tickets', 'view_all_tickets'], 'admin');
+        $target = $this->makeTicket($user, $unit, ['ticket_code' => 'T-AB12CD34']);
+        $this->makeTicket($user, $unit, ['ticket_code' => 'T-ZZ99YY88']);
+
+        $token = $this->createApiToken($user, ['tickets:read']);
+
+        $full = $this->apiGet('/api/tickets?'.http_build_query(['search' => 'T-AB12CD34']), $token);
+        $full->assertStatus(200)->assertJsonCount(1, 'data');
+        $this->assertSame($target->id, $full->json('data.0.id'));
+
+        $partial = $this->apiGet('/api/tickets?'.http_build_query(['search' => 'B12C']), $token);
+        $partial->assertStatus(200)->assertJsonCount(1, 'data');
+        $this->assertSame($target->id, $partial->json('data.0.id'));
+
+        // Case stays byte-sensitive, exactly like the web search: a lowercase
+        // code finds nothing (documented in references/api-endpoints.md).
+        $lower = $this->apiGet('/api/tickets?'.http_build_query(['search' => 't-ab12cd34']), $token);
+        $lower->assertStatus(200)->assertJsonCount(0, 'data');
+    }
+
+    /**
+     * #2145: the folded arms — the subject is STORED with an Arabic yeh, an
+     * Arabic kaf and a ZWNJ, and searched with the Persian spellings and a
+     * space. A raw LIKE on `subject` fails this; `applyTicketSearch()` does not.
+     */
+    public function test_index_search_folds_persian_subject_variants(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['view_assigned_tickets', 'view_all_tickets'], 'admin');
+        $stored = $this->makeTicket($user, $unit, [
+            'ticket_code' => 'T-FOLD',
+            'subject' => "پشتيباني\u{200C}شبكه",
+        ]);
+        $this->makeTicket($user, $unit, ['ticket_code' => 'T-OTHER', 'subject' => 'موضوع نامرتبط']);
+
+        $token = $this->createApiToken($user, ['tickets:read']);
+
+        // Persian yeh (ی) and kaf (ک) plus a plain space instead of the ZWNJ.
+        $response = $this->apiGet('/api/tickets?'.http_build_query(['search' => 'پشتیبانی شبکه']), $token);
+
+        $response->assertStatus(200)->assertJsonCount(1, 'data');
+        $this->assertSame($stored->id, $response->json('data.0.id'));
+
+        // A partial subject is enough (contains, not exact).
+        $partial = $this->apiGet('/api/tickets?'.http_build_query(['search' => 'شبکه']), $token);
+        $partial->assertStatus(200)->assertJsonCount(1, 'data');
+        $this->assertSame($stored->id, $partial->json('data.0.id'));
+    }
+
+    /**
+     * #2145: `%`, `_` and `\` are literals in the term, and `%%` matches only a
+     * literal "%%" — it must never fall back to "return everything".
+     */
+    public function test_index_search_escapes_like_wildcards(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['view_assigned_tickets', 'view_all_tickets'], 'admin');
+        $percent = $this->makeTicket($user, $unit, ['subject' => 'پورت 100% خراب']);
+        $percentDecoy = $this->makeTicket($user, $unit, ['subject' => 'پورت 100X خراب']);
+        $underscore = $this->makeTicket($user, $unit, ['subject' => 'پورت a_b']);
+        $underscoreDecoy = $this->makeTicket($user, $unit, ['subject' => 'پورت axb']);
+        $backslash = $this->makeTicket($user, $unit, ['subject' => 'مسیر back\\slash']);
+        $backslashDecoy = $this->makeTicket($user, $unit, ['subject' => 'مسیر backslash']);
+
+        $token = $this->createApiToken($user, ['tickets:read']);
+
+        $percentResponse = $this->apiGet('/api/tickets?'.http_build_query(['search' => '100%']), $token);
+        $percentResponse->assertStatus(200)->assertJsonCount(1, 'data');
+        $this->assertSame($percent->id, $percentResponse->json('data.0.id'));
+        $this->assertNotSame($percentDecoy->id, $percentResponse->json('data.0.id'));
+
+        $underscoreResponse = $this->apiGet('/api/tickets?'.http_build_query(['search' => 'a_b']), $token);
+        $underscoreResponse->assertStatus(200)->assertJsonCount(1, 'data');
+        $this->assertSame($underscore->id, $underscoreResponse->json('data.0.id'));
+        $this->assertNotSame($underscoreDecoy->id, $underscoreResponse->json('data.0.id'));
+
+        $backslashResponse = $this->apiGet('/api/tickets?'.http_build_query(['search' => 'back\\slash']), $token);
+        $backslashResponse->assertStatus(200)->assertJsonCount(1, 'data');
+        $this->assertSame($backslash->id, $backslashResponse->json('data.0.id'));
+        $this->assertNotSame($backslashDecoy->id, $backslashResponse->json('data.0.id'));
+
+        // All six rows exist and the user can list them unfiltered.
+        $this->apiGet('/api/tickets', $token)->assertStatus(200)->assertJsonCount(6, 'data');
+
+        $this->apiGet('/api/tickets?'.http_build_query(['search' => '%%']), $token)
+            ->assertStatus(200)
+            ->assertJsonCount(0, 'data');
+    }
+
+    /**
+     * #2145: an out-of-scope `unit_id` is a raw filter on the fail-closed
+     * scope — an empty page, never a leak and never a 403. The base
+     * `whereIn('unit_id', accessibleIds())` is not bypassed by the filter.
+     */
+    public function test_index_search_and_unit_id_never_leak_out_of_scope_tickets(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['view_assigned_tickets', 'view_all_tickets'], 'admin');
+        $otherUnit = Unit::factory()->create();
+
+        $mine = $this->makeTicket($user, $unit, ['subject' => 'اشتراک شبکه']);
+        $theirs = $this->makeTicket($user, $otherUnit, ['subject' => 'خارج از دسترس']);
+
+        $token = $this->createApiToken($user, ['tickets:read']);
+
+        $scoped = $this->apiGet('/api/tickets?'.http_build_query(['search' => 'اشتراک شبکه']), $token);
+        $scoped->assertStatus(200)->assertJsonCount(1, 'data');
+        $this->assertSame($mine->id, $scoped->json('data.0.id'));
+
+        $outOfScopeSearch = $this->apiGet('/api/tickets?'.http_build_query(['search' => 'خارج از دسترس']), $token);
+        $outOfScopeSearch->assertStatus(200)->assertJsonCount(0, 'data');
+
+        $outOfScopeUnit = $this->apiGet('/api/tickets?'.http_build_query(['unit_id' => $otherUnit->id]), $token);
+        $outOfScopeUnit->assertStatus(200)->assertJsonCount(0, 'data');
+
+        // And both together still return nothing, with no 403 for the id.
+        $combined = $this->apiGet('/api/tickets?'.http_build_query([
+            'search' => 'خارج از دسترس',
+            'unit_id' => $otherUnit->id,
+        ]), $token);
+        $combined->assertStatus(200)->assertJsonCount(0, 'data');
+        $this->assertDatabaseHas('tickets', ['id' => $theirs->id]);
+    }
+
+    /**
+     * #2145: a list is a 422, never the 500 a string helper would raise
+     * (#1777 pattern). The same applies to a non-integer unit_id.
+     */
+    public function test_index_rejects_malformed_search_and_unit_id(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['view_assigned_tickets', 'view_all_tickets'], 'admin');
+        $token = $this->createApiToken($user, ['tickets:read']);
+
+        $this->apiGet('/api/tickets?search%5B%5D=x', $token)->assertStatus(422);
+        $this->apiGet('/api/tickets?'.http_build_query(['search' => str_repeat('x', 101)]), $token)->assertStatus(422);
+        $this->apiGet('/api/tickets?'.http_build_query(['unit_id' => 'abc']), $token)->assertStatus(422);
+    }
+
+    /**
+     * #2145: filters are ANDed. `search` narrows, it does not widen.
+     */
+    public function test_index_search_ands_with_status_and_priority(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['view_assigned_tickets', 'view_all_tickets'], 'admin');
+        $created = $this->makeTicket($user, $unit, ['subject' => 'هشدار شبکه', 'status' => 'created', 'priority' => 'urgent']);
+        $this->makeTicket($user, $unit, ['subject' => 'هشدار شبکه', 'status' => 'completed', 'priority' => 'urgent']);
+        $this->makeTicket($user, $unit, ['subject' => 'هشدار شبکه', 'status' => 'created', 'priority' => 'low']);
+
+        $token = $this->createApiToken($user, ['tickets:read']);
+
+        $response = $this->apiGet('/api/tickets?'.http_build_query([
+            'search' => 'هشدار شبکه',
+            'status' => 'created',
+            'priority' => 'urgent',
+        ]), $token);
+
+        $response->assertStatus(200)->assertJsonCount(1, 'data');
+        $this->assertSame($created->id, $response->json('data.0.id'));
+    }
+
+    /**
+     * #2145: `assigned_to_me` is a validated boolean. `0`/`false` must mean
+     * "off" — the old filled() check treated the string "0" as present and
+     * silently enabled "only mine".
+     */
+    public function test_index_assigned_to_me_zero_does_not_filter(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['view_assigned_tickets', 'view_all_tickets'], 'admin');
+        $assigned = $this->makeTicket($user, $unit, ['subject' => 'به من ارجاع شده']);
+        $assigned->update(['current_assignee_id' => $user->id]);
+        $this->makeTicket($user, $unit, ['subject' => 'بدون ارجاع']);
+
+        $token = $this->createApiToken($user, ['tickets:read']);
+
+        $this->apiGet('/api/tickets?assigned_to_me=0', $token)
+            ->assertStatus(200)
+            ->assertJsonCount(2, 'data');
+
+        $this->apiGet('/api/tickets?assigned_to_me=false', $token)
+            ->assertStatus(200)
+            ->assertJsonCount(2, 'data');
+
+        $this->apiGet('/api/tickets?assigned_to_me=1', $token)
+            ->assertStatus(200)
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', $assigned->id);
+
+        $this->apiGet('/api/tickets?assigned_to_me=2', $token)->assertStatus(422);
+    }
+
     public function test_user_can_show_ticket(): void
     {
         ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
