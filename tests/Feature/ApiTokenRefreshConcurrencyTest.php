@@ -202,10 +202,21 @@ PHP;
     }
 
     /**
-     * @return array{user: User, person: Person, unit: Unit, plain: string, tokenId: int, permissionIds: list<int>}
+     * @return array{user: User, person: Person, unit: Unit, plain: string, tokenId: int, permissionIds: list<int>, emptyLookupTables: list<string>}
      */
     private function createFixture(): array
     {
+        // The fixture is committed (this class opts out of the wrapping
+        // transaction), and the Person/User factories lazily create one row in
+        // each empty reference table. Remember which tables were empty first so
+        // cleanup removes only the rows this test caused; a leftover lookup row
+        // poisons later tests that assert an empty database (BackupFullRestoreTest,
+        // SeederGuardTest).
+        $emptyLookupTables = array_values(array_filter(
+            ['tahsils', 'estekhdams', 'radifs', 'semats'],
+            static fn (string $table): bool => DB::table($table)->doesntExist(),
+        ));
+
         $permissionIds = [];
 
         foreach (self::PERMISSIONS as $name) {
@@ -237,6 +248,7 @@ PHP;
             'plain' => $new->plainTextToken,
             'tokenId' => (int) $new->accessToken->id,
             'permissionIds' => $permissionIds,
+            'emptyLookupTables' => $emptyLookupTables,
         ];
     }
 
@@ -322,7 +334,7 @@ PHP;
     }
 
     /**
-     * @param  array{user: User, person: Person, unit: Unit, plain: string, tokenId: int, permissionIds: list<int>}  $fixture
+     * @param  array{user: User, person: Person, unit: Unit, plain: string, tokenId: int, permissionIds: list<int>, emptyLookupTables: list<string>}  $fixture
      */
     private function cleanUp(array $fixture): void
     {
@@ -354,6 +366,10 @@ PHP;
             DB::table('role_has_permissions')->where('permission_id', $permissionId)->delete();
             DB::table('model_has_permissions')->where('permission_id', $permissionId)->delete();
             DB::table('permissions')->where('id', $permissionId)->delete();
+        }
+
+        foreach ($fixture['emptyLookupTables'] as $table) {
+            DB::table($table)->delete();
         }
 
         app(PermissionRegistrar::class)->forgetCachedPermissions();
