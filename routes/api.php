@@ -247,27 +247,39 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
     });
 
     // Hardware API routes — ability:hardware:read (Issue #690)
+    //
+    // #2174: every `{hardware}`/`{audit}` segment is constrained to at most 18
+    // digits. Without it, a non-numeric path segment (e.g. `GET /api/hardware/export`)
+    // reaches implicit binding, PostgreSQL rejects the bigint comparison with
+    // SQLSTATE 22P02, and the response is a 500 instead of a clean 404. `{1,18}`
+    // (not `whereNumber`) also rejects 19+ digit ids, which would otherwise
+    // overflow bigint (22003) and still 500.
     Route::prefix('hardware')->middleware(['ability:hardware:read', 'role_or_permission:manage_hardware'])->group(function () {
         Route::get('/', [HardwareController::class, 'index']);
         Route::get('/stats', [HardwareController::class, 'stats']);
-        Route::get('/{hardware}', [HardwareController::class, 'show']);
+        Route::get('/{hardware}', [HardwareController::class, 'show'])->where('hardware', '[0-9]{1,18}');
 
         Route::middleware(['abilities:hardware:write', 'role_or_permission:manage_hardware'])->group(function () {
             Route::post('/', [HardwareController::class, 'store']);
-            Route::match(['put', 'patch'], '/{hardware}', [HardwareController::class, 'update']);
-            Route::delete('/{hardware}', [HardwareController::class, 'destroy']);
+            Route::match(['put', 'patch'], '/{hardware}', [HardwareController::class, 'update'])->where('hardware', '[0-9]{1,18}');
+            Route::delete('/{hardware}', [HardwareController::class, 'destroy'])->where('hardware', '[0-9]{1,18}');
             Route::post('/bulk-mark', [HardwareController::class, 'bulkMark']);
             Route::post('/bulk-delete', [HardwareController::class, 'bulkDelete']);
         });
 
         // Hardware Audit Trail
-        Route::get('/{hardware}/audits', [HardwareAuditController::class, 'index']);
-        Route::get('/{hardware}/audits/export', [HardwareAuditController::class, 'export']);
-        Route::get('/{hardware}/audits/{audit}', [HardwareAuditController::class, 'show']);
+        Route::get('/{hardware}/audits', [HardwareAuditController::class, 'index'])->where('hardware', '[0-9]{1,18}');
+        Route::get('/{hardware}/audits/export', [HardwareAuditController::class, 'export'])->where('hardware', '[0-9]{1,18}');
+        Route::get('/{hardware}/audits/{audit}', [HardwareAuditController::class, 'show'])
+            ->where('hardware', '[0-9]{1,18}')
+            ->where('audit', '[0-9]{1,18}');
 
         Route::middleware(['abilities:hardware:write', 'role_or_permission:manage_hardware'])->group(function () {
-            Route::post('/{hardware}/audits/{audit}/rollback', [HardwareAuditController::class, 'rollback']);
-            Route::post('/audits/{audit}/restore-record', [HardwareAuditController::class, 'restoreRecord']);
+            Route::post('/{hardware}/audits/{audit}/rollback', [HardwareAuditController::class, 'rollback'])
+                ->where('hardware', '[0-9]{1,18}')
+                ->where('audit', '[0-9]{1,18}');
+            Route::post('/audits/{audit}/restore-record', [HardwareAuditController::class, 'restoreRecord'])
+                ->where('audit', '[0-9]{1,18}');
         });
     });
 
