@@ -137,4 +137,86 @@ class HardwareExportImportRoundTripTest extends TestCase
 
         @unlink($file);
     }
+
+    /**
+     * #2175: the exporter writes `علامت‌دار` with a ZWNJ. Both the value and
+     * the parser's token table are folded, so the label still reads as true
+     * after the unified parser replaced the old exact-match list.
+     */
+    public function test_the_zwnj_mark_label_round_trips_as_true(): void
+    {
+        $unit = $this->seedUnit();
+
+        $hardware = Hardware::create([
+            'n_code' => '1234567890',
+            'pc_name' => 'ROUNDTRIP_MARK_TRUE',
+            'mac' => 'AA:BB:CC:DD:EE:88',
+            'shutdown' => false,
+            'mark' => true,
+        ]);
+
+        $columns = ['n_code', 'pc_name', 'mac', 'shutdown', 'mark'];
+        $cells = (new HardwareExport(Hardware::query(), $columns))->map(Hardware::find($hardware->id));
+
+        $this->assertSame("علامت\u{200C}دار", $cells[4]);
+
+        $file = tempnam(sys_get_temp_dir(), 'rt_').'.csv';
+        file_put_contents($file, implode("\t", $columns)."\n".implode("\t", array_map('strval', $cells))."\n");
+
+        $import = new HardwareImport;
+        $import->setAccessibleUnitIds([$unit->id]);
+        $import->setSelectedActions(['row_2' => 'update']);
+        Excel::import($import, $file);
+
+        $results = $import->getImportResults();
+        $after = Hardware::find($hardware->id)->fresh();
+
+        $this->assertSame([], $results['errors']);
+        $this->assertTrue($after->mark);
+        $this->assertFalse($after->shutdown);
+
+        @unlink($file);
+    }
+
+    /**
+     * Owner decision B: `-` is the exporter's explicit false for `mark`, not a
+     * global "not stated" sentinel. A stored true row updated from a `-` cell
+     * must flip to false — treating it as not stated would silently keep true.
+     */
+    public function test_the_exported_mark_dash_is_an_explicit_false_token(): void
+    {
+        $unit = $this->seedUnit();
+
+        $falseCell = (new HardwareExport(Hardware::query(), ['mark']))->map(
+            Hardware::create([
+                'n_code' => '1234567890',
+                'pc_name' => 'ROUNDTRIP_MARK_FALSE',
+                'mark' => false,
+            ])
+        )[0];
+
+        $this->assertSame('-', $falseCell);
+
+        $hardware = Hardware::create([
+            'n_code' => '1234567890',
+            'pc_name' => 'ROUNDTRIP_MARK_FLIP',
+            'mark' => true,
+        ]);
+
+        $file = tempnam(sys_get_temp_dir(), 'rt_').'.csv';
+        file_put_contents($file, "n_code\tpc_name\tmark\n1234567890\tROUNDTRIP_MARK_FLIP\t-\n");
+
+        $import = new HardwareImport;
+        $import->setAccessibleUnitIds([$unit->id]);
+        $import->setSelectedActions(['row_2' => 'update']);
+        Excel::import($import, $file);
+
+        $results = $import->getImportResults();
+        $after = Hardware::find($hardware->id)->fresh();
+
+        $this->assertSame([], $results['errors']);
+        $this->assertFalse($after->mark);
+
+        @unlink($file);
+    }
 }

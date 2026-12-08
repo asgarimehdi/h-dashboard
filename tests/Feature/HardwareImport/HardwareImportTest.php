@@ -1098,4 +1098,124 @@ class HardwareImportTest extends TestCase
 
         @unlink($file);
     }
+
+    // ==================== #2175: one tri-state boolean parser ====================
+
+    /**
+     * Owner decision A: an unknown token rejects the row in BOTH the create
+     * and the update path, through the same `invalid` map as an invalid date.
+     */
+    public function test_an_unknown_boolean_token_rejects_create_and_update_rows(): void
+    {
+        $data = $this->createTestData();
+
+        $file = $this->csvPath(
+            [
+                ['1234567890', 'PC-001', '1', 'شاید'],
+                ['1234567890', 'PC-NEW', 'شاید', '0'],
+            ],
+            ['n_code', 'pc_name', 'shutdown', 'mark']
+        );
+
+        $preview = $this->scopedImport($data);
+        Excel::import($preview, $file);
+        $previewResults = $preview->getImportResults();
+
+        $this->assertSame(0, $previewResults['created']);
+        $this->assertSame(0, $previewResults['updated']);
+        $this->assertSame(0, $previewResults['skipped']);
+        $this->assertCount(2, $previewResults['errors']);
+        $this->assertSame(['error', 'error'], array_column($previewResults['preview'], 'status'));
+        $this->assertStringContainsString('معتبر نیست', $previewResults['errors'][0]['error']);
+        $this->assertStringContainsString('علامت‌دار', $previewResults['errors'][0]['error']);
+        $this->assertStringContainsString('خاموش/روشن', $previewResults['errors'][1]['error']);
+
+        // The confirm pass carries the same rejection; no row is written.
+        $confirm = $this->scopedImport($data);
+        $confirm->setSelectedActions([
+            'row_2' => 'update',
+            'row_3' => 'create',
+        ]);
+        Excel::import($confirm, $file);
+        $confirmResults = $confirm->getImportResults();
+
+        $this->assertSame(0, $confirmResults['created']);
+        $this->assertSame(0, $confirmResults['updated']);
+        $this->assertSame(2, $confirmResults['skipped']);
+        $this->assertCount(2, $confirmResults['errors']);
+        $this->assertDatabaseCount('hardwares', 1);
+        $this->assertDatabaseMissing('hardwares', ['pc_name' => 'PC-NEW']);
+
+        @unlink($file);
+    }
+
+    /**
+     * The silent-flip regression: before #2175 a blank boolean cell parsed to
+     * null and `?? false` wrote false over a stored true on the update path.
+     * "Not stated" must keep the stored value; create keeps the old false
+     * default.
+     */
+    public function test_blank_boolean_cells_keep_the_stored_true_values(): void
+    {
+        $data = $this->createTestData();
+        $data['hardware']->update(['mark' => true]);
+
+        $file = $this->csvPath(
+            [['1234567890', 'PC-001', 'pc', 'Windows 10', 'Intel i5', '8192', 'SSD 256GB', 'AA:BB:CC:DD:EE:FF', '', '']],
+            ['n_code', 'pc_name', 'type', 'os', 'cpu', 'ram', 'hdd', 'mac', 'shutdown', 'mark']
+        );
+
+        $preview = $this->scopedImport($data);
+        Excel::import($preview, $file);
+        $previewResults = $preview->getImportResults();
+
+        $this->assertSame(0, $previewResults['updated']);
+        $this->assertSame(1, $previewResults['skipped']);
+        $this->assertSame([], $previewResults['errors']);
+        $this->assertSame('unchanged', $previewResults['preview'][0]['status']);
+
+        $confirm = $this->scopedImport($data);
+        $confirm->setSelectedActions(['row_2' => 'update']);
+        Excel::import($confirm, $file);
+        $confirmResults = $confirm->getImportResults();
+
+        $this->assertSame(0, $confirmResults['updated']);
+        $this->assertSame(1, $confirmResults['skipped']);
+        $this->assertSame([], $confirmResults['errors']);
+
+        $after = Hardware::find($data['hardware']->id)->fresh();
+        $this->assertTrue($after->shutdown, 'a blank cell must not flip shutdown to false');
+        $this->assertTrue($after->mark, 'a blank cell must not flip mark to false');
+
+        @unlink($file);
+    }
+
+    /**
+     * Per-column pin: «فعال» is the exporter's shutdown=false label AND the
+     * negative mark token. It must not become true on a hardware update.
+     */
+    public function test_faal_stays_false_for_both_hardware_boolean_columns(): void
+    {
+        $data = $this->createTestData();
+        $data['hardware']->update(['mark' => true]);
+
+        $file = $this->csvPath(
+            [['1234567890', 'PC-001', 'pc', 'Windows 10', 'Intel i5', '8192', 'SSD 256GB', 'AA:BB:CC:DD:EE:FF', 'فعال', 'فعال']],
+            ['n_code', 'pc_name', 'type', 'os', 'cpu', 'ram', 'hdd', 'mac', 'shutdown', 'mark']
+        );
+
+        $import = $this->scopedImport($data);
+        $import->setSelectedActions(['row_2' => 'update']);
+        Excel::import($import, $file);
+
+        $results = $import->getImportResults();
+        $this->assertSame(1, $results['updated']);
+        $this->assertSame([], $results['errors']);
+
+        $after = Hardware::find($data['hardware']->id)->fresh();
+        $this->assertFalse($after->shutdown);
+        $this->assertFalse($after->mark);
+
+        @unlink($file);
+    }
 }

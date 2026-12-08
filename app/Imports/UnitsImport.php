@@ -7,6 +7,7 @@ use App\Models\Unit;
 use App\Models\UnitType;
 use App\Models\UnitTypeRelationship;
 use App\Services\CacheInvalidationServiceInterface;
+use App\Support\BooleanTokenParser;
 use App\Support\ExcelCell;
 use App\Support\RegionScope;
 use App\Support\RootUnitPrivilege;
@@ -129,6 +130,8 @@ class UnitsImport extends AbstractImportPipeline implements ToCollection, WithCu
      * from the session-bound `RegionScope::for()`.
      */
     private ?RegionScope $regionScope = null;
+
+    private ?BooleanTokenParser $booleanParser = null;
 
     /** @var list<string> headers the importer does not know (rejects every row) */
     private array $unknownHeaders = [];
@@ -1257,25 +1260,32 @@ class UnitsImport extends AbstractImportPipeline implements ToCollection, WithCu
     }
 
     /**
+     * #2175: the shared tri-state parser, with the units importer's own token
+     * table. `-` has always meant "not stated" here (unlike hardware `mark`,
+     * where the exporter writes `-` as an explicit false), so the sentinel
+     * policy stays per column/import.
+     */
+    private function booleanParser(): BooleanTokenParser
+    {
+        return $this->booleanParser ??= new BooleanTokenParser(
+            trueTokens: ['1', 'true', 'yes', 'بله', 'فعال', 'دارد'],
+            falseTokens: ['0', 'false', 'no', 'خیر', 'غیرفعال', 'ندارد'],
+            notStatedTokens: ['', '-'],
+        );
+    }
+
+    /**
      * @return array{0: bool|null, 1: string|null}
      */
     private function resolveBoolean(?string $value): array
     {
-        if ($value === null || $value === '' || $value === '-') {
-            return [null, null];
+        $parsed = $this->booleanParser()->parse($value);
+
+        if ($parsed['unknown'] !== null) {
+            return [null, "مقدار «{$parsed['unknown']}» برای ستون بولی معتبر نیست"];
         }
 
-        $normalized = mb_strtolower(self::normalizeForSearch(trim($value)));
-
-        if (in_array($normalized, ['1', 'true', 'yes', 'بله', 'فعال', 'دارد'], true)) {
-            return [true, null];
-        }
-
-        if (in_array($normalized, ['0', 'false', 'no', 'خیر', 'غیرفعال', 'ندارد'], true)) {
-            return [false, null];
-        }
-
-        return [null, "مقدار «{$value}» برای ستون بولی معتبر نیست"];
+        return [$parsed['value'], null];
     }
 
     /**

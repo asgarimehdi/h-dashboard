@@ -985,4 +985,55 @@ class UnitsImportTest extends TestCase
             'parent_id' => 1,
         ]);
     }
+
+    // ==================== #2175: shared tri-state boolean parser ====================
+
+    /**
+     * Per-column pin: «فعال» means active=true for units (both `status` and
+     * the explicit `can_receive_tickets` column), while the same token is
+     * false for hardware `shutdown`/`mark`. The shared parser must not merge
+     * those token policies.
+     */
+    public function test_faal_is_true_for_units_in_both_boolean_columns(): void
+    {
+        $this->adminUser();
+
+        $rows = [
+            ['وزارت بهداشت > دانشگاه علوم پزشکی', 'دانشگاه علوم پزشکی', 'دانشگاه علوم پزشکی', '', '', 'وزارت بهداشت', 1, 'فعال', 'فعال', '', '', ''],
+        ];
+
+        $results = $this->importAndConfirm($rows);
+
+        $this->assertSame(1, $results['created']);
+        $this->assertSame([], $results['errors']);
+
+        $unit = Unit::query()->where('name', 'دانشگاه علوم پزشکی')->firstOrFail();
+        $this->assertTrue((bool) $unit->is_active);
+        $this->assertTrue((bool) $unit->can_receive_tickets);
+    }
+
+    /**
+     * The units importer already rejected an unknown token; delegating to the
+     * shared parser must keep that row-rejection contract in both passes.
+     */
+    public function test_an_unknown_boolean_token_rejects_the_unit_row(): void
+    {
+        $this->adminUser();
+
+        $rows = [
+            ['وزارت بهداشت > دانشگاه علوم پزشکی', 'دانشگاه علوم پزشکی', 'دانشگاه علوم پزشکی', '', '', 'وزارت بهداشت', 1, 'فعال', 'شاید', '', '', ''],
+        ];
+
+        $preview = $this->importSheet($rows);
+
+        $this->assertSame(0, $preview['created']);
+        $this->assertSame('error', $preview['preview'][0]['status']);
+        $this->assertStringContainsString('معتبر نیست', $preview['errors'][0]['error']);
+
+        $results = $this->importSheet($rows, self::HEADERS, [1], $this->confirmActions($preview));
+
+        $this->assertSame(0, $results['created']);
+        $this->assertSame(1, $results['skipped']);
+        $this->assertSame(0, Unit::query()->where('name', 'دانشگاه علوم پزشکی')->count());
+    }
 }
