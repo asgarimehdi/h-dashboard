@@ -7,6 +7,7 @@ use Database\Seeders\PermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use PHPUnit\Framework\Attributes\CoversNothing;
 use Tests\Support\Concerns\InteractsWithApiTokens;
 use Tests\Support\Concerns\InteractsWithTestSetup;
@@ -77,6 +78,28 @@ class ApiTokenRefreshTest extends TestCase
         // token works.
         $this->apiGet('/api/user', $old)->assertUnauthorized();
         $this->apiGet('/api/user', $new)->assertOk();
+    }
+
+    public function test_refresh_audits_the_rotated_token_before_deleting_it(): void
+    {
+        $this->freezeTime();
+        Log::spy();
+
+        ['user' => $user] = $this->createUserWithUnit();
+        ['plain' => $old, 'id' => $oldId] = $this->agedToken($user, 1380);
+
+        $this->apiPost('/api/token/refresh', [], $old)->assertOk();
+
+        // #2168: the old row is the only link back to the caller once rotation
+        // deletes it, so the id and owner are logged first. Full reuse/family
+        // detection is follow-up #2176.
+        Log::shouldHaveReceived('info')
+            ->withArgs(fn ($message, $context): bool => $message === 'api.token.rotated'
+                && ($context['token_id'] ?? null) === $oldId
+                && ($context['user_id'] ?? null) === $user->id)
+            ->once();
+
+        $this->assertDatabaseMissing('personal_access_tokens', ['id' => $oldId]);
     }
 
     public function test_refresh_rebuilds_abilities_from_current_permissions(): void
