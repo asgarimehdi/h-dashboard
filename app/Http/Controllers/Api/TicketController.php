@@ -261,6 +261,10 @@ class TicketController extends Controller
             'content' => 'required|string|max:20000',
             'priority' => ['required', Rule::in(Ticket::PRIORITIES)],
             'unit_id' => [
+                // #2173: `integer` must stop validation before the custom rule
+                // runs; without `bail` Laravel runs every rule and the custom
+                // rule used to reach the DB with the raw value.
+                'bail',
                 'required',
                 'integer',
                 new TicketTargetUnit,
@@ -620,7 +624,10 @@ class TicketController extends Controller
         }
 
         $validated = $request->validate([
-            'unit_id' => ['required', new TicketTargetUnit],
+            // #2173: `forward()` had no type rule at all. `bail` keeps the
+            // 422 to a single message and `integer` rejects an array before
+            // the raw value can reach `TicketTargetUnit`/`whereKey()`.
+            'unit_id' => ['bail', 'required', 'integer', new TicketTargetUnit],
             'note' => ['nullable', 'string', 'max:500'],
         ]);
 
