@@ -624,6 +624,28 @@ class TicketApiTest extends TestCase
             ->assertJson(['data' => ['subject' => 'Show Me', 'content' => 'Body']]);
     }
 
+    /**
+     * #2186: a non-numeric or overflow `{ticket}` segment is rejected by the
+     * route constraint (404), never passed to implicit binding where PostgreSQL
+     * fails the bigint comparison with 22P02/22003 and answers 500.
+     */
+    public function test_invalid_ticket_id_returns_404_on_read_and_write_routes(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(
+            ['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'],
+            'admin',
+        );
+        $token = $this->createApiToken($user, ['tickets:read', 'tickets:write']);
+
+        $this->apiGet('/api/tickets/abc', $token)->assertNotFound();
+        $this->apiGet('/api/tickets/9999999999999999999', $token)->assertNotFound();
+        // Numeric but missing: normal 404 from implicit binding.
+        $this->apiGet('/api/tickets/999999', $token)->assertNotFound();
+
+        $this->apiPost('/api/tickets/abc/accept', [], $token)->assertNotFound();
+        $this->apiPost('/api/tickets/9999999999999999999/accept', [], $token)->assertNotFound();
+    }
+
     public function test_show_caps_activities_at_the_newest_50_by_id(): void
     {
         ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(

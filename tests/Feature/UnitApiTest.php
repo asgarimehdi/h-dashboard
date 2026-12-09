@@ -98,6 +98,25 @@ class UnitApiTest extends TestCase
             ->assertJsonStructure(['data' => ['id', 'name']]);
     }
 
+    /**
+     * #2186: a non-numeric or overflow `{unit}` segment must be rejected by the
+     * route constraint (404) before implicit binding — PostgreSQL then fails the
+     * bigint comparison with SQLSTATE 22P02/22003 and the API answered 500.
+     */
+    public function test_invalid_unit_id_returns_404(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['organization']);
+        $token = $this->createApiToken($user, ['units:read', 'units:write']);
+
+        $this->apiGet('/api/units/abc', $token)->assertNotFound();
+        $this->apiGet('/api/units/9999999999999999999', $token)->assertNotFound();
+        // Numeric but missing: normal 404 from implicit binding.
+        $this->apiGet('/api/units/999999', $token)->assertNotFound();
+
+        $this->apiPut('/api/units/abc', ['name' => 'x'], $token)->assertNotFound();
+        $this->apiDelete('/api/units/9999999999999999999', $token)->assertNotFound();
+    }
+
     public function test_user_cannot_show_inaccessible_unit(): void
     {
         $this->createUserWithUnit(['organization']);

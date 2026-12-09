@@ -291,6 +291,23 @@ class TicketAttachmentDownloadTest extends TestCase
         $response->assertHeaderMissing('Referrer-Policy');
     }
 
+    /**
+     * #2186: invalid `{ticket}`/`{attachment}` segments are rejected by the
+     * route constraints (404), never passed to implicit binding.
+     */
+    public function test_api_download_rejects_invalid_segments_with_404(): void
+    {
+        Storage::fake('local');
+        ['user' => $user, 'ticket' => $ticket] = $this->ticketWithAttachment();
+        $token = $this->createApiToken($user, ['tickets:read']);
+
+        $this->apiGet("/api/tickets/{$ticket->id}/attachments/abc", $token)->assertNotFound();
+        $this->apiGet("/api/tickets/{$ticket->id}/attachments/9999999999999999999", $token)->assertNotFound();
+        // Numeric but missing: normal 404 from implicit binding.
+        $this->apiGet("/api/tickets/{$ticket->id}/attachments/999999", $token)->assertNotFound();
+        $this->apiGet('/api/tickets/abc/attachments/1', $token)->assertNotFound();
+    }
+
     // ---------------------------------------------------------------------
     // Read surfaces point at the authenticated route
     // ---------------------------------------------------------------------

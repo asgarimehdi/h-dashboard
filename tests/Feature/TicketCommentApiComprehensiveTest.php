@@ -541,6 +541,25 @@ class TicketCommentApiComprehensiveTest extends TestCase
             ->assertJsonPath('data.user.name', 'علی محمدی');
     }
 
+    /**
+     * #2186: invalid `{ticket}`/`{comment}` segments must 404 at the route
+     * constraint, not 500 from PostgreSQL rejecting the bigint comparison.
+     */
+    public function test_invalid_comment_id_returns_404(): void
+    {
+        $this->authAsUserA();
+        $base = "/api/tickets/{$this->ticket->id}/comments";
+
+        $this->apiGet("{$base}/abc", $this->authToken)->assertNotFound();
+        $this->apiGet("{$base}/9999999999999999999", $this->authToken)->assertNotFound();
+        // Numeric but missing: normal 404 from implicit binding.
+        $this->apiGet("{$base}/999999", $this->authToken)->assertNotFound();
+
+        $this->apiPut("{$base}/abc", ['body' => 'x'], $this->authToken)->assertNotFound();
+        $this->apiDelete("{$base}/9999999999999999999", $this->authToken)->assertNotFound();
+        $this->apiGet('/api/tickets/abc/comments', $this->authToken)->assertNotFound();
+    }
+
     public function test_show_comment_from_other_ticket_403(): void
     {
         $this->authAsUserA();
