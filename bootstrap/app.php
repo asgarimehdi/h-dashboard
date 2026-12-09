@@ -3,6 +3,7 @@
 use App\Http\Middleware\NoStoreApiResponses;
 use App\Http\Middleware\NoStoreAuthenticatedResponses;
 use App\Http\Middleware\RequestId;
+use App\Http\Middleware\SafeSubstituteBindings;
 use App\Http\Middleware\SecurityHeaders;
 use App\Http\Middleware\ValidateSessionEpoch;
 use App\Http\Middleware\ValidateUnitContext;
@@ -14,6 +15,7 @@ use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Http\Request;
+use Illuminate\Routing\Middleware\SubstituteBindings;
 use Illuminate\Session\Middleware\AuthenticateSession;
 use Laravel\Sanctum\Http\Middleware\CheckAbilities;
 use Laravel\Sanctum\Http\Middleware\CheckForAnyAbility;
@@ -150,6 +152,13 @@ return Application::configure(basePath: dirname(__DIR__))
             // #2046: every API payload is PII-bearing, so no client or shared
             // workstation may keep a copy past the scope that allowed it.
             NoStoreApiResponses::class,
+        ], replace: [
+            // #2187: an invalid bigint/uuid path segment reaches implicit
+            // binding as a raw string, PostgreSQL rejects it with SQLSTATE
+            // 22P02/22003, and the raw QueryException used to 500. The
+            // replacement maps only that binding-origin pair to a 404; every
+            // other database error still surfaces as a 500.
+            SubstituteBindings::class => SafeSubstituteBindings::class,
         ]);
 
         // Trust proxies for HTTPS detection behind Cloudflare/load balancer.
