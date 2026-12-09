@@ -403,12 +403,6 @@ parameters:
 			path: app/Imports/AbstractImportPipeline.php
 
 		-
-			message: '#^Method App\\Imports\\HardwareImport\:\:parseBoolean\(\) has parameter \$value with no type specified\.$#'
-			identifier: missingType.parameter
-			count: 1
-			path: app/Imports/HardwareImport.php
-
-		-
 			message: '#^Method App\\Imports\\HardwareImport\:\:parseDate\(\) has parameter \$value with no type specified\.$#'
 			identifier: missingType.parameter
 			count: 1

@@ -6,6 +6,7 @@ use App\Exports\Concerns\FormatsJalaliDates;
 use App\Models\Hardware;
 use App\Models\Person;
 use App\Services\HardwareBulkAuditWriter;
+use App\Support\BooleanTokenParser;
 use App\Support\HardwareAuditChange;
 use App\Support\HardwareRules;
 use Illuminate\Support\Facades\Auth;
@@ -57,6 +58,8 @@ class HardwareImport extends AbstractImportPipeline implements ToCollection, Wit
     private ?string $auditUserAgent = null;
 
     private bool $auditContextExplicit = false;
+
+    private ?BooleanTokenParser $booleanParser = null;
 
     public function setCompareKey(string $key): void
     {
@@ -188,12 +191,27 @@ class HardwareImport extends AbstractImportPipeline implements ToCollection, Wit
             return;
         }
 
+        // #2175: a token the parser does not recognise is never guessed. The
+        // row is rejected in the preview (and again on confirm via
+        // recordRejectedRow), so a typo cannot silently become false.
+        foreach (['shutdown', 'mark'] as $booleanColumn) {
+            if (($unknownToken = $invalid[$booleanColumn] ?? null) !== null) {
+                $this->recordRejectedRow(
+                    $rowNumber,
+                    $this->invalidBooleanMessage($booleanColumn, $unknownToken),
+                    $data,
+                );
+
+                return;
+            }
+        }
+
         // #1866: the same cap set the API enforces (minus n_code, which the
         // scope-filtered person preload already constrains). Runs before the
         // existing-record branch so an update row cannot write an over-cap value.
         // A row with both a length and a lookup problem shows the length message
         // first.
-        $formatError = $this->validationMessage($data, HardwareRules::importRules());
+        $formatError = $this->validationMessage($this->validationData($data), HardwareRules::importRules());
         if ($formatError !== null) {
             $this->recordRejectedRow($rowNumber, $formatError, $data);
 
@@ -234,6 +252,11 @@ class HardwareImport extends AbstractImportPipeline implements ToCollection, Wit
 
             return;
         }
+
+        // #2175: a blank boolean cell means "not stated", not false. Keep the
+        // stored value on an update (no change, no write) and the legacy
+        // `?? false` default on a create.
+        $data = $this->resolveUnstatedBooleans($data, $existing['record'] ?? null);
 
         if ($existing) {
             // #1704: the cell is non-empty but not a date the parser accepts.
@@ -376,6 +399,22 @@ class HardwareImport extends AbstractImportPipeline implements ToCollection, Wit
             $invalid['clean_at'] = $invalidCleanAt;
         }
 
+        // #2175: an unrecognised boolean token is a row error in BOTH the
+        // create and the update path. The parsed value stays null here; a
+        // null that means "not stated" is filled from the stored row (or the
+        // create default) after the existence lookup, so an empty cell never
+        // silently flips a stored flag.
+        $shutdown = $this->booleanParser()->parse($row['shutdown'] ?? null);
+        $mark = $this->booleanParser()->parse($row['mark'] ?? null);
+
+        if ($shutdown['unknown'] !== null) {
+            $invalid['shutdown'] = $shutdown['unknown'];
+        }
+
+        if ($mark['unknown'] !== null) {
+            $invalid['mark'] = $mark['unknown'];
+        }
+
         // #2019: fold pc_name here so the match keys (the preload keys in
         // loadExistingRecords() and findExistingRecord()) see the value that
         // will actually be written. normalizeWriteData() and the model's
@@ -399,14 +438,14 @@ class HardwareImport extends AbstractImportPipeline implements ToCollection, Wit
                 'net_type' => $this->clean($row['net_type'] ?? null),
                 'switch' => $this->clean($row['switch'] ?? null),
                 'port' => $this->clean($row['port'] ?? null),
-                'shutdown' => $this->parseBoolean($row['shutdown'] ?? null) ?? false,
+                'shutdown' => $shutdown['value'],
                 'vlan' => $this->clean($row['vlan'] ?? null),
                 'motherboard' => $this->clean($row['motherboard'] ?? null),
                 'cpu' => $this->clean($row['cpu'] ?? null),
                 'ram' => $this->clean($row['ram'] ?? null),
                 'hdd' => $this->clean($row['hdd'] ?? null),
                 'comments' => $this->clean($row['comments'] ?? null),
-                'mark' => $this->parseBoolean($row['mark'] ?? null) ?? false,
+                'mark' => $mark['value'],
                 'clean_at' => $this->parseDate($row['clean_at'] ?? null),
             ],
             'invalid' => $invalid,
@@ -432,7 +471,7 @@ class HardwareImport extends AbstractImportPipeline implements ToCollection, Wit
 
         // #1866: defence in depth — the preview already rejected this row, but a
         // direct caller must not be able to queue an over-cap value.
-        $formatError = $this->validationMessage($data, HardwareRules::importRules());
+        $formatError = $this->validationMessage($this->validationData($data), HardwareRules::importRules());
         if ($formatError !== null) {
             $this->importResults['errors'][] = [
                 'row' => $rowNumber,
@@ -483,6 +522,10 @@ class HardwareImport extends AbstractImportPipeline implements ToCollection, Wit
 
             return;
         }
+
+        // #2175: mirror the preview — a blank cell keeps the stored value on
+        // update and the legacy false default on create.
+        $data = $this->resolveUnstatedBooleans($data, $existing['record'] ?? null);
 
         if ($existing) {
             // Check for changes
@@ -913,7 +956,7 @@ class HardwareImport extends AbstractImportPipeline implements ToCollection, Wit
             return $value->format('Y-m-d');
         }
         // #1034: the CSV null token is a single backslash + N (source `'\\N'`),
-        // matching clean() and parseBoolean() below. The previous source literal
+        // matching clean() and BooleanTokenParser::parse(). The previous source literal
         // spelled ten backslashes (five at runtime, since single quotes halve
         // them) so it could never match the real token; a raw `\N` fell through
         // to trim() as the two characters `\` and `N`.
@@ -921,7 +964,7 @@ class HardwareImport extends AbstractImportPipeline implements ToCollection, Wit
         // collapse into the literal string '0' — a text column (port, vlan,
         // switch, comments, …) may legitimately store "0". Booleans are the
         // only values that get the 0/1 collapse, and both sides of
-        // shutdown/mark are real PHP bools (model casts + parseBoolean()).
+        // shutdown/mark are real PHP bools (model casts + BooleanTokenParser).
         if ($value === null || $value === '' || $value === '\\N') {
             return '';
         }
@@ -940,46 +983,74 @@ class HardwareImport extends AbstractImportPipeline implements ToCollection, Wit
     }
 
     /**
-     * #890: the importer must understand the tokens the EXPORTER writes.
+     * #890 / #1637 / #2175: the exact tokens the EXPORTER writes, parsed by
+     * the shared tri-state parser.
      *
      * `HardwareExport` renders `shutdown` as «خاموش»/«روشن» and `mark` as
-     * «علامت‌دار»/«-», so re-importing an exported sheet fed those labels into a
-     * parser that only knew latin tokens: every `true` came back `false`. The
-     * measured round-trip in HardwareExportImportRoundTripTest is what proved it.
+     * «علامت‌دار»/«-». `-` is an explicit false for `mark`, so it is a false
+     * token here — never a global "not stated" sentinel (that would break the
+     * export round-trip #890). Blank/`\N` are the only not-stated cells.
      *
-     * #1637: `shutdown = true` means «خاموش شود» (the owner's off-hours power-off
-     * program reads those rows), so «خاموش» is `true` and «روشن»/«فعال» are
-     * `false`. The export's own `mark` column writes «-» for false, so that has
-     * to read as false here too.
+     * #1637: `shutdown = true` means «خاموش شود» (the owner's off-hours
+     * power-off program reads those rows), so «خاموش» is true and
+     * «روشن»/«فعال» are false. The parser folds Persian digits and ZWNJ on
+     * both sides, so `علامت‌دار` still matches the exported label.
      */
-    private function parseBoolean($value): ?bool
+    private function booleanParser(): BooleanTokenParser
     {
-        if ($value === null || $value === '' || $value === '\\N') {
-            return null;
-        }
-        $val = strtolower(trim((string) $value));
+        return $this->booleanParser ??= new BooleanTokenParser(
+            trueTokens: ['1', 'true', 'yes', 'on', 'بله', 'تایید', 'خاموش', 'علامت‌دار', 'علامت', 'دارد'],
+            falseTokens: ['0', 'false', 'no', 'off', 'خیر', 'روشن', 'فعال', '-', 'بدون علامت'],
+            notStatedTokens: ['', '\\N'],
+        );
+    }
 
-        if (in_array($val, ['1', 'true', 'yes', 'on', 'بله', 'تایید'], true)) {
-            return true;
+    private function invalidBooleanMessage(string $column, string $token): string
+    {
+        $label = $column === 'mark' ? 'علامت‌دار' : 'خاموش/روشن';
+
+        return "مقدار «{$token}» برای ستون بولی {$label} معتبر نیست؛ ردیف رد شد";
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     * @return array<string, mixed>
+     */
+    private function validationData(array $data): array
+    {
+        // Laravel's `boolean` rule rejects null. A null here means "not
+        // stated" and is resolved from the stored row after the existence
+        // lookup, so validate the shape with a placeholder instead of
+        // rejecting a blank cell.
+        foreach (['shutdown', 'mark'] as $field) {
+            if (($data[$field] ?? null) === null) {
+                $data[$field] = false;
+            }
         }
 
-        // The Persian labels this repo's own exports emit (#890).
-        // #1637: the exporter writes «خاموش» for shutdown=true.
-        if (in_array($val, ['خاموش', 'علامت‌دار', 'علامت', 'دارد'], true)) {
-            return true;
+        return $data;
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     * @return array<string, mixed>
+     */
+    private function resolveUnstatedBooleans(array $data, ?Hardware $existing = null): array
+    {
+        foreach (['shutdown', 'mark'] as $field) {
+            if (($data[$field] ?? null) !== null) {
+                continue;
+            }
+
+            // Update: keep what the row already stores, so a blank cell never
+            // flips a flag. Create: preserve the importer's old `?? false`
+            // default (shutdown's DB default is true, so this matters).
+            $data[$field] = $existing instanceof Hardware
+                ? (bool) $existing->getAttribute($field)
+                : false;
         }
 
-        // Explicit false tokens, including the exporter's own dash.
-        // #1637: the exporter writes «روشن» for shutdown=false.
-        if (in_array($val, ['0', 'false', 'no', 'off', 'خیر', 'روشن', 'فعال', '-', 'بدون علامت'], true)) {
-            return false;
-        }
-
-        // Unknown token: previously anything not in the true-list became false,
-        // which is how an unrecognised value silently flipped a flag. Anything
-        // else is "not stated", and `?? false` at the call site keeps the
-        // caller's default rather than inventing a change.
-        return null;
+        return $data;
     }
 
     /**
