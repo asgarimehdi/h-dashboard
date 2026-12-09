@@ -36,13 +36,19 @@ final class ApiTokenFamilies
                 return $isValid;
             }
 
-            // Only a row consumed by rotation can be reuse. A plain expired,
-            // unknown, logged-out or otherwise revoked token is not.
-            if ($accessToken->wasRotated()) {
-                self::revokeFamilyOf($accessToken);
-            }
+            // A rotated or revoked row never authenticates. Reuse — and
+            // therefore the family-wide revocation — only applies to a
+            // rotated token that Sanctum still considers valid. Sanctum runs
+            // this callback after expiry/provider validation, so an expired
+            // rotated row arrives with `$isValid === false`: it is plain
+            // expiration, must answer the same 401, and must NOT revoke the
+            // live replacement in its family (#2176). A plain expired,
+            // unknown, logged-out or otherwise revoked token is not reuse.
+            if ($accessToken->wasRotated() || $accessToken->isRevoked()) {
+                if ($isValid && $accessToken->wasRotated()) {
+                    self::revokeFamilyOf($accessToken);
+                }
 
-            if ($accessToken->isRevoked() || $accessToken->wasRotated()) {
                 return false;
             }
 

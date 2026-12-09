@@ -181,6 +181,40 @@ class ApiTokenReuseTest extends TestCase
         $this->row($oldId);
     }
 
+    public function test_an_expired_rotated_token_is_rejected_without_revoking_its_family(): void
+    {
+        $this->freezeTime();
+
+        ['user' => $user] = $this->createUserWithUnit();
+        ['plain' => $old, 'id' => $oldId] = $this->agedToken($user, 1380);
+        $family = $this->familyOf($oldId);
+
+        $new = $this->apiPost('/api/token/refresh', [], $old)->assertOk()->json('token');
+        $newId = (int) explode('|', $new, 2)[0];
+
+        // Age the retained rotated row past the guard's hard expiry. It is
+        // still rotated, but Sanctum now considers it invalid; that is plain
+        // expiration, never a reuse event (#2176).
+        DB::table('personal_access_tokens')->where('id', $oldId)->update([
+            'created_at' => now()->subMinutes(1441),
+            'expires_at' => now()->subMinute(),
+        ]);
+
+        Log::spy();
+
+        $this->apiGet('/api/user', $old)
+            ->assertUnauthorized()
+            ->assertJson(['message' => 'Unauthenticated.']);
+
+        Log::shouldNotHaveReceived('warning', fn ($message): bool => $message === 'api.token.reuse_detected');
+
+        // The replacement in the same family stays valid: an expired rotated
+        // row must be rejected as expired without a family-wide revocation.
+        $this->apiGet('/api/user', $new)->assertOk();
+        $this->assertSame(1, $this->activeCountInFamily($family));
+        $this->assertNull($this->row($newId)->revoked_at);
+    }
+
     public function test_reuse_revocation_never_touches_another_users_session(): void
     {
         $this->freezeTime();
