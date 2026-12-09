@@ -3227,9 +3227,3 @@ parameters:
 			identifier: missingType.iterableValue
 			count: 1
 			path: resources/views/livewire/users/index.blade.php
-
-		-
-			message: '#^Instanceof between Laravel\\Sanctum\\PersonalAccessToken and Laravel\\Sanctum\\PersonalAccessToken will always evaluate to true\.$#'
-			identifier: instanceof.alwaysTrue
-			count: 2
-			path: routes/api.php
