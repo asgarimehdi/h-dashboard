@@ -623,10 +623,12 @@ class TicketController extends Controller
             return $result;
         }
 
+        // #2173: `forward()` had no type rule at all. `bail` keeps the 422 to a
+        // single message and `integer` rejects an array before the raw value can
+        // reach `TicketTargetUnit`/`whereKey()`. Keep this note above
+        // `validate()`: Scramble exports a comment sitting on a rule array as
+        // that field's OpenAPI description.
         $validated = $request->validate([
-            // #2173: `forward()` had no type rule at all. `bail` keeps the
-            // 422 to a single message and `integer` rejects an array before
-            // the raw value can reach `TicketTargetUnit`/`whereKey()`.
             'unit_id' => ['bail', 'required', 'integer', new TicketTargetUnit],
             'note' => ['nullable', 'string', 'max:500'],
         ]);

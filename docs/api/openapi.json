@@ -8136,8 +8136,7 @@
                                 "type": "object",
                                 "properties": {
                                     "unit_id": {
-                                        "type": "integer",
-                                        "description": "#2173: `forward()` had no type rule at all. `bail` keeps the\n422 to a single message and `integer` rejects an array before\nthe raw value can reach `TicketTargetUnit`/`whereKey()`."
+                                        "type": "integer"
                                     },
                                     "note": {
                                         "type": [
