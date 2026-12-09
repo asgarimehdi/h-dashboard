@@ -101,7 +101,10 @@ class ApiTokenRefreshConcurrencyTest extends TestCase
             );
 
             $this->assertSame(1, $this->liveTokenCount($fixture['user']));
-            $this->assertDatabaseMissing('personal_access_tokens', ['id' => $fixture['tokenId']]);
+            $this->assertDatabaseHas('personal_access_tokens', ['id' => $fixture['tokenId']]);
+            $this->assertNotNull(
+                DB::table('personal_access_tokens')->where('id', $fixture['tokenId'])->value('rotated_at')
+            );
         } finally {
             foreach ($processes as $process) {
                 $process->stop(1);
@@ -327,9 +330,11 @@ PHP;
 
     private function liveTokenCount(User $user): int
     {
+        // #2176: rotated tombstones remain in the table but are not live.
         return DB::table('personal_access_tokens')
             ->where('tokenable_type', User::class)
             ->where('tokenable_id', $user->id)
+            ->whereNull('revoked_at')
             ->count();
     }
 

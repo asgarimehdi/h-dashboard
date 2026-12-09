@@ -17,16 +17,18 @@ use App\Http\Controllers\Api\TodoController;
 use App\Http\Controllers\Api\TrafficController;
 use App\Http\Controllers\Api\UnitController;
 use App\Http\Controllers\TicketAttachmentController;
+use App\Models\PersonalAccessToken;
 use App\Models\Unit;
 use App\Models\User;
 use App\Support\TokenAbilities;
+use App\Support\TokenReuseDetector;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Str;
-use Laravel\Sanctum\PersonalAccessToken;
 
 // Login route — stricter rate limit
 Route::post('/login', function (Request $request) {
@@ -69,11 +71,14 @@ Route::post('/login', function (Request $request) {
     $newToken = DB::transaction(function () use ($user, $abilities, $cap, $expiresAt) {
         $newToken = $user->createToken('flutter-app', $abilities, $expiresAt);
 
-        // Keep the new token + the newest ($cap - 1) older ones. Ordered by
-        // `id`, not `created_at`: two logins in the same second share a
-        // timestamp. DO NOT chain ->skip() into ->delete() — an offset without
-        // a limit compiles to an unrestricted DELETE (see PostgresGrammar).
+        // Keep the new token + the newest ($cap - 1) older ACTIVE ones.
+        // Ordered by `id`, not `created_at`: two logins in the same second share
+        // a timestamp. Revoked/rotated tombstones (#2176) must never consume
+        // cap slots, or they would evict live tokens. DO NOT chain ->skip()
+        // into ->delete() — an offset without a limit compiles to an
+        // unrestricted DELETE (see PostgresGrammar).
         $cutoffId = $user->tokens()
+            ->whereNull('revoked_at')
             ->where('id', '<', $newToken->accessToken->id)
             ->orderByDesc('id')
             ->skip($cap - 1)
@@ -166,29 +171,37 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
     //
     // No ability, exactly like `/api/user` and `/api/logout` above: this is a
     // self-scoped action, not a resource mutation. Rotation mints a NEW row
-    // and then deletes the old one in a single transaction — mint first so a
+    // and then revokes the old one in a single transaction — mint first so a
     // mint failure never leaves the caller tokenless. In-place `expires_at`
     // extension is not an option: the Sanctum guard ANDs `created_at +
     // expiration`, so the old token dies at 24h regardless (see the corrected
     // comment in `config/sanctum.php`).
+    //
+    // #2176: the old row is NOT deleted any more. It stays as a tombstone
+    // (`revoked_at` + `rotated_at`) in the same `family_id` chain so a replay
+    // can be recognised. A rotated token replayed after the 60-second grace
+    // window is reuse: `TokenReuseDetector` revokes every active token in the
+    // family and the guard answers a generic 401. A replay inside the window
+    // is an idempotent retry and gets the same replacement token back (the
+    // payload is cached under the old token id).
     //
     // Refresh is allowed only in the final 60 minutes of the token's life, so
     // a client has a bounded window to renew before its 401. Outside that
     // window (too early) is 400; an expired or revoked token never reaches
     // this closure because `auth:sanctum` rejects it with 401.
     //
-    // Token count is unchanged: one mint + one delete. Rotation takes a
-    // `SELECT … FOR UPDATE` on the caller's row and re-checks it before
+    // The live count is unchanged: one mint + one soft-revoke. Rotation takes
+    // a `SELECT … FOR UPDATE` on the caller's row and re-checks it before
     // minting, so two concurrent refreshes of the same token cannot both
-    // succeed: the loser waits for the winner's commit, finds the row gone,
-    // and gets a 401. The live set therefore stays within
+    // succeed: the loser waits for the winner's commit, finds the row already
+    // revoked, and gets a 401. The live set therefore stays within
     // `SANCTUM_MAX_TOKENS_PER_USER` without re-running login's prune (#2168).
     Route::post('/token/refresh', function (Request $request) {
         $currentToken = $request->user()->currentAccessToken();
 
         // `statefulApi()` sends a cookie-authenticated request through the
-        // Sanctum guard as a `TransientToken`, which has no row to rotate (and
-        // no `delete()` method). Reject it deliberately instead of 500-ing.
+        // Sanctum guard as a `TransientToken`, which has no row to rotate. The
+        // custom model check also rejects it before any lineage work.
         if (! $currentToken instanceof PersonalAccessToken) {
             return response()->json(['message' => 'Token refresh requires a bearer token.'], 400);
         }
@@ -200,6 +213,22 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
         // a dead token.
         if ($expiration <= 0) {
             return response()->json(['message' => 'Token refresh is disabled because tokens do not expire.'], 400);
+        }
+
+        // #2176 grace replay. The guard's callback allowed this only when the
+        // row is a rotation tombstone inside the 60-second window on this
+        // exact endpoint; hand back the same replacement token when we still
+        // have it. A cache miss (process restart, or a genuinely concurrent
+        // second refresh in another process) is a plain 401 — never a family
+        // revoke, because this is not reuse.
+        if ($currentToken->rotated_at !== null) {
+            $cached = Cache::get(TokenReuseDetector::rotationCacheKey((int) $currentToken->getKey()));
+
+            if (is_array($cached)) {
+                return response()->json($cached);
+            }
+
+            return response()->json(['message' => 'Unauthenticated.'], 401);
         }
 
         // The guard's hard cap is `created_at + expiration`; that is the
@@ -221,8 +250,8 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
 
         // Serialise rotation on exactly the caller's row. `auth:sanctum` read
         // the token before this closure ran, but that read takes no lock: a
-        // concurrent refresh can mint and delete the same row before this one
-        // gets here. Lock + re-check is what turns that loser into a clean 401
+        // concurrent refresh can revoke the same row before this one gets
+        // here. Lock + re-check is what turns that loser into a clean 401
         // instead of a second live token (#2168).
         DB::beginTransaction();
 
@@ -232,7 +261,7 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
                 ->lockForUpdate()
                 ->first();
 
-            if ($locked === null) {
+            if ($locked === null || $locked->revoked_at !== null) {
                 // Another refresh already rotated this token. Nothing has been
                 // written in this transaction yet, so a plain rollback is safe.
                 DB::rollBack();
@@ -240,23 +269,38 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
                 return response()->json(['message' => 'Token has already been refreshed.'], 401);
             }
 
-            // Audit before the delete: the old row's id and owner are the only
-            // trace left once rotation removes it. Full lineage/family reuse
-            // detection is follow-up #2176, not this route.
+            // The chain id is the first token's id; a pre-lineage row (or a
+            // raw insert) falls back to its own id.
+            $familyId = $locked->family_id !== null ? (int) $locked->family_id : $tokenId;
+
             Log::info('api.token.rotated', [
                 'token_id' => $tokenId,
                 'user_id' => $userId,
+                'family_id' => $familyId,
             ]);
 
             $newToken = $user->createToken('flutter-app', $abilities, $newExpiresAt);
 
-            // Conditional delete on the locked row. `Model::delete()` reports
-            // success even when zero rows match, so use the query builder and
-            // require exactly one. Zero here means the row vanished despite the
-            // lock; roll the fresh mint back rather than leave two live tokens.
-            $deleted = DB::table('personal_access_tokens')->where('id', $tokenId)->delete();
+            // The model's `created` hook defaulted this to its own id; a
+            // rotation must inherit the chain instead.
+            $newToken->accessToken->forceFill(['family_id' => $familyId])->saveQuietly();
 
-            if ($deleted !== 1) {
+            // Conditional soft-revoke on the locked row. `Model::delete()`
+            // reports success even when zero rows match, so use the query
+            // builder and require exactly one. Zero here means the row changed
+            // despite the lock; roll the fresh mint back rather than leave two
+            // live tokens.
+            $rotatedAt = now();
+            $rotated = DB::table('personal_access_tokens')
+                ->where('id', $tokenId)
+                ->whereNull('revoked_at')
+                ->update([
+                    'rotated_at' => $rotatedAt,
+                    'revoked_at' => $rotatedAt,
+                    'updated_at' => $rotatedAt,
+                ]);
+
+            if ($rotated !== 1) {
                 DB::rollBack();
 
                 return response()->json(['message' => 'Token has already been refreshed.'], 401);
@@ -264,11 +308,21 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
 
             DB::commit();
 
-            return response()->json([
+            $payload = [
                 'token' => $newToken->plainTextToken,
                 'expires_at' => $newExpiresAt->toIso8601ZuluString(),
                 'expires_in' => $expiration * 60,
-            ]);
+            ];
+
+            // Idempotent retry window (#2176). The raw token lives here for a
+            // little over the 60-second grace period only; it is never logged.
+            Cache::put(
+                TokenReuseDetector::rotationCacheKey($tokenId),
+                $payload,
+                now()->addSeconds(TokenReuseDetector::GRACE_SECONDS + 60)
+            );
+
+            return response()->json($payload);
         } catch (Throwable $exception) {
             DB::rollBack();
 

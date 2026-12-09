@@ -10,6 +10,7 @@ use App\Models\DiseaseFieldDef;
 use App\Models\Hardware;
 use App\Models\Patient;
 use App\Models\Person;
+use App\Models\PersonalAccessToken;
 use App\Models\Region;
 use App\Models\Ticket;
 use App\Models\Todo;
@@ -23,6 +24,7 @@ use App\Services\CacheInvalidationServiceInterface;
 use App\Services\Zabbix\ServiceZabbixClient;
 use App\Services\Zabbix\ZabbixClient;
 use App\Services\ZabbixService;
+use App\Support\TokenReuseDetector;
 use App\Support\UnitsImportPrivilege;
 use App\Support\VendorRouteGuard;
 use App\View\Components\AccessibleMenuItem;
@@ -41,12 +43,18 @@ use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Support\Str;
+use Laravel\Sanctum\Sanctum;
 use Livewire\Livewire;
 
 class AppServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
+        // #2176: lineage lives on the token model, so every Sanctum resolution
+        // (`findToken`, `User::tokens()`, prune) must use our model, not the
+        // vendor one. Registered here so it is in place before any guard runs.
+        Sanctum::usePersonalAccessTokenModel(PersonalAccessToken::class);
+
         $this->app->singleton(
             CacheInvalidationServiceInterface::class,
             CacheInvalidationService::class
@@ -71,6 +79,11 @@ class AppServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        // #2176: central reuse detection. The callback sees the token row
+        // before the guard rejects it, which the route closure never can — a
+        // rotated tombstone must revoke its whole family, not just 401.
+        Sanctum::authenticateAccessTokensUsing([TokenReuseDetector::class, 'handle']);
+
         // #2055: the units import is a whole-tree write, not a scoped edit.
         // One ability stands in for the owner decision "ministry/admin, not
         // `organization` alone"; the route (`can:import-units`), the wizard

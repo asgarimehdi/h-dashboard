@@ -53,6 +53,15 @@ class ApiTokenRefreshTest extends TestCase
         return ['plain' => $new->plainTextToken, 'id' => $new->accessToken->id];
     }
 
+    /**
+     * Count only rows the guard would still accept (#2176): rotated
+     * tombstones stay in the table but no longer count as live tokens.
+     */
+    private function activeTokenCount(User $user): int
+    {
+        return $user->tokens()->whereNull('revoked_at')->count();
+    }
+
     public function test_refresh_rotates_the_token_in_the_final_hour(): void
     {
         $this->freezeTime();
@@ -70,17 +79,27 @@ class ApiTokenRefreshTest extends TestCase
 
         $this->assertNotSame($old, $new);
 
-        // Old row gone, exactly one live token remains.
-        $this->assertDatabaseMissing('personal_access_tokens', ['id' => $oldId]);
-        $this->assertSame(1, $user->tokens()->count());
+        // #2176: the old row stays behind as a rotated tombstone in the same
+        // family, and exactly one active token remains.
+        $this->assertDatabaseHas('personal_access_tokens', ['id' => $oldId]);
+        $oldRow = DB::table('personal_access_tokens')->where('id', $oldId)->first();
+        $this->assertNotNull($oldRow->revoked_at);
+        $this->assertNotNull($oldRow->rotated_at);
+        $this->assertSame(1, $this->activeTokenCount($user));
 
-        // Rotation, not in-place extension: the old token is dead and the new
-        // token works.
-        $this->apiGet('/api/user', $old)->assertUnauthorized();
+        // The replacement inherits the old chain's family (first token id).
+        $newRow = $user->tokens()->whereNull('revoked_at')->firstOrFail();
+        $this->assertSame($oldId, $newRow->family_id);
+        $this->assertSame($oldRow->family_id, $newRow->family_id);
+
+        // Rotation, not in-place extension: the new token works. Checking it
+        // BEFORE replaying the old one matters — replaying a rotated token is
+        // reuse and revokes the family by design (#2176).
         $this->apiGet('/api/user', $new)->assertOk();
+        $this->apiGet('/api/user', $old)->assertUnauthorized();
     }
 
-    public function test_refresh_audits_the_rotated_token_before_deleting_it(): void
+    public function test_refresh_audits_the_rotated_token_before_revoking_it(): void
     {
         $this->freezeTime();
         Log::spy();
@@ -90,16 +109,19 @@ class ApiTokenRefreshTest extends TestCase
 
         $this->apiPost('/api/token/refresh', [], $old)->assertOk();
 
-        // #2168: the old row is the only link back to the caller once rotation
-        // deletes it, so the id and owner are logged first. Full reuse/family
-        // detection is follow-up #2176.
+        // #2168/#2176: the old row is kept as a tombstone, but the audit still
+        // records the rotation with the chain it belonged to.
         Log::shouldHaveReceived('info')
             ->withArgs(fn ($message, $context): bool => $message === 'api.token.rotated'
                 && ($context['token_id'] ?? null) === $oldId
-                && ($context['user_id'] ?? null) === $user->id)
+                && ($context['user_id'] ?? null) === $user->id
+                && ($context['family_id'] ?? null) === $oldId)
             ->once();
 
-        $this->assertDatabaseMissing('personal_access_tokens', ['id' => $oldId]);
+        $this->assertDatabaseHas('personal_access_tokens', ['id' => $oldId]);
+        $this->assertNotNull(
+            DB::table('personal_access_tokens')->where('id', $oldId)->value('rotated_at')
+        );
     }
 
     public function test_refresh_rebuilds_abilities_from_current_permissions(): void
@@ -209,13 +231,18 @@ class ApiTokenRefreshTest extends TestCase
         $user->createToken('flutter-app', ['notifications:read'], now()->addMinutes(1440));
         $user->createToken('flutter-app', ['notifications:read'], now()->addMinutes(1440));
 
-        $this->assertSame(3, $user->tokens()->count());
+        $this->assertSame(3, $this->activeTokenCount($user));
 
         $this->apiPost('/api/token/refresh', [], $old)->assertOk();
 
-        // One mint + one delete: still 3, never cap + 1.
-        $this->assertSame(3, $user->tokens()->count());
-        $this->assertDatabaseMissing('personal_access_tokens', ['id' => $oldId]);
+        // One mint + one soft-revoke: the live set is still 3, never cap + 1.
+        // The rotated tombstone remains for reuse detection.
+        $this->assertSame(3, $this->activeTokenCount($user));
+        $this->assertSame(4, $user->tokens()->count());
+        $this->assertDatabaseHas('personal_access_tokens', ['id' => $oldId]);
+        $this->assertNotNull(
+            DB::table('personal_access_tokens')->where('id', $oldId)->value('rotated_at')
+        );
     }
 
     public function test_refresh_without_token_returns_401(): void
