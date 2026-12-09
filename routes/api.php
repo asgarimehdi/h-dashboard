@@ -69,18 +69,26 @@ Route::post('/login', function (Request $request) {
     $newToken = DB::transaction(function () use ($user, $abilities, $cap, $expiresAt) {
         $newToken = $user->createToken('flutter-app', $abilities, $expiresAt);
 
-        // Keep the new token + the newest ($cap - 1) older ones. Ordered by
-        // `id`, not `created_at`: two logins in the same second share a
-        // timestamp. DO NOT chain ->skip() into ->delete() — an offset without
-        // a limit compiles to an unrestricted DELETE (see PostgresGrammar).
+        // Keep the new token + the newest ($cap - 1) older ACTIVE ones.
+        // Ordered by `id`, not `created_at`: two logins in the same second
+        // share a timestamp. #2176: rotated/revoked rows are lineage kept for
+        // reuse detection and MUST NOT consume the live-token budget, so the
+        // cap query and the delete both filter `revoked_at IS NULL`; Sanctum's
+        // own prune is what eventually removes the history. DO NOT chain
+        // ->skip() into ->delete() — an offset without a limit compiles to an
+        // unrestricted DELETE (see PostgresGrammar).
         $cutoffId = $user->tokens()
             ->where('id', '<', $newToken->accessToken->id)
+            ->whereNull('revoked_at')
             ->orderByDesc('id')
             ->skip($cap - 1)
             ->value('id');
 
         if ($cutoffId !== null) {
-            $user->tokens()->where('id', '<=', $cutoffId)->delete();
+            $user->tokens()
+                ->where('id', '<=', $cutoffId)
+                ->whereNull('revoked_at')
+                ->delete();
         }
 
         return $newToken;
@@ -162,27 +170,33 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
         return response()->noContent();
     })->name('api.logout');
 
-    // API token refresh — rotate ONLY the caller's current token (Issue #2138).
+    // API token refresh — rotate ONLY the caller's current token (Issue #2138,
+    // lineage/soft-revocation added by #2176).
     //
     // No ability, exactly like `/api/user` and `/api/logout` above: this is a
     // self-scoped action, not a resource mutation. Rotation mints a NEW row
-    // and then deletes the old one in a single transaction — mint first so a
-    // mint failure never leaves the caller tokenless. In-place `expires_at`
-    // extension is not an option: the Sanctum guard ANDs `created_at +
-    // expiration`, so the old token dies at 24h regardless (see the corrected
-    // comment in `config/sanctum.php`).
+    // and soft-revokes the old one (`rotated_at` + `revoked_at`) in a single
+    // transaction — mint first so a mint failure never leaves the caller
+    // tokenless. The old row is deliberately NOT deleted: it is the lineage
+    // record Sanctum needs to recognise a replay as reuse (#2176). In-place
+    // `expires_at` extension is not an option: the Sanctum guard ANDs
+    // `created_at + expiration`, so the old token dies at 24h regardless (see
+    // the corrected comment in `config/sanctum.php`).
     //
     // Refresh is allowed only in the final 60 minutes of the token's life, so
     // a client has a bounded window to renew before its 401. Outside that
     // window (too early) is 400; an expired or revoked token never reaches
     // this closure because `auth:sanctum` rejects it with 401.
     //
-    // Token count is unchanged: one mint + one delete. Rotation takes a
-    // `SELECT … FOR UPDATE` on the caller's row and re-checks it before
-    // minting, so two concurrent refreshes of the same token cannot both
-    // succeed: the loser waits for the winner's commit, finds the row gone,
-    // and gets a 401. The live set therefore stays within
-    // `SANCTUM_MAX_TOKENS_PER_USER` without re-running login's prune (#2168).
+    // The ACTIVE token count is unchanged: one mint + one soft-revoke, so the
+    // live set stays within `SANCTUM_MAX_TOKENS_PER_USER` while historical
+    // rows do not consume the cap. The new row inherits the old row's
+    // `family_id`, so a replay of the consumed token revokes this family only.
+    //
+    // Rotation takes a `SELECT … FOR UPDATE` on the caller's row and
+    // re-checks it before minting, so two concurrent refreshes of the same
+    // token cannot both succeed: the loser waits for the winner's commit,
+    // finds the row already revoked, and gets a 401 (#2168).
     Route::post('/token/refresh', function (Request $request) {
         $currentToken = $request->user()->currentAccessToken();
 
@@ -221,8 +235,8 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
 
         // Serialise rotation on exactly the caller's row. `auth:sanctum` read
         // the token before this closure ran, but that read takes no lock: a
-        // concurrent refresh can mint and delete the same row before this one
-        // gets here. Lock + re-check is what turns that loser into a clean 401
+        // concurrent refresh can rotate the same row before this one gets
+        // here. Lock + re-check is what turns that loser into a clean 401
         // instead of a second live token (#2168).
         DB::beginTransaction();
 
@@ -240,40 +254,65 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
                 return response()->json(['message' => 'Token has already been refreshed.'], 401);
             }
 
-            // Audit before the delete: the old row's id and owner are the only
-            // trace left once rotation removes it. Full lineage/family reuse
-            // detection is follow-up #2176, not this route.
-            Log::info('api.token.rotated', [
-                'token_id' => $tokenId,
-                'user_id' => $userId,
-            ]);
+            $locked = (array) $locked;
+
+            if (($locked['revoked_at'] ?? null) !== null || ($locked['rotated_at'] ?? null) !== null) {
+                // The winner kept the row but revoked it; this request is the
+                // concurrency loser, not a reuse replay (reuse is rejected at
+                // the guard before this closure).
+                DB::rollBack();
+
+                return response()->json(['message' => 'Token has already been refreshed.'], 401);
+            }
+
+            $familyId = (string) $locked['family_id'];
 
             $newToken = $user->createToken('flutter-app', $abilities, $newExpiresAt);
 
-            // Conditional delete on the locked row. `Model::delete()` reports
-            // success even when zero rows match, so use the query builder and
-            // require exactly one. Zero here means the row vanished despite the
-            // lock; roll the fresh mint back rather than leave two live tokens.
-            $deleted = DB::table('personal_access_tokens')->where('id', $tokenId)->delete();
+            // Inherit the lineage of the token being rotated. `family_id` is
+            // server-generated and not mass assignable, so force-fill it.
+            $newToken->accessToken->forceFill(['family_id' => $familyId])->save();
 
-            if ($deleted !== 1) {
+            // Conditional soft-revoke of the locked row. `Model::delete()`
+            // reports success even when zero rows match, so use the query
+            // builder and require exactly one. Zero here means the row changed
+            // despite the lock; roll the fresh mint back rather than leave two
+            // live tokens or a broken lineage.
+            $revoked = DB::table('personal_access_tokens')
+                ->where('id', $tokenId)
+                ->whereNull('revoked_at')
+                ->update([
+                    'rotated_at' => now(),
+                    'revoked_at' => now(),
+                    'updated_at' => now(),
+                ]);
+
+            if ($revoked !== 1) {
                 DB::rollBack();
 
                 return response()->json(['message' => 'Token has already been refreshed.'], 401);
             }
 
             DB::commit();
-
-            return response()->json([
-                'token' => $newToken->plainTextToken,
-                'expires_at' => $newExpiresAt->toIso8601ZuluString(),
-                'expires_in' => $expiration * 60,
-            ]);
         } catch (Throwable $exception) {
             DB::rollBack();
 
             throw $exception;
         }
+
+        // Audit after commit: this rotation is durable. Full reuse detection
+        // and family revocation live in the central Sanctum callback
+        // (`App\Support\ApiTokenFamilies`), not here.
+        Log::info('api.token.rotated', [
+            'token_id' => $tokenId,
+            'user_id' => $userId,
+        ]);
+
+        return response()->json([
+            'token' => $newToken->plainTextToken,
+            'expires_at' => $newExpiresAt->toIso8601ZuluString(),
+            'expires_in' => $expiration * 60,
+        ]);
     })->name('api.token.refresh');
 
     // Unit API routes — ability:units:read (Issue #690)

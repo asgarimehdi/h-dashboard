@@ -82,6 +82,40 @@ test('the default 24-hour grace keeps a just-expired token', function () {
     expect(DB::table('personal_access_tokens')->where('id', $recent->getKey())->exists())->toBeTrue();
 });
 
+test('a soft-revoked rotated row is still pruned by the standard command after the grace', function () {
+    $this->freezeTime();
+    ['user' => $user] = $this->createUserWithUnit();
+
+    // #2176 keeps rotated rows for reuse detection, but they are ordinary
+    // rows for Sanctum's prune: no custom retention, no separate table.
+    $rotated = $user->createToken('flutter-app', ['*'], now()->addMinutes(1440))->accessToken;
+    DB::table('personal_access_tokens')->where('id', $rotated->getKey())->update([
+        'created_at' => now()->subHours(49),
+        'expires_at' => now()->subHours(25),
+        'rotated_at' => now()->subHours(25),
+        'revoked_at' => now()->subHours(25),
+    ]);
+
+    $this->artisan('sanctum:prune-expired')->assertExitCode(0);
+
+    expect(DB::table('personal_access_tokens')->where('id', $rotated->getKey())->exists())->toBeFalse();
+});
+
+test('a recently rotated row is retained for reuse detection', function () {
+    $this->freezeTime();
+    ['user' => $user] = $this->createUserWithUnit();
+
+    $rotated = $user->createToken('flutter-app', ['*'], now()->addMinutes(1440))->accessToken;
+    DB::table('personal_access_tokens')->where('id', $rotated->getKey())->update([
+        'rotated_at' => now(),
+        'revoked_at' => now(),
+    ]);
+
+    $this->artisan('sanctum:prune-expired')->assertExitCode(0);
+
+    expect(DB::table('personal_access_tokens')->where('id', $rotated->getKey())->exists())->toBeTrue();
+});
+
 test('a token with expires_at older than the grace is pruned', function () {
     $this->freezeTime();
     ['user' => $user] = $this->createUserWithUnit();

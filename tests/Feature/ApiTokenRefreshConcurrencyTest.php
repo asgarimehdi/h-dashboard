@@ -101,7 +101,13 @@ class ApiTokenRefreshConcurrencyTest extends TestCase
             );
 
             $this->assertSame(1, $this->liveTokenCount($fixture['user']));
-            $this->assertDatabaseMissing('personal_access_tokens', ['id' => $fixture['tokenId']]);
+            $this->assertDatabaseHas('personal_access_tokens', ['id' => $fixture['tokenId']]);
+            $this->assertNotNull(
+                DB::table('personal_access_tokens')->where('id', $fixture['tokenId'])->value('rotated_at')
+            );
+            $this->assertNotNull(
+                DB::table('personal_access_tokens')->where('id', $fixture['tokenId'])->value('revoked_at')
+            );
         } finally {
             foreach ($processes as $process) {
                 $process->stop(1);
@@ -151,9 +157,9 @@ flush();
 // not the assertion: the request can only finish after this commit.
 usleep(1_500_000);
 
-$pdo->prepare('insert into personal_access_tokens (tokenable_type, tokenable_id, name, token, abilities, created_at, updated_at, expires_at) values (?, ?, ?, ?, ?, now(), now(), ?)')
+$pdo->prepare('insert into personal_access_tokens (tokenable_type, tokenable_id, name, token, abilities, created_at, updated_at, expires_at, family_id) values (?, ?, ?, ?, ?, now(), now(), ?, gen_random_uuid())')
     ->execute([$argv[7], $argv[8], 'flutter-app', hash('sha256', random_bytes(32)), '["notifications:read"]', date('Y-m-d H:i:s', time() + 86400)]);
-$pdo->prepare('delete from personal_access_tokens where id = ?')->execute([$argv[6]]);
+$pdo->prepare('update personal_access_tokens set rotated_at = now(), revoked_at = now(), updated_at = now() where id = ?')->execute([$argv[6]]);
 $pdo->commit();
 PHP;
 
@@ -189,15 +195,100 @@ PHP;
             );
 
             // Blocks on the holder's `FOR UPDATE` / `last_used_at` UPDATE, then
-            // resumes after the holder deletes the row and commits.
+            // resumes after the holder soft-revokes the row and commits.
             $this->apiPost('/api/token/refresh', [], $fixture['plain'])->assertUnauthorized();
 
             $this->assertSame(0, $holder->wait(), 'The competing rotation failed: '.$holder->getErrorOutput());
             $this->assertSame(1, $this->liveTokenCount($fixture['user']));
-            $this->assertDatabaseMissing('personal_access_tokens', ['id' => $fixture['tokenId']]);
+            $this->assertDatabaseHas('personal_access_tokens', ['id' => $fixture['tokenId']]);
+            $this->assertNotNull(
+                DB::table('personal_access_tokens')->where('id', $fixture['tokenId'])->value('revoked_at')
+            );
         } finally {
             $holder?->stop(1);
             $this->cleanUp($fixture);
+        }
+    }
+
+    /**
+     * #2176: two simultaneous replays of the same rotated token must both get
+     * a generic 401, revoke the family exactly once (safe/idempotent), and
+     * emit exactly one `api.token.reuse_detected` warning between them.
+     *
+     * Each child writes its log through the `errorlog` channel, so the warning
+     * arrives on its stderr and can be counted without a shared log file.
+     */
+    public function test_two_concurrent_replays_revoke_the_family_idempotently(): void
+    {
+        $fixture = $this->createFixture();
+        $dir = storage_path('framework/testing/token-reuse-race-'.Str::random(12));
+        mkdir($dir, 0777, true);
+
+        $family = (string) DB::table('personal_access_tokens')
+            ->where('id', $fixture['tokenId'])
+            ->value('family_id');
+
+        // A live token in the same family (what a successful rotation leaves)
+        // and a live token in another login family that MUST survive.
+        $sibling = $fixture['user']->createToken('flutter-app', ['notifications:read'], now()->addMinutes(1440));
+        DB::table('personal_access_tokens')->where('id', $sibling->accessToken->id)->update(['family_id' => $family]);
+
+        $bystander = $fixture['user']->createToken('flutter-app', ['notifications:read'], now()->addMinutes(1440));
+
+        // The fixture token is now the consumed, soft-revoked row.
+        DB::table('personal_access_tokens')->where('id', $fixture['tokenId'])->update([
+            'rotated_at' => now(),
+            'revoked_at' => now(),
+        ]);
+
+        /** @var list<InvokedProcess> $processes */
+        $processes = [];
+
+        try {
+            $go = $dir.'/go';
+
+            for ($i = 0; $i < 2; $i++) {
+                $processes[] = $this->startAuthenticatedGetProcess($fixture['plain'], $dir.'/ready-'.$i, $go);
+            }
+
+            $this->awaitBarrier($dir, 2);
+            touch($go);
+
+            $statuses = [];
+            $warnings = 0;
+
+            foreach ($processes as $index => $process) {
+                $result = $process->wait();
+                $this->assertSame(
+                    0,
+                    $result->exitCode(),
+                    "Replay child {$index} failed: ".$result->errorOutput(),
+                );
+                $statuses[] = (int) trim($result->output());
+                $warnings += substr_count($result->errorOutput(), 'api.token.reuse_detected');
+            }
+
+            sort($statuses);
+
+            $this->assertSame([401, 401], $statuses);
+            $this->assertSame(1, $warnings, 'Exactly one replay must log the reuse warning.');
+            // Only the unrelated login family is still active.
+            $this->assertSame(1, $this->liveTokenCount($fixture['user']));
+            $this->assertSame(0, DB::table('personal_access_tokens')->where('family_id', $family)->whereNull('revoked_at')->count());
+
+            // Another login family of the same user is untouched.
+            $this->assertNotNull(DB::table('personal_access_tokens')->where('id', $bystander->accessToken->id)->whereNull('revoked_at')->first());
+        } finally {
+            foreach ($processes as $process) {
+                $process->stop(1);
+            }
+
+            $this->cleanUp($fixture);
+
+            foreach (glob($dir.'/*') ?: [] as $file) {
+                @unlink($file);
+            }
+            @rmdir($dir);
         }
     }
 
@@ -306,6 +397,62 @@ PHP;
             ->start([PHP_BINARY, '-r', $code, base_path(), $ready, $go, $token]);
     }
 
+    private function startAuthenticatedGetProcess(string $token, string $ready, string $go): InvokedProcess
+    {
+        $code = <<<'PHP'
+$base = $argv[1];
+require $base.'/vendor/autoload.php';
+$app = require $base.'/bootstrap/app.php';
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+
+touch($argv[2]);
+
+$deadline = microtime(true) + 30;
+while (! is_file($argv[3]) && microtime(true) < $deadline) {
+    usleep(20_000);
+}
+
+if (! is_file($argv[3])) {
+    fwrite(STDERR, 'go marker timeout');
+
+    exit(3);
+}
+
+$request = Illuminate\Http\Request::create(
+    '/api/user',
+    'GET',
+    [], [], [],
+    ['HTTP_AUTHORIZATION' => 'Bearer '.$argv[4], 'HTTP_ACCEPT' => 'application/json'],
+);
+
+$kernel = $app->make(Illuminate\Contracts\Http\Kernel::class);
+$response = $kernel->handle($request);
+echo $response->getStatusCode();
+$kernel->terminate($request, $response);
+PHP;
+
+        $connection = config('database.connections.pgsql');
+
+        return ProcessFacade::env([
+            'APP_ENV' => 'testing',
+            'APP_KEY' => (string) config('app.key'),
+            'DB_CONNECTION' => 'pgsql',
+            'DB_HOST' => $connection['host'],
+            'DB_PORT' => (string) $connection['port'],
+            'DB_DATABASE' => $connection['database'],
+            'DB_USERNAME' => $connection['username'],
+            'DB_PASSWORD' => (string) $connection['password'],
+            'CACHE_STORE' => 'array',
+            'QUEUE_CONNECTION' => 'sync',
+            'SESSION_DRIVER' => 'array',
+            // Count the warning from stderr without touching the shared log.
+            'LOG_CHANNEL' => 'errorlog',
+        ])
+            ->path(base_path())
+            ->timeout(60)
+            ->start([PHP_BINARY, '-r', $code, base_path(), $ready, $go, $token]);
+    }
+
     private function awaitBarrier(string $dir, int $expected): void
     {
         $deadline = microtime(true) + 40;
@@ -330,6 +477,7 @@ PHP;
         return DB::table('personal_access_tokens')
             ->where('tokenable_type', User::class)
             ->where('tokenable_id', $user->id)
+            ->whereNull('revoked_at')
             ->count();
     }
 
