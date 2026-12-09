@@ -109,8 +109,15 @@ final class TokenReuseDetector
 
         // One structured warning per family per short interval, even when
         // several replays arrive together. The throttle key is not security
-        // state — the UPDATE above is the actual idempotent revoke.
-        if (Cache::add('api.token.reuse:'.$familyId, true, now()->addMinutes(5))) {
+        // state — the UPDATE above is the actual idempotent revoke. A cache
+        // outage must not turn the 401 into a 500.
+        try {
+            $shouldLog = Cache::add('api.token.reuse:'.$familyId, true, now()->addMinutes(5));
+        } catch (\Throwable) {
+            $shouldLog = true;
+        }
+
+        if ($shouldLog) {
             Log::warning('api.token.reuse_detected', [
                 'token_id' => (int) $token->getKey(),
                 'user_id' => (int) $token->tokenable_id,

@@ -316,11 +316,17 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
 
             // Idempotent retry window (#2176). The raw token lives here for a
             // little over the 60-second grace period only; it is never logged.
-            Cache::put(
-                TokenReuseDetector::rotationCacheKey($tokenId),
-                $payload,
-                now()->addSeconds(TokenReuseDetector::GRACE_SECONDS + 60)
-            );
+            // A cache outage only loses the retry window — rotation itself
+            // already committed.
+            try {
+                Cache::put(
+                    TokenReuseDetector::rotationCacheKey($tokenId),
+                    $payload,
+                    now()->addSeconds(TokenReuseDetector::GRACE_SECONDS + 60)
+                );
+            } catch (Throwable) {
+                // Fall through: the caller still receives its new token.
+            }
 
             return response()->json($payload);
         } catch (Throwable $exception) {
