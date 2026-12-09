@@ -609,6 +609,26 @@ class HrApiTest extends TestCase
         $this->assertCount(1, $response->json('data'));
     }
 
+    /**
+     * #2186: `{unitId}` was unconstrained, so `abc` died with a TypeError and
+     * `12.5` / `1e3` were silently coerced to 12 / 1000 and served the wrong
+     * unit. The route constraint now rejects all of them with a clean 404.
+     */
+    public function test_org_chart_subtree_rejects_invalid_unit_ids_with_404(): void
+    {
+        $token = $this->createApiToken($this->user, ['hr:read']);
+
+        $this->apiGet('/api/hr/org-chart/subtree/abc', $token)->assertNotFound();
+        $this->apiGet('/api/hr/org-chart/subtree/9999999999999999999', $token)->assertNotFound();
+        // Numeric-but-missing is pre-existing authorization behaviour, not a
+        // binding failure: `loadSubtree()` checks scope before looking the unit
+        // up, so an inaccessible id stays 403. The route constraint must not
+        // (and does not) change that.
+        $this->apiGet('/api/hr/org-chart/subtree/999999', $token)->assertForbidden();
+        $this->apiGet('/api/hr/org-chart/subtree/12.5', $token)->assertNotFound();
+        $this->apiGet('/api/hr/org-chart/subtree/1e3', $token)->assertNotFound();
+    }
+
     public function test_org_chart_subtree_scoped_to_org(): void
     {
         $otherUnit = Unit::create(['name' => 'Out of scope']);

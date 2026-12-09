@@ -956,6 +956,27 @@ class TodoApiTest extends TestCase
             ]);
     }
 
+    /**
+     * #2186: invalid `{todo}` segments are rejected by the route constraint
+     * (404) instead of reaching implicit binding, where PostgreSQL would reject
+     * the bigint comparison (22P02) or overflow it (22003) and answer 500.
+     */
+    public function test_invalid_todo_id_returns_404(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['calendar']);
+        $token = $this->createApiToken($user, ['todos:read', 'todos:write']);
+
+        $this->apiGet('/api/todos/abc', $token)->assertNotFound();
+        $this->apiGet('/api/todos/12.5', $token)->assertNotFound();
+        $this->apiGet('/api/todos/9999999999999999999', $token)->assertNotFound();
+        // Numeric but missing: normal 404 from implicit binding.
+        $this->apiGet('/api/todos/999999', $token)->assertNotFound();
+
+        $this->apiPut('/api/todos/abc', ['title' => 'x'], $token)->assertNotFound();
+        $this->apiDelete('/api/todos/9999999999999999999', $token)->assertNotFound();
+        $this->apiPost('/api/todos/abc/toggle-complete', [], $token)->assertNotFound();
+    }
+
     public function test_user_cannot_view_todo_in_inaccessible_unit(): void
     {
         ['user' => $user, 'unit' => $accessibleUnit] = $this->createUserWithUnit(['calendar']);

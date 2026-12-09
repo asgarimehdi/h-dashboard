@@ -34,6 +34,21 @@ class NotificationApiTest extends TestCase
         $response->assertStatus(401);
     }
 
+    /**
+     * #2186: `notifications.id` is a uuid, so a non-uuid segment used to reach
+     * `where('id', $id)` and 500 with `22P02 invalid input syntax for type uuid`.
+     * The route now carries `whereUuid('id')`.
+     */
+    public function test_invalid_notification_uuid_returns_404(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit();
+
+        $this->actingAs($user)->postJson('/api/notifications/abc/read')->assertNotFound();
+        $this->actingAs($user)->postJson('/api/notifications/9999999999999999999/read')->assertNotFound();
+        // Numeric/uuid-shaped but missing: normal 404 from the controller.
+        $this->actingAs($user)->postJson('/api/notifications/00000000-0000-0000-0000-000000000000/read')->assertNotFound();
+    }
+
     public function test_user_can_list_notifications(): void
     {
         ['user' => $user] = $this->createUserWithUnit();

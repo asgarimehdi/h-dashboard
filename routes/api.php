@@ -318,11 +318,14 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
     // Unit API routes — ability:units:read (Issue #690)
     Route::middleware(['ability:units:read', 'role_or_permission:organization'])->group(function () {
         Route::get('/units', [UnitController::class, 'index']);
-        Route::get('/units/{unit}', [UnitController::class, 'show']);
+        Route::get('/units/{unit}', [UnitController::class, 'show'])
+            ->where('unit', '[0-9]{1,18}');
         Route::middleware(['abilities:units:write', 'role_or_permission:organization'])->group(function () {
             Route::post('/units', [UnitController::class, 'store']);
-            Route::put('/units/{unit}', [UnitController::class, 'update']);
-            Route::delete('/units/{unit}', [UnitController::class, 'destroy']);
+            Route::put('/units/{unit}', [UnitController::class, 'update'])
+                ->where('unit', '[0-9]{1,18}');
+            Route::delete('/units/{unit}', [UnitController::class, 'destroy'])
+                ->where('unit', '[0-9]{1,18}');
         });
     });
 
@@ -387,26 +390,35 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
         Route::post('/tickets', [TicketController::class, 'store'])
             ->middleware('permission:create_ticket');
         Route::put('/tickets/{ticket}', [TicketController::class, 'update'])
-            ->middleware('permission:manage_unit_tickets');
+            ->middleware('permission:manage_unit_tickets')
+            ->where('ticket', '[0-9]{1,18}');
         Route::delete('/tickets/{ticket}', [TicketController::class, 'destroy'])
-            ->middleware('permission:manage_unit_tickets');
+            ->middleware('permission:manage_unit_tickets')
+            ->where('ticket', '[0-9]{1,18}');
         Route::get('/tickets/{ticket}/assignees', [TicketController::class, 'assignees'])
-            ->middleware('permission:manage_unit_tickets');
+            ->middleware('permission:manage_unit_tickets')
+            ->where('ticket', '[0-9]{1,18}');
         Route::post('/tickets/{ticket}/assign', [TicketController::class, 'assign'])
-            ->middleware('permission:manage_unit_tickets');
+            ->middleware('permission:manage_unit_tickets')
+            ->where('ticket', '[0-9]{1,18}');
         Route::post('/tickets/{ticket}/accept', [TicketController::class, 'accept'])
-            ->middleware('permission:create_ticket');
+            ->middleware('permission:create_ticket')
+            ->where('ticket', '[0-9]{1,18}');
         Route::post('/tickets/{ticket}/complete', [TicketController::class, 'complete'])
-            ->middleware('permission:manage_unit_tickets');
+            ->middleware('permission:manage_unit_tickets')
+            ->where('ticket', '[0-9]{1,18}');
         Route::post('/tickets/{ticket}/reject', [TicketController::class, 'reject'])
-            ->middleware('permission:manage_unit_tickets');
+            ->middleware('permission:manage_unit_tickets')
+            ->where('ticket', '[0-9]{1,18}');
         Route::post('/tickets/{ticket}/forward', [TicketController::class, 'forward'])
-            ->middleware('permission:manage_unit_tickets');
+            ->middleware('permission:manage_unit_tickets')
+            ->where('ticket', '[0-9]{1,18}');
         // #2140 — upload one attachment to an existing ticket. Creation-time
         // files ride on POST /tickets under `create_ticket`; this repeatable
         // path needs `manage_unit_tickets` + the caller's unit scope.
         Route::post('/tickets/{ticket}/attachments', [TicketAttachmentController::class, 'store'])
             ->middleware('permission:manage_unit_tickets')
+            ->where('ticket', '[0-9]{1,18}')
             ->name('api.tickets.attachments.store');
     });
 
@@ -428,38 +440,55 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
         Route::get('/tickets', [TicketController::class, 'index'])
             ->middleware('role_or_permission:view_assigned_tickets|view_all_tickets');
         Route::get('/tickets/{ticket}', [TicketController::class, 'show'])
-            ->middleware('role_or_permission:view_assigned_tickets|view_all_tickets');
+            ->middleware('role_or_permission:view_assigned_tickets|view_all_tickets')
+            ->where('ticket', '[0-9]{1,18}');
         // Issue #1276 — the web download route sits behind `unit_context`,
         // which redirects a token-only (sessionless) request to
         // `/select-context`, so the app gets its own authenticated route.
         Route::get('/tickets/{ticket}/attachments/{attachment}', [TicketAttachmentController::class, 'show'])
             ->middleware('role_or_permission:view_assigned_tickets|view_all_tickets')
+            ->where('ticket', '[0-9]{1,18}')
+            ->where('attachment', '[0-9]{1,18}')
             ->name('api.tickets.attachments.download');
     });
 
     // Ticket Comments — reads: ability:tickets:read (Issue #690)
     Route::middleware('ability:tickets:read')->group(function () {
         Route::get('/tickets/{ticket}/comments', [TicketCommentController::class, 'index'])
-            ->middleware('role_or_permission:view_assigned_tickets|view_all_tickets');
+            ->middleware('role_or_permission:view_assigned_tickets|view_all_tickets')
+            ->where('ticket', '[0-9]{1,18}');
         Route::get('/tickets/{ticket}/comments/{comment}', [TicketCommentController::class, 'show'])
-            ->middleware('role_or_permission:view_assigned_tickets|view_all_tickets');
+            ->middleware('role_or_permission:view_assigned_tickets|view_all_tickets')
+            ->where('ticket', '[0-9]{1,18}')
+            ->where('comment', '[0-9]{1,18}');
         Route::get('/tickets/{ticket}/comments/{comment}/reactions', [TicketCommentController::class, 'reactions'])
-            ->middleware('role_or_permission:view_assigned_tickets|view_all_tickets');
+            ->middleware('role_or_permission:view_assigned_tickets|view_all_tickets')
+            ->where('ticket', '[0-9]{1,18}')
+            ->where('comment', '[0-9]{1,18}');
     });
 
     // Ticket comment writes — abilities:tickets:write, no read ability
     // required (issue #895). Every `permission:*` gate is unchanged from before.
     Route::middleware('abilities:tickets:write')->group(function () {
         Route::post('/tickets/{ticket}/comments', [TicketCommentController::class, 'store'])
-            ->middleware('permission:create_ticket');
+            ->middleware('permission:create_ticket')
+            ->where('ticket', '[0-9]{1,18}');
         Route::match(['put', 'patch'], '/tickets/{ticket}/comments/{comment}', [TicketCommentController::class, 'update'])
-            ->middleware('permission:manage_unit_tickets');
+            ->middleware('permission:manage_unit_tickets')
+            ->where('ticket', '[0-9]{1,18}')
+            ->where('comment', '[0-9]{1,18}');
         Route::delete('/tickets/{ticket}/comments/{comment}', [TicketCommentController::class, 'destroy'])
-            ->middleware('permission:manage_unit_tickets');
+            ->middleware('permission:manage_unit_tickets')
+            ->where('ticket', '[0-9]{1,18}')
+            ->where('comment', '[0-9]{1,18}');
         Route::post('/tickets/{ticket}/comments/{comment}/react', [TicketCommentController::class, 'react'])
-            ->middleware('permission:create_ticket');
+            ->middleware('permission:create_ticket')
+            ->where('ticket', '[0-9]{1,18}')
+            ->where('comment', '[0-9]{1,18}');
         Route::delete('/tickets/{ticket}/comments/{comment}/react', [TicketCommentController::class, 'unreact'])
-            ->middleware('permission:create_ticket');
+            ->middleware('permission:create_ticket')
+            ->where('ticket', '[0-9]{1,18}')
+            ->where('comment', '[0-9]{1,18}');
     });
 
     // Report API routes — ability:reports:read (Issue #690)
@@ -484,13 +513,17 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
     // Todo API routes — ability:todos:read|todos:write (Issue #690), writes nested under abilities:todos:write (#837)
     Route::middleware(['ability:todos:read,todos:write', 'role_or_permission:calendar'])->group(function () {
         Route::get('/todos', [TodoController::class, 'index']);
-        Route::get('/todos/{todo}', [TodoController::class, 'show']);
+        Route::get('/todos/{todo}', [TodoController::class, 'show'])
+            ->where('todo', '[0-9]{1,18}');
 
         Route::middleware('abilities:todos:write')->group(function () {
             Route::post('/todos', [TodoController::class, 'store']);
-            Route::put('/todos/{todo}', [TodoController::class, 'update']);
-            Route::delete('/todos/{todo}', [TodoController::class, 'destroy']);
-            Route::post('/todos/{todo}/toggle-complete', [TodoController::class, 'toggleComplete']);
+            Route::put('/todos/{todo}', [TodoController::class, 'update'])
+                ->where('todo', '[0-9]{1,18}');
+            Route::delete('/todos/{todo}', [TodoController::class, 'destroy'])
+                ->where('todo', '[0-9]{1,18}');
+            Route::post('/todos/{todo}/toggle-complete', [TodoController::class, 'toggleComplete'])
+                ->where('todo', '[0-9]{1,18}');
         });
     });
 
@@ -499,7 +532,8 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
         // Org chart
         Route::get('/org-chart', [OrgChartController::class, 'orgChart']);
         Route::get('/org-chart/expandable', [OrgChartController::class, 'orgChartExpandable']);
-        Route::get('/org-chart/subtree/{unitId}', [OrgChartController::class, 'loadSubtree']);
+        Route::get('/org-chart/subtree/{unitId}', [OrgChartController::class, 'loadSubtree'])
+            ->where('unitId', '[0-9]{1,18}');
 
         // Stats
         Route::get('/stats', [HrStatsController::class, 'stats']);
@@ -529,7 +563,8 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
     });
 
     Route::middleware('abilities:notifications:write')->group(function () {
-        Route::post('/notifications/{id}/read', [NotificationController::class, 'markAsRead']);
+        Route::post('/notifications/{id}/read', [NotificationController::class, 'markAsRead'])
+            ->whereUuid('id');
         Route::post('/notifications/read-all', [NotificationController::class, 'markAllRead']);
     });
 
