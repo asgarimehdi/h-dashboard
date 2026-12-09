@@ -15,6 +15,7 @@ use Database\Seeders\PermissionSeeder;
 use Illuminate\Database\DatabaseManager;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Spatie\Permission\PermissionRegistrar;
 use Tests\Support\Concerns\InteractsWithApiTokens;
 use Tests\Support\Concerns\InteractsWithTestSetup;
@@ -920,6 +921,49 @@ class TicketApiTest extends TestCase
             ->assertJsonValidationErrors('unit_id');
 
         $this->assertDatabaseMissing('tickets', ['subject' => 'Array Unit']);
+    }
+
+    /**
+     * #2173: the raw `unit_id` reached `TicketTargetUnit::validate()` and
+     * `whereKey()`. PostgreSQL raised `22P02` for a non-numeric string and
+     * `Illegal operator and value combination` for an array, so the API
+     * answered 500 instead of 422. `integer` + `bail` in `store()` make each
+     * case a single-message 422 and no ticket is created.
+     *
+     * @return array<string, array{mixed}>
+     */
+    public static function malformedUnitIdProvider(): array
+    {
+        return [
+            'non-numeric string' => ['abc'],
+            // `is_numeric()` accepts both; PostgreSQL's bigint cast does not.
+            'decimal string' => ['12.5'],
+            'scientific notation' => ['1e3'],
+            // PG16 accepts `0x1A` in a bigint cast; the strict guard rejects
+            // it deliberately (behaviour change pinned here).
+            'hex literal' => ['0x1A'],
+        ];
+    }
+
+    #[DataProvider('malformedUnitIdProvider')]
+    public function test_create_ticket_with_a_malformed_unit_id_is_a_422_with_one_message(mixed $unitId): void
+    {
+        ['user' => $user] = $this->createUserWithReceivingUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+
+        $token = $this->createApiToken($user, ['tickets:read', 'tickets:write']);
+        $response = $this->apiPost('/api/tickets', [
+            'subject' => 'Malformed Unit',
+            'content' => 'Description',
+            'priority' => 'normal',
+            'unit_id' => $unitId,
+        ], $token);
+
+        $response->assertStatus(422)
+            ->assertJsonValidationErrors('unit_id');
+
+        // `bail` stops at `integer`, so the custom rule adds no second message.
+        $this->assertCount(1, $response->json('errors.unit_id'));
+        $this->assertDatabaseMissing('tickets', ['subject' => 'Malformed Unit']);
     }
 
     /**
@@ -2209,6 +2253,57 @@ class TicketApiTest extends TestCase
             ->assertJsonPath('errors.unit_id.0', 'این واحد امکان دریافت تیکت ندارد.');
 
         $this->assertSame($unit->id, $ticket->fresh()->unit_id);
+    }
+
+    /**
+     * #2173: `forward()` had no `integer` rule, so a malformed `unit_id` went
+     * straight to the custom rule (and PostgreSQL raised a 500). The fix makes
+     * every malformed value a 422 and leaves the ticket untouched.
+     */
+    #[DataProvider('malformedUnitIdProvider')]
+    public function test_forward_with_a_malformed_unit_id_is_a_422_and_does_not_move_the_ticket(mixed $unitId): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+        $ticket = $this->createAssignedTicket($user, $unit, 'created');
+
+        $token = $this->createApiToken($user, ['tickets:write']);
+        $response = $this->apiPost("/api/tickets/{$ticket->id}/forward", [
+            'unit_id' => $unitId,
+        ], $token);
+
+        $response->assertStatus(422)
+            ->assertJsonValidationErrors('unit_id');
+
+        $this->assertCount(1, $response->json('errors.unit_id'));
+
+        $fresh = $ticket->fresh();
+        $this->assertSame($unit->id, $fresh->unit_id);
+        $this->assertSame('created', $fresh->status);
+    }
+
+    /**
+     * #2173: an array used to coerce in `whereKey()` — `["1"]` became unit 1,
+     * so a caller could silently forward to an eligibility-passing unit. It is
+     * a 422 now, and the ticket must not move or change status.
+     */
+    public function test_forward_with_an_array_unit_id_is_a_422_and_does_not_move_the_ticket(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+        $target = Unit::factory()->create(['is_active' => true, 'can_receive_tickets' => true]);
+        $ticket = $this->createAssignedTicket($user, $unit, 'created');
+
+        $token = $this->createApiToken($user, ['tickets:write']);
+        $response = $this->apiPost("/api/tickets/{$ticket->id}/forward", [
+            'unit_id' => [$target->id],
+        ], $token);
+
+        $response->assertStatus(422)
+            ->assertJsonValidationErrors('unit_id');
+
+        $fresh = $ticket->fresh();
+        $this->assertSame($unit->id, $fresh->unit_id);
+        $this->assertSame('created', $fresh->status);
+        $this->assertSame($user->id, $fresh->current_assignee_id);
     }
 
     public function test_forward_returns_422_when_row_vanished_under_lock(): void

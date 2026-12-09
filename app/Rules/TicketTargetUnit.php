@@ -50,7 +50,21 @@ class TicketTargetUnit implements ValidationRule
             return;
         }
 
-        $unit = Unit::query()->whereKey($value)->first();
+        // #2173: the raw client value used to reach `whereKey()` unchecked.
+        // PostgreSQL raises `22P02` on `bigint = 'abc'` and an array value
+        // raises `Illegal operator and value combination` — both surfaced as a
+        // 500. Only canonical decimal integers pass; `is_numeric()` is not
+        // enough because it accepts `"12.5"` and `"1e3"`, which fail the same
+        // cast on PostgreSQL. Cast before the query so the DB never sees a
+        // string (#1777/#1811/#2152 pattern).
+        if (filter_var($value, FILTER_VALIDATE_INT) === false) {
+            $fail('واحد انتخابی معتبر نیست.');
+
+            return;
+        }
+
+        $unitId = (int) $value;
+        $unit = Unit::query()->whereKey($unitId)->first();
 
         if (! $unit) {
             $fail('واحد انتخابی معتبر نیست.');

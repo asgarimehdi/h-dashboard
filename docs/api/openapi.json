@@ -8136,7 +8136,7 @@
                                 "type": "object",
                                 "properties": {
                                     "unit_id": {
-                                        "type": "string"
+                                        "type": "integer"
                                     },
                                     "note": {
                                         "type": [
