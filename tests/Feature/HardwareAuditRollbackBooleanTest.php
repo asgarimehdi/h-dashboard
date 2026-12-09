@@ -122,6 +122,46 @@ class HardwareAuditRollbackBooleanTest extends TestCase
         $this->assertSame($rollbacksBefore + 1, $this->rollbackCount($hardware));
     }
 
+    public function test_api_rollback_restores_raw_false_from_a_bulk_mark_row(): void
+    {
+        [$user, $hardware] = $this->makeUserAndHardware(false);
+        $token = $this->bearerToken($user);
+
+        // bulk-mark turns mark on: the audit row stores a raw old=false.
+        $this->bulkMark($hardware, $token, true);
+        $bulk = $this->latestAudit($hardware, 'bulk_mark');
+        $this->assertFalse($bulk->changes[0]['old']);
+        $this->assertTrue($bulk->changes[0]['new']);
+
+        // #2181: the API parser must accept the raw boolean instead of
+        // coercing `false` to '' (which 500s on a Postgres boolean column).
+        $this->apiRollback($hardware, $bulk, $token);
+
+        $this->assertFalse($hardware->fresh()->mark);
+    }
+
+    public function test_api_rollback_restores_raw_true_from_a_rollback_row(): void
+    {
+        [$user, $hardware] = $this->makeUserAndHardware(false);
+        $token = $this->bearerToken($user);
+
+        // Bulk-mark on, then roll it back through the API: the rollback row
+        // swaps the values and therefore carries a raw old=true.
+        $this->bulkMark($hardware, $token, true);
+        $bulk = $this->latestAudit($hardware, 'bulk_mark');
+        $this->apiRollback($hardware, $bulk, $token);
+        $this->assertFalse($hardware->fresh()->mark);
+
+        $rollback = $this->latestAudit($hardware, 'rollback');
+        $this->assertTrue($rollback->changes[0]['old']);
+        $this->assertFalse($rollback->changes[0]['new']);
+
+        // Rolling back the rollback row restores mark=true through the API too.
+        $this->apiRollback($hardware, $rollback, $token);
+
+        $this->assertTrue($hardware->fresh()->mark);
+    }
+
     public function test_web_rollback_still_restores_raw_true(): void
     {
         [$user, $hardware] = $this->makeUserAndHardware(false);

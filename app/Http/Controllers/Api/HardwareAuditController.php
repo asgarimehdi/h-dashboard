@@ -477,8 +477,16 @@ class HardwareAuditController extends Controller
     /**
      * Parse value for restore (reverse of formatValueForDisplay).
      */
-    protected function parseValueForRestore(string $displayValue, string $field): mixed
+    protected function parseValueForRestore(string|bool $displayValue, string $field): mixed
     {
+        // #2181: bulk-mark writers store the raw boolean in `changes`, while the
+        // observer/import writers store escaped display strings. Take the bool
+        // before the string path coerces `false` to '' (which no branch matches
+        // and no boolean column accepts) — mirroring the web restoreAuditValue().
+        if (is_bool($displayValue)) {
+            return $displayValue;
+        }
+
         // #1748: the audit trail stores ExcelCell::escape()'d strings; undo
         // that before type parsing so the column gets the value that was
         // stored, not the export-safe form. Must stay ahead of the JSON branch
