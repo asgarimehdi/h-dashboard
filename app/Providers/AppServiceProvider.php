@@ -23,6 +23,7 @@ use App\Services\CacheInvalidationServiceInterface;
 use App\Services\Zabbix\ServiceZabbixClient;
 use App\Services\Zabbix\ZabbixClient;
 use App\Services\ZabbixService;
+use App\Support\ApiTokenFamilies;
 use App\Support\UnitsImportPrivilege;
 use App\Support\VendorRouteGuard;
 use App\View\Components\AccessibleMenuItem;
@@ -47,6 +48,10 @@ class AppServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
+        // #2176: swap in the lineage-aware PersonalAccessToken and register
+        // the central reuse-detection callback before any guard resolves.
+        ApiTokenFamilies::register();
+
         $this->app->singleton(
             CacheInvalidationServiceInterface::class,
             CacheInvalidationService::class
