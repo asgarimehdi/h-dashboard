@@ -364,6 +364,33 @@ class HardwareAuditControllerTest extends TestCase
         $response->assertStatus(200);
     }
 
+    /**
+     * #2174: non-numeric `{hardware}` segments must 404 from the route
+     * constraint instead of reaching bigint implicit binding (500).
+     */
+    public function test_non_numeric_hardware_id_returns_404_on_audit_routes(): void
+    {
+        $token = $this->createTokenForUser($this->user, ['hardware:read', 'hardware:write']);
+
+        $this->apiGet('/api/hardware/export/audits', $token)->assertNotFound();
+        $this->apiGet('/api/hardware/export/audits/export', $token)->assertNotFound();
+        $this->apiGet("/api/hardware/export/audits/{$this->hardware->id}", $token)->assertNotFound();
+        $this->apiPost("/api/hardware/export/audits/{$this->hardware->id}/rollback", [], $token)->assertNotFound();
+        // 20 digits: passes `whereNumber` but overflows bigint (22003) — must also 404.
+        $this->apiGet('/api/hardware/99999999999999999999/audits', $token)->assertNotFound();
+    }
+
+    public function test_non_numeric_audit_id_returns_404(): void
+    {
+        $token = $this->createTokenForUser($this->user, ['hardware:read', 'hardware:write']);
+
+        $this->apiGet("/api/hardware/{$this->hardware->id}/audits/abc", $token)->assertNotFound();
+        $this->apiGet("/api/hardware/{$this->hardware->id}/audits/99999999999999999999", $token)->assertNotFound();
+        $this->apiPost("/api/hardware/{$this->hardware->id}/audits/abc/rollback", [], $token)->assertNotFound();
+        $this->apiPost('/api/hardware/audits/abc/restore-record', [], $token)->assertNotFound();
+        $this->apiPost('/api/hardware/audits/99999999999999999999/restore-record', [], $token)->assertNotFound();
+    }
+
     public function test_restore_record_recreates_deleted_hardware(): void
     {
         $createdAudit = HardwareAudit::where('hardware_id', $this->hardware->id)

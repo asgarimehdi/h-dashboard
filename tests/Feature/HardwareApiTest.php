@@ -277,6 +277,57 @@ class HardwareApiTest extends TestCase
         $this->assertDatabaseMissing('hardwares', ['id' => $hardware->id]);
     }
 
+    /**
+     * #2174: a non-numeric `{hardware}` segment must be rejected by the route
+     * constraint (404), never reach implicit binding — PostgreSQL then fails the
+     * bigint comparison with SQLSTATE 22P02 and the API answers 500.
+     */
+    public function test_non_numeric_hardware_id_returns_404_on_read_routes(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['manage_hardware']);
+        $token = $this->createApiToken($user, ['hardware:read']);
+
+        // The literal `export` URL from the bug report.
+        $this->apiGet('/api/hardware/export', $token)->assertNotFound();
+        // 20 digits: passes `whereNumber` but overflows bigint (22003) — must also 404.
+        $this->apiGet('/api/hardware/99999999999999999999', $token)->assertNotFound();
+        // Numeric but missing: normal 404 from implicit binding.
+        $this->apiGet('/api/hardware/999999999', $token)->assertNotFound();
+    }
+
+    public function test_non_numeric_hardware_id_returns_404_on_write_routes(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['manage_hardware']);
+        $token = $this->createApiToken($user, ['hardware:read', 'hardware:write']);
+
+        $this->apiPut('/api/hardware/export', ['pc_name' => 'x'], $token)->assertNotFound();
+        $this->apiPatch('/api/hardware/export', ['pc_name' => 'x'], $token)->assertNotFound();
+        $this->apiDelete('/api/hardware/export', $token)->assertNotFound();
+        $this->apiPut('/api/hardware/99999999999999999999', ['pc_name' => 'x'], $token)->assertNotFound();
+        $this->apiDelete('/api/hardware/99999999999999999999', $token)->assertNotFound();
+    }
+
+    /**
+     * Regression control: the new `{hardware}` constraint must not swallow the
+     * sibling literal POST routes (`bulk-mark` / `bulk-delete`).
+     */
+    public function test_bulk_routes_still_resolve_with_hardware_constraint(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['manage_hardware']);
+        $person = Person::first();
+        $hardware = Hardware::create(['n_code' => $person->n_code, 'pc_name' => 'BULK-001', 'mark' => false]);
+
+        $token = $this->createApiToken($user, ['hardware:read', 'hardware:write']);
+
+        $this->apiPost('/api/hardware/bulk-mark', ['ids' => [$hardware->id], 'mark' => true], $token)
+            ->assertStatus(200);
+        $this->assertDatabaseHas('hardwares', ['id' => $hardware->id, 'mark' => true]);
+
+        $this->apiPost('/api/hardware/bulk-delete', ['ids' => [$hardware->id]], $token)
+            ->assertStatus(200);
+        $this->assertDatabaseMissing('hardwares', ['id' => $hardware->id]);
+    }
+
     public function test_create_hardware_requires_n_code_and_pc_name(): void
     {
         ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['manage_hardware']);
