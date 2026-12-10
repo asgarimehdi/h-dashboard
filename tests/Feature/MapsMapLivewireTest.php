@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use Database\Seeders\PermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Config;
+use Livewire\Features\SupportLifecycleHooks\DirectlyCallingLifecycleHooksNotAllowedException;
 use Livewire\Livewire;
 use Tests\Support\Concerns\InteractsWithTestSetup;
 use Tests\TestCase;
@@ -52,6 +53,22 @@ class MapsMapLivewireTest extends TestCase
 
         Livewire::test('maps.map')
             ->assertSet('map_tile_template', 'https://custom-tiles.example.com/{z}/{x}/{y}.png');
+    }
+
+    /**
+     * #2048 behavioural ratchet. maps.map is presentation-only (it publishes
+     * the Gateway tile URL and creates no rows/events), so the outcome it owns
+     * is `mount()`: the component must not expose that lifecycle hook as a
+     * remote action. Mirrors the guard on maps.route / maps.route2 (#2194).
+     */
+    public function test_mount_cannot_be_called_as_a_client_action(): void
+    {
+        $page = Livewire::test('maps.map')
+            ->assertSet('map_tile_template', 'http://127.0.0.1:8080/tiles/{z}/{x}/{y}.png');
+
+        $this->expectException(DirectlyCallingLifecycleHooksNotAllowedException::class);
+
+        $page->call('mount');
     }
 
     // ==================== Parent embedding ====================
