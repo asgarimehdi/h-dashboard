@@ -212,12 +212,13 @@ after a hard load of each page:
   deployment must publish the Gateway's attribution text and data licence; if an
   operator overrides `TILE_URL_TEMPLATE` with public OSM tiles, OSM requires
   "© OpenStreetMap contributors".
-- **CSP is Report-Only** (`app/Http/Middleware/SecurityHeaders.php:47`; the enforcing
-  branch is `:45`): `img-src 'self' data: blob: https:` and `connect-src 'self'`. `https`
-  tiles pass today, but an `http` tile (the default Gateway is `http`) is only
-  reported; if CSP is ever enforced, `http` tiles and the geocoding fetch to
-  `127.0.0.1:8080/nominatim/search` are blocked. The exact header is pinned in
-  `tests/Feature/SecurityHeadersMiddlewareTest.php:35` — changing it breaks the test.
+- **CSP is Report-Only by default** (`app/Http/Middleware/SecurityHeaders.php:47`;
+  the enforcing branch is `:45`). `img-src` is `'self' data: blob: <tile origin>
+  https:` and `connect-src` is `'self' <routing/geocoding origins>`, both derived
+  from `config('map.*')`; #2194 therefore also admits the HTTP Gateway tile
+  origin, so the enforcing gate (`CSP_ENFORCING=true`, e2e `csp.spec.ts`) passes.
+  The exact directive set is pinned in
+  `tests/Feature/SecurityHeadersMiddlewareTest.php` — changing it breaks the test.
 - **Per-service map host keys were retired in a clean cut.** #1508 retired
   `TILE_SERVER_IP/PORT/SCHEME` and `map.tile_url`; #2194 retired
   `ROUTING_SERVER_*` / `GEOCODING_SERVER_*` and the duplicated host/scheme reads in

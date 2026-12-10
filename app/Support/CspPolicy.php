@@ -18,7 +18,9 @@ namespace App\Support;
  *     `data:` font, so nothing loads one any more. The e2e security walk
  *     (tests/e2e/security/csp.spec.ts) is the zero-violation gate.
  *
- * One nonce per request; connect-src origins come from config('map.*_url').
+ * One nonce per request; connect-src origins come from config('map.*_url'),
+ * and img-src carries the configured tile origin (#2194: the default tile
+ * source is the internal Gateway, which is usually plain HTTP).
  */
 class CspPolicy
 {
@@ -29,13 +31,20 @@ class CspPolicy
             self::origin(config('map.geocoding_url')),
         ])));
 
+        $imgOrigins = array_values(array_filter(array_unique([
+            self::origin(config('map.tile_url_template')),
+            'https:',
+        ])));
+
         $parts = [
             "default-src 'self'",
             "script-src 'self' 'nonce-{$nonce}'",
             "style-src 'self' 'nonce-{$nonce}' 'sha256-BBzkWIzm0YA2BW8GhdAiRj7WWVwUUNJkZzZ5sQBqj54=' 'sha256-C9H3lAsLru1Z0l4uwPBsvav9owaH3ui/wZpBqFhVa6o='",
             // shortcut: Leaflet Draw injects a <style> element at runtime; its
             // hash is pinned here for phase 1. Recompute on Leaflet Draw upgrade.
-            "img-src 'self' data: blob: https:",
+            // #2194: the tile origin is derived from config so an HTTP Gateway
+            // tile source is not blocked when CSP is enforced.
+            "img-src 'self' data: blob: ".implode(' ', $imgOrigins),
             'connect-src '.implode(' ', array_merge(["'self'"], $connectOrigins)),
             "font-src 'self'",
             "frame-ancestors 'none'",
