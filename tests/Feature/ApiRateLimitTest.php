@@ -144,10 +144,13 @@ class ApiRateLimitTest extends TestCase
     {
         $this->withServerVariables(['REMOTE_ADDR' => '203.0.113.50']);
         for ($i = 0; $i < 5; $i++) {
+            // Numeric n_code now fails validation (422) before the credential
+            // check, but the limiter runs first and still spends the same
+            // account budget (#2198).
             $this->postJson('/api/login', [
                 'n_code' => 1234567890,
                 'password' => 'wrong',
-            ])->assertStatus(401);
+            ])->assertStatus(422);
         }
 
         $this->withServerVariables(['REMOTE_ADDR' => '203.0.113.51']);

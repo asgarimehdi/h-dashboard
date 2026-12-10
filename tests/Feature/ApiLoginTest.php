@@ -109,6 +109,66 @@ class ApiLoginTest extends TestCase
             ->assertJsonValidationErrors(['password']);
     }
 
+    public function test_login_rejects_array_password(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit();
+
+        $response = $this->postJson('/api/login', [
+            'n_code' => $user->n_code,
+            'password' => ['x'],
+        ]);
+
+        $response->assertStatus(422)
+            ->assertJsonValidationErrors(['password']);
+
+        $this->assertSame(0, $user->tokens()->count());
+    }
+
+    public function test_login_rejects_object_password(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit();
+
+        $response = $this->postJson('/api/login', [
+            'n_code' => $user->n_code,
+            'password' => ['a' => 'b'],
+        ]);
+
+        $response->assertStatus(422)
+            ->assertJsonValidationErrors(['password']);
+
+        $this->assertSame(0, $user->tokens()->count());
+    }
+
+    public function test_login_rejects_array_n_code(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit();
+
+        $response = $this->postJson('/api/login', [
+            'n_code' => ['x'],
+            'password' => 'password',
+        ]);
+
+        $response->assertStatus(422)
+            ->assertJsonValidationErrors(['n_code']);
+
+        $this->assertSame(0, $user->tokens()->count());
+    }
+
+    public function test_login_rejects_numeric_n_code(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit();
+
+        $response = $this->postJson('/api/login', [
+            'n_code' => 1234567890,
+            'password' => 'password',
+        ]);
+
+        $response->assertStatus(422)
+            ->assertJsonValidationErrors(['n_code']);
+
+        $this->assertSame(0, $user->tokens()->count());
+    }
+
     public function test_login_returns_401_with_invalid_credentials(): void
     {
         ['user' => $user] = $this->createUserWithUnit();
