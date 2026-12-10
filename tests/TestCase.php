@@ -61,4 +61,25 @@ abstract class TestCase extends BaseTestCase
             config(["queue.connections.{$connection}.driver" => 'sync']);
         }
     }
+
+    /**
+     * Reset Livewire's process-global state after every test.
+     *
+     * Livewire's test harness calls `flushState()` only after a render
+     * completes. A test whose `->call()` throws — the `mount` lifecycle-hook
+     * guards in the map tests are the standing examples — skips that reset,
+     * so `SupportDisablingBackButtonCache::$disableBackButtonCache` stays
+     * `true`. Livewire's global middleware then appends `no-cache` and
+     * `must-revalidate` to the *next* response in the same worker, which only
+     * an exact `Cache-Control` assertion notices (ApiCacheControlTest). That
+     * made the PHP 8.6 job fail by random test order; reset unconditionally.
+     */
+    protected function tearDown(): void
+    {
+        if (app()->bound('livewire')) {
+            app('livewire')->flushState();
+        }
+
+        parent::tearDown();
+    }
 }
