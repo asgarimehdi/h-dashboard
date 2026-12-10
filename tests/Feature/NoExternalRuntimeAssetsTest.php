@@ -195,7 +195,9 @@ final class NoExternalRuntimeAssetsTest extends TestCase
     }
 
     /**
-     * The six loopback literals config/ and the route pages legitimately carry.
+     * Representative loopback literals config/ and the route pages carry.
+     * #2190 removed the routing fallbacks from both route pages; only route2's
+     * geocoding fallback remains there, and config/map.php keeps the hosts.
      *
      * @return array<string, array{0: string}>
      */
@@ -205,9 +207,9 @@ final class NoExternalRuntimeAssetsTest extends TestCase
             'config/app.php:55' => ['http://localhost'],
             'config/cors.php:22' => ['http://localhost:8000'],
             'config/mail.php:49' => ['http://localhost'],
-            'route.blade.php:14' => ['http://127.0.0.1:5000'],
-            'route2.blade.php:20' => ['http://127.0.0.1:5000'],
-            'route2.blade.php:21' => ['http://127.0.0.1:8088'],
+            'config/map.php:6' => ['http://127.0.0.1:5000'],
+            'config/map.php:31' => ['http://127.0.0.1:8088'],
+            'route2.blade.php:23' => ['http://127.0.0.1:8088'],
         ];
     }
 
