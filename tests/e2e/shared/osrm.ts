@@ -34,6 +34,9 @@ export async function mockOsrmRouting(
     onRequest?.(new URL(route.request().url()));
     await route.fulfill({
       contentType: 'application/json',
+      // The routing host is cross-origin from the app; fulfil a CORS-friendly
+      // response so the XHR is not blocked by the browser's CORS check.
+      headers: { 'access-control-allow-origin': '*' },
       body: JSON.stringify(OSRM_ROUTE_BODY),
     });
   });
