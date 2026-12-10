@@ -9,6 +9,7 @@
 | Row anchors re-pinned on `beta` @ `f432ad76` (issue #1307, guard test).
 | Row anchors re-derived on `beta` @ `7325b6ec` (issue #1507) — that SHA is the
 | one these anchors are true on; re-derive after any merge that moves these files.
+| Routing rows re-derived on `beta` @ `5c113cb9` (issue #2190, Gateway `/routing`).
 
 > **CSP connect-src (#1281):** the phase-1 policy derives its `connect-src` origins from `config('map.routing_url')` and `config('map.geocoding_url')` (OSRM + Nominatim). An on-prem tile/routing/geocoding host must therefore be added to **both** the config and the resulting policy; otherwise `/maps/route` and `/maps/route2` fail under enforcing. OSRM/Nominatim are documented above as internal.
 
@@ -54,9 +55,9 @@ row carries `file:line` and local/external, never a general description.
 | 7 | `resources/js/map-store.js:118` | map tile (fallback) | literal `https://{s}.tile.openstreetmap.org/...` | **external, dead but risky** | `TILE_URL_TEMPLATE` (always set today; phase 2 removes the literal) |
 | 8 | `resources/views/livewire/maps/map.blade.php:12,61` | map tile | `tileUrl` handed to the store; OSM literal as the `config()` fallback | external by default | `TILE_URL_TEMPLATE` |
 | 9 | `resources/views/livewire/units/map.blade.php:159` + `resources/js/map-layers.js:519-521` | map tile | `config('map.tile_url_template')` handed over as JSON, `L.tileLayer` built in JS | **external (OSM by default)** | `TILE_URL_TEMPLATE` |
-| 10 | `config/map.php:4-10` | definition | `tile_url_template` | source of truth | `TILE_URL_TEMPLATE` |
-| 11 | `resources/views/livewire/maps/route.blade.php:14,54,63,76` | JS + fetch | Leaflet/LRM local; OSRM `config('map.routing_url')`; dead OSM literal at `:13` | local/internal (OSM literal unused) | `ROUTING_SERVER_*` |
-| 12 | `resources/views/livewire/maps/route2.blade.php:19,21,91,98,111` | JS + fetch | Leaflet/LRM local; geocoding `config('map.geocoding_url')`; OSRM; dead OSM literal at `:19` | local/internal (OSM literal unused) | `GEOCODING_SERVER_*`, `ROUTING_SERVER_*` |
+| 10 | `config/map.php:16-21` | definition | `tile_url_template` | source of truth | `TILE_URL_TEMPLATE` |
+| 11 | `resources/views/livewire/maps/route.blade.php:16,57,81` | JS + fetch | Leaflet/LRM local; OSRM `config('map.routing_url')` (Gateway prefix from `ROUTING_SERVER_PATH`) | local/internal | `ROUTING_SERVER_*` |
+| 12 | `resources/views/livewire/maps/route2.blade.php:22-23,94,116` | JS + fetch | Leaflet/LRM local; geocoding `config('map.geocoding_url')`; OSRM same `routing_url` | local/internal | `GEOCODING_SERVER_*`, `ROUTING_SERVER_*` |
 | 13 | `resources/views/livewire/map/map-dashboard.blade.php:155` | fetch | `/api/gis/*` (same origin) | local | — |
 | 14 | `resources/js/zabbix-gauges.js:291` (traffic), `:415` (multi-latest) | fetch | `/api/zabbix/*` (same origin) | local | — |
 | 15 | `resources/js/todo-calendar.js` dynamic `import('./todo-calendar-fullcalendar')` (#2081) | JS + CSS | Vite async chunk `public/build/assets/todo-calendar-fullcalendar-*.js` / `*.css` | local, /todo only | — |
@@ -115,7 +116,7 @@ Two different questions hide behind "does it work offline":
 | Zabbix API | `config/services.php:38` → `ZABBIX_URL` | no — internal network |
 | Sentry | `config/sentry.php`, `SENTRY_LARAVEL_DSN` | only when a DSN is set (empty by default) |
 | Mail | `MAIL_*` | only when mail sending is enabled |
-| OSRM / Nominatim | `config/map.php:12-30` | no — `127.0.0.1` |
+| OSRM / Nominatim | `config/map.php:5-27,30-37` | no — `127.0.0.1` |
 
 **Build / install only:** `composer install`, `npm install`, `docker pull` (postgis,
 redis), `npx playwright install`. `npm run build` and `php artisan` run offline; the

@@ -4,6 +4,8 @@ namespace Tests\Feature;
 
 use Database\Seeders\PermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Config;
+use Livewire\Features\SupportLifecycleHooks\DirectlyCallingLifecycleHooksNotAllowedException;
 use Livewire\Livewire;
 use Tests\Support\Concerns\InteractsWithTestSetup;
 use Tests\TestCase;
@@ -46,6 +48,40 @@ class MapsRoute2LivewireTest extends TestCase
     }
 
     // ==================== Interaction tests ====================
+
+    public function test_mount_sets_routing_url(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['map']);
+        $this->actingAs($user);
+        session()->put('current_unit_id', $unit->id);
+
+        // Parity with MapsRouteLivewireTest (#2190): both map pages consume the
+        // same Gateway-prefixed routing URL from config('map.routing_url').
+        $this->assertSame('http://127.0.0.1:5000/routing', config('map.routing_url'));
+
+        Livewire::test('maps/route2')
+            ->assertSet('routing_url', 'http://127.0.0.1:5000/routing');
+    }
+
+    /**
+     * #2048 behavioural ratchet. This page is presentation-only: it persists
+     * nothing and dispatches no event, so the server-side outcome it owns is
+     * `mount()` — the method that reads the Gateway routing URL (#2190) and
+     * seeds the routing state. Livewire refuses lifecycle hooks as remote
+     * actions, so a delegated client action cannot re-run `mount()` to reset
+     * the page, and `swapPoints` stays the only client-callable action.
+     */
+    public function test_mount_cannot_be_called_as_a_client_action(): void
+    {
+        Config::set('map.routing_url', 'http://gateway.test/routing');
+
+        $page = Livewire::test('maps/route2')
+            ->assertSet('routing_url', 'http://gateway.test/routing');
+
+        $this->expectException(DirectlyCallingLifecycleHooksNotAllowedException::class);
+
+        $page->call('mount');
+    }
 
     public function test_create_route(): void
     {

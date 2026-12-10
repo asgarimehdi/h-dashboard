@@ -170,6 +170,8 @@ ZABBIX_OUT_ITEM_ID=...    # Zabbix itemid — outbound interface
 ZABBIX_IN_ITEM_ID=...     # Zabbix itemid — inbound interface
 # Map tiles: only TILE_URL_TEMPLATE has any effect (TILE_SERVER_* were retired in #1508).
 TILE_URL_TEMPLATE=https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png
+# Routing (OSRM): Gateway path prefix; empty = OSRM served at the host root.
+ROUTING_SERVER_PATH=/routing
 ```
 
 `ZABBIX_OUT_ITEM_ID` / `ZABBIX_IN_ITEM_ID` feed the 5-minute traffic sync; with
