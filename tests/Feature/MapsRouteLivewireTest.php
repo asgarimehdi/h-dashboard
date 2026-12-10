@@ -2,7 +2,9 @@
 
 use Database\Seeders\PermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\DB;
+use Livewire\Features\SupportLifecycleHooks\DirectlyCallingLifecycleHooksNotAllowedException;
 use Livewire\Livewire;
 use Tests\Support\Concerns\InteractsWithTestSetup;
 use Tests\TestCase;
@@ -95,6 +97,25 @@ class MapsRouteLivewireTest extends TestCase
 
         Livewire::test('maps/route')
             ->assertSet('map_tile_template', $expectedTemplate);
+    }
+
+    /**
+     * #2048 behavioural ratchet. This page is presentation-only: it persists
+     * nothing and dispatches no event, so the server-side outcome it owns is
+     * `mount()` — the one method that reads the Gateway routing URL (#2190) and
+     * seeds the waypoints. Livewire refuses lifecycle hooks as remote actions,
+     * so a delegated client action cannot re-run `mount()` to reset that state.
+     */
+    public function test_mount_cannot_be_called_as_a_client_action(): void
+    {
+        Config::set('map.routing_url', 'http://gateway.test/routing');
+
+        $page = Livewire::test('maps/route')
+            ->assertSet('routing_url', 'http://gateway.test/routing');
+
+        $this->expectException(DirectlyCallingLifecycleHooksNotAllowedException::class);
+
+        $page->call('mount');
     }
 
     // ==================== Content ====================
