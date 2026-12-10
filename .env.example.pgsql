@@ -22,20 +22,27 @@ TRUSTED_PROXIES=
 # when left empty — set it explicitly in production if you serve other names.
 TRUSTED_HOSTS=
 # ── Map / routing / geocoding servers ──
-# تایل/نقشه (OpenStreetMap)
-# قالب کامل آدرس تایل (OSM)
+# Tile server (OpenStreetMap)
 TILE_URL_TEMPLATE=https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png
-# مسیریابی (OSRM)
+
+# Routing (OSRM)
+# Full URL is preferred: include scheme, host, port, and gateway path prefix.
+# When empty, legacy IP/PORT/SCHEME/PATH settings are used.
+ROUTING_SERVER_URL=http://127.0.0.1:5000/routing
 ROUTING_SERVER_IP=127.0.0.1
 ROUTING_SERVER_PORT=5000
 ROUTING_SERVER_SCHEME=http
-# پیشوند مسیر Gateway (پیش‌فرض /routing). خالی = OSRM مستقیم روی ریشهٔ دامنه
+# Legacy gateway path setting; used only when ROUTING_SERVER_URL is empty.
 ROUTING_SERVER_PATH=/routing
-# آدرس‌یابی (Nominatim)
+
+# Geocoding (Nominatim)
+# Full URL is preferred: include scheme, host, port, and the actual gateway path.
+# Set the path prefix exposed by your maps gateway; do not assume it is /search.
+# When empty, legacy IP/PORT/SCHEME settings are used.
+GEOCODING_SERVER_URL=
 GEOCODING_SERVER_IP=127.0.0.1
 GEOCODING_SERVER_PORT=8088
 GEOCODING_SERVER_SCHEME=http
-
 APP_LOCALE=fa
 APP_FALLBACK_LOCALE=en
 APP_FAKER_LOCALE=en_US
