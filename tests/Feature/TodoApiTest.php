@@ -11,6 +11,7 @@ use Illuminate\Database\DatabaseManager;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Livewire\Livewire;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\Support\Concerns\InteractsWithApiTokens;
 use Tests\Support\Concerns\InteractsWithTestSetup;
 use Tests\TestCase;
@@ -99,6 +100,37 @@ class TodoApiTest extends TestCase
             'unit_id' => $unit->id,
             'user_id' => $user->id,
         ]);
+    }
+
+    /**
+     * #2192: `unit_id` is a bigint FK. Without `integer` the raw value reached
+     * the existence verifier and PostgreSQL raised `22P02`/`22003`, answered
+     * as a 500 instead of a 422.
+     *
+     * @return array<string, array{string}>
+     */
+    public static function malformedUnitIdProvider(): array
+    {
+        return [
+            'non-numeric string' => ['abc'],
+            'overflowing integer' => ['9999999999999999999'],
+        ];
+    }
+
+    #[DataProvider('malformedUnitIdProvider')]
+    public function test_store_rejects_non_integer_unit_id(string $value): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['calendar']);
+        $token = $this->createApiToken($user, ['todos:read', 'todos:write']);
+
+        $this->apiPost('/api/todos', [
+            'title' => 'تسک شناسه غیرعددی',
+            'start_at' => '2026-07-15 10:00:00',
+            'unit_id' => $value,
+        ], $token)->assertStatus(422)
+            ->assertJsonValidationErrors('unit_id');
+
+        $this->assertDatabaseMissing('todos', ['title' => 'تسک شناسه غیرعددی']);
     }
 
     public function test_created_todo_belongs_to_authenticated_user(): void

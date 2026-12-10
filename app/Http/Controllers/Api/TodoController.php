@@ -78,12 +78,15 @@ class TodoController extends Controller
 
     public function store(UnitScopedRequest $request): JsonResponse
     {
+        // #2192: `integer` before `exists` (non-numeric values used to 500).
+        // Keep the note above `validate()`: Scramble exports a comment sitting
+        // on a rule array as that field's OpenAPI description.
         $validated = $request->validate([
             'title' => 'required|string|min:3|max:255',
             'start_at' => 'required|date',
             'end_at' => 'nullable|date|after_or_equal:start_at',
             'is_completed' => 'boolean',
-            'unit_id' => 'nullable|exists:units,id',
+            'unit_id' => 'nullable|bail|integer|exists:units,id',
         ]);
 
         $user = $request->user();

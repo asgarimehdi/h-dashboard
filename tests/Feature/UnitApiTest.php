@@ -18,6 +18,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Session;
+use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
 use Spatie\Permission\Models\Role;
 use Tests\Support\Concerns\InteractsWithApiTokens;
@@ -156,6 +157,58 @@ class UnitApiTest extends TestCase
             ->assertJson(['success' => true]);
 
         $this->assertDatabaseHas('units', ['name' => 'New Unit', 'unit_type_id' => UnitType::ROOT_ID]);
+    }
+
+    /**
+     * #2192: `region_id`, `parent_id` and `unit_type_id` are bigint FK columns.
+     * Without `integer` the raw payload reached the existence verifier and
+     * PostgreSQL raised `22P02` (or `22003` for an overflowing literal), which
+     * this app answers as a 500. `integer` makes both a 422 before the query.
+     *
+     * @return array<string, array{string}>
+     */
+    public static function malformedForeignIdProvider(): array
+    {
+        return [
+            'non-numeric string' => ['abc'],
+            // 19 digits, beyond bigint's range — PostgreSQL raised `22003`.
+            'overflowing integer' => ['9999999999999999999'],
+        ];
+    }
+
+    #[DataProvider('malformedForeignIdProvider')]
+    public function test_store_rejects_non_integer_foreign_keys(string $value): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['organization']);
+        $this->seedRootUnitType();
+        $token = $this->createApiToken($user, ['units:read', 'units:write']);
+
+        foreach (['region_id', 'parent_id', 'unit_type_id'] as $field) {
+            $payload = ['name' => 'Unit-2192', 'unit_type_id' => UnitType::ROOT_ID];
+            $payload[$field] = $value;
+
+            $this->apiPost('/api/units', $payload, $token)
+                ->assertStatus(422)
+                ->assertJsonValidationErrors($field);
+        }
+
+        $this->assertDatabaseMissing('units', ['name' => 'Unit-2192']);
+    }
+
+    #[DataProvider('malformedForeignIdProvider')]
+    public function test_update_rejects_non_integer_foreign_keys(string $value): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['organization']);
+        $this->seedRootUnitType();
+        $token = $this->createApiToken($user, ['units:read', 'units:write']);
+
+        foreach (['region_id', 'parent_id', 'unit_type_id'] as $field) {
+            $this->apiPut("/api/units/{$unit->id}", [$field => $value], $token)
+                ->assertStatus(422)
+                ->assertJsonValidationErrors($field);
+        }
+
+        $this->assertSame($unit->unit_type_id, $unit->fresh()->unit_type_id);
     }
 
     public function test_user_can_update_accessible_unit(): void

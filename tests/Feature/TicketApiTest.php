@@ -1479,6 +1479,46 @@ class TicketApiTest extends TestCase
             ->assertJson(['data' => ['status' => 'forwarded', 'current_assignee_id' => $user2->id]]);
     }
 
+    /**
+     * #2192: `assignee_id` is a bigint FK. Without `integer` the raw value
+     * reached the `Rule::exists('users', 'id')` verifier and PostgreSQL raised
+     * `22P02`/`22003`, which this app answers as a 500 rather than a 422.
+     *
+     * @return array<string, array{string}>
+     */
+    public static function malformedAssigneeIdProvider(): array
+    {
+        return [
+            'non-numeric string' => ['abc'],
+            'overflowing integer' => ['9999999999999999999'],
+        ];
+    }
+
+    #[DataProvider('malformedAssigneeIdProvider')]
+    public function test_assign_rejects_non_integer_assignee_id(string $value): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(
+            ['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'],
+            'admin'
+        );
+        $ticket = Ticket::create([
+            'ticket_code' => 'T-2192', 'user_id' => $user->id, 'unit_id' => $unit->id,
+            'subject' => 'Assign malformed', 'content' => 'Body',
+            'priority' => 'normal', 'status' => 'created',
+        ]);
+
+        $token = $this->createApiToken($user, ['tickets:write']);
+        $response = $this->apiPost("/api/tickets/{$ticket->id}/assign", [
+            'assignee_id' => $value,
+        ], $token);
+
+        $response->assertStatus(422)->assertJsonValidationErrors('assignee_id');
+
+        $fresh = $ticket->fresh();
+        $this->assertSame('created', $fresh->status);
+        $this->assertNull($fresh->current_assignee_id);
+    }
+
     public function test_cannot_assign_ticket_to_soft_deleted_user(): void
     {
         ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(

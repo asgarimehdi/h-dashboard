@@ -14,6 +14,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Session;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\Support\Concerns\InteractsWithApiTokens;
 use Tests\Support\Concerns\InteractsWithTestSetup;
 use Tests\TestCase;
@@ -101,6 +102,68 @@ class PersonApiTest extends TestCase
         $response->assertStatus(200)
             ->assertJson(['data' => ['f_name' => 'Updated']]);
         $this->assertDatabaseHas('persons', ['n_code' => $person->n_code, 'f_name' => 'Updated']);
+    }
+
+    /**
+     * #2192: the five lookup ids are bigint FKs. Without `integer` a
+     * non-numeric or overflowing value reached the existence verifier and
+     * PostgreSQL raised `22P02`/`22003`, answered as a 500. These rules are
+     * shared with the Livewire form, so both write paths are pinned here.
+     *
+     * @return array<string, array{string}>
+     */
+    public static function malformedLookupIdProvider(): array
+    {
+        return [
+            'non-numeric string' => ['abc'],
+            'overflowing integer' => ['9999999999999999999'],
+        ];
+    }
+
+    #[DataProvider('malformedLookupIdProvider')]
+    public function test_store_rejects_non_integer_lookup_ids(string $value): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['manage_personnel']);
+        $existing = Person::where('u_id', $unit->id)->firstOrFail();
+        $token = $this->createApiToken($user, ['persons:read', 'persons:write']);
+
+        $payload = [
+            'n_code' => '2192000001',
+            'f_name' => 'John',
+            'l_name' => 'Doe',
+            't_id' => $existing->t_id,
+            'e_id' => $existing->e_id,
+            's_id' => $existing->s_id,
+            'r_id' => $existing->r_id,
+            'u_id' => $unit->id,
+        ];
+
+        foreach (['t_id', 'e_id', 's_id', 'r_id', 'u_id'] as $field) {
+            $body = $payload;
+            $body[$field] = $value;
+
+            $this->apiPost('/api/persons', $body, $token)
+                ->assertStatus(422)
+                ->assertJsonValidationErrors($field);
+        }
+
+        $this->assertDatabaseMissing('persons', ['n_code' => '2192000001']);
+    }
+
+    #[DataProvider('malformedLookupIdProvider')]
+    public function test_update_rejects_non_integer_lookup_ids(string $value): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['manage_personnel']);
+        $person = Person::where('u_id', $unit->id)->firstOrFail();
+        $token = $this->createApiToken($user, ['persons:read', 'persons:write']);
+
+        foreach (['t_id', 'e_id', 's_id', 'r_id', 'u_id'] as $field) {
+            $this->apiPut("/api/persons/{$person->n_code}", [$field => $value], $token)
+                ->assertStatus(422)
+                ->assertJsonValidationErrors($field);
+        }
+
+        $this->assertSame($person->u_id, $person->fresh()->u_id);
     }
 
     /**
