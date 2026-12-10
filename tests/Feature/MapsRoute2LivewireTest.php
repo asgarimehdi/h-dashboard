@@ -47,6 +47,20 @@ class MapsRoute2LivewireTest extends TestCase
 
     // ==================== Interaction tests ====================
 
+    public function test_mount_sets_routing_url(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['map']);
+        $this->actingAs($user);
+        session()->put('current_unit_id', $unit->id);
+
+        // Parity with MapsRouteLivewireTest (#2190): both map pages consume the
+        // same Gateway-prefixed routing URL from config('map.routing_url').
+        $this->assertSame('http://127.0.0.1:5000/routing', config('map.routing_url'));
+
+        Livewire::test('maps/route2')
+            ->assertSet('routing_url', 'http://127.0.0.1:5000/routing');
+    }
+
     public function test_create_route(): void
     {
         ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['map']);

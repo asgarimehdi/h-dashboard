@@ -651,6 +651,8 @@ ZABBIX_URL=http://127.0.0.1:8443/api_jsonrpc.php
 ZABBIX_TOKEN=...
 # Map tiles: only TILE_URL_TEMPLATE has any effect (TILE_SERVER_* were retired in #1508).
 TILE_URL_TEMPLATE=https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png
+# Routing (OSRM): Gateway path prefix; empty = OSRM served at the host root.
+ROUTING_SERVER_PATH=/routing
 ```
 
 ### Build Commands

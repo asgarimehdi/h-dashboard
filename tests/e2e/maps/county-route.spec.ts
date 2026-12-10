@@ -1,4 +1,5 @@
 import { test, expect, login } from '../shared/fixtures';
+import { mockOsrmRouting } from '../shared/osrm';
 
 /**
  * Plan 010 — GIS Maps: county polygons
@@ -25,6 +26,8 @@ test.describe('maps — county boundaries', () => {
 test.describe('maps — route', () => {
   test.beforeEach(async ({ page }) => {
     await login(page);
+    // #2190: mock the Gateway routing answer — the spec must not need OSRM.
+    await mockOsrmRouting(page);
     await page.goto('/maps/route');
     await page.waitForLoadState('networkidle');
     await page.waitForTimeout(2000);

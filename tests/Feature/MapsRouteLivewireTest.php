@@ -74,10 +74,13 @@ class MapsRouteLivewireTest extends TestCase
         $this->actingAs($result['user']);
         session()->put('current_unit_id', $result['unit']->id);
 
-        $expectedUrl = config('map.routing_url', 'http://127.0.0.1:5000');
+        // #2190: the default must point at the maps Gateway's /routing prefix,
+        // not at OSRM's old root-level port. Assert the literal value, not the
+        // config compared with itself.
+        $this->assertSame('http://127.0.0.1:5000/routing', config('map.routing_url'));
 
         Livewire::test('maps/route')
-            ->assertSet('routing_url', $expectedUrl);
+            ->assertSet('routing_url', 'http://127.0.0.1:5000/routing');
     }
 
     public function test_mount_sets_tile_template(): void

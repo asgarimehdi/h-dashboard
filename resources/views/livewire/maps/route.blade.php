@@ -13,7 +13,7 @@ return new class extends Component {
     public function mount(): void
     {
         $this->map_tile_template = config('map.tile_url_template', 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png');
-        $this->routing_url = config('map.routing_url', 'http://127.0.0.1:5000');
+        $this->routing_url = (string) config('map.routing_url');
         $this->waypoint1 = '36.149617, 49.217189';
         $this->waypoint2 = '36.146862, 49.229586';
     }
