@@ -55,12 +55,12 @@ class MapsRoute2LivewireTest extends TestCase
         $this->actingAs($user);
         session()->put('current_unit_id', $unit->id);
 
-        // Parity with MapsRouteLivewireTest (#2190): both map pages consume the
+        // Parity with MapsRouteLivewireTest (#2194): both map pages consume the
         // same Gateway-prefixed routing URL from config('map.routing_url').
-        $this->assertSame('http://127.0.0.1:5000/routing', config('map.routing_url'));
+        $this->assertSame('http://127.0.0.1:8080/routing', config('map.routing_url'));
 
         Livewire::test('maps/route2')
-            ->assertSet('routing_url', 'http://127.0.0.1:5000/routing');
+            ->assertSet('routing_url', 'http://127.0.0.1:8080/routing');
     }
 
     /**

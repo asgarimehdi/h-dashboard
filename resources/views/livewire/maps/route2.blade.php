@@ -18,9 +18,11 @@ return new class extends Component
 
     public function mount(): void
     {
-        $this->map_tile_template = config('map.tile_url_template', 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png');
+        // #2194: all three URLs are composed in config/map.php from the shared
+        // Gateway; geocoding_url already carries the /nominatim prefix.
+        $this->map_tile_template = (string) config('map.tile_url_template');
         $this->routing_url = (string) config('map.routing_url');
-        $this->geocoding_url = config('map.geocoding_url', 'http://127.0.0.1:8088');
+        $this->geocoding_url = (string) config('map.geocoding_url');
     }
 
     public function swapPoints(): void

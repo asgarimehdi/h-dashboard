@@ -1,38 +1,53 @@
 <?php
 
-// Routing (OSRM) connection — each env key is read once here so the exposed
-// routing_server_* values and the composed routing_url cannot drift apart.
-$routingScheme = env('ROUTING_SERVER_SCHEME', 'http');
-$routingHost = env('ROUTING_SERVER_IP', '127.0.0.1');
-$routingPort = env('ROUTING_SERVER_PORT', 5000);
+use App\Support\MapGateway;
 
-// Gateway prefix in front of OSRM (e.g. /routing). Normalised to one leading
-// slash and no trailing slash; empty restores a root-level OSRM URL.
-$routingPath = trim(trim((string) env('ROUTING_SERVER_PATH', '/routing')), '/');
-$routingPath = $routingPath === '' ? '' : '/'.$routingPath;
+// #2194: every map service shares one gateway host and scheme. Each service
+// adds its own port and path prefix, and the composed URLs below are the only
+// values consumers read — nobody assembles a scheme/IP/port/path separately.
+$gatewayScheme = trim((string) env('MAP_SERVER_SCHEME', 'http')) ?: 'http';
+$gatewayHost = trim((string) env('MAP_SERVER_IP', '127.0.0.1')) ?: '127.0.0.1';
+
+$tilesPort = trim((string) env('MAP_TILES_PORT', 8080)) ?: '8080';
+$tilesPath = (string) env('MAP_TILES_PATH', '/tiles');
+$routingPort = trim((string) env('MAP_ROUTING_PORT', 8080)) ?: '8080';
+$routingPath = (string) env('MAP_ROUTING_PATH', '/routing');
+$geocodingPort = trim((string) env('MAP_GEOCODING_PORT', 8080)) ?: '8080';
+$geocodingPath = (string) env('MAP_GEOCODING_PATH', '/nominatim');
+
+// Optional compatibility override for a custom/legacy tile source (for
+// example public OSM or a same-origin proxy). Only a NON-EMPTY value wins:
+// env() returns '' for an empty value instead of the default, so an explicit
+// empty TILE_URL_TEMPLATE must still use the shared gateway.
+$tileUrlOverride = (string) env('TILE_URL_TEMPLATE', '');
 
 return [
-    // ── Tile / basemap server (سرور تایل / نقشه) ──
-    // Full tile URL template (the on-prem server uses /tile/{z}/{x}/{y}.png, OSM uses
-    // https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png). Keep the {z}/{x}/{y} tokens.
-    'tile_url_template' => env(
-        'TILE_URL_TEMPLATE',
-        'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png'
+    // ── Tiles (کاشی‌های نقشه) ──
+    // Gateway URL with the fixed {z}/{x}/{y}.png pattern, unless overridden.
+    'tile_url_template' => MapGateway::tileUrl(
+        $gatewayScheme,
+        $gatewayHost,
+        $tilesPort,
+        $tilesPath,
+        $tileUrlOverride,
     ),
 
-    // ── Routing server (OSRM) (سرور مسیریابی) ──
-    'routing_server_ip' => $routingHost,
-    'routing_server_port' => $routingPort,
-    'routing_server_scheme' => $routingScheme,
-    'routing_url' => $routingScheme.'://'.$routingHost.':'.$routingPort.$routingPath,
+    // ── Routing (OSRM) (سرور مسیریابی) ──
+    // Gateway base; the client appends the library's fixed /route/v1 suffix.
+    'routing_url' => MapGateway::serviceUrl(
+        $gatewayScheme,
+        $gatewayHost,
+        $routingPort,
+        $routingPath,
+    ),
 
-    // ── Geocoding server (Nominatim) (سرور آدرس‌یابی) ──
-    'geocoding_server_ip' => env('GEOCODING_SERVER_IP', '127.0.0.1'),
-    'geocoding_server_port' => env('GEOCODING_SERVER_PORT', 8088),
-    'geocoding_server_scheme' => env('GEOCODING_SERVER_SCHEME', 'http'),
-    'geocoding_url' => rtrim(
-        env('GEOCODING_SERVER_SCHEME', 'http').'://'.env('GEOCODING_SERVER_IP', '127.0.0.1')
-        .':'.env('GEOCODING_SERVER_PORT', 8088),
-        '/'
+    // ── Geocoding (Nominatim) (سرور آدرس‌یابی) ──
+    // Gateway base INCLUDING /nominatim; the client appends /search, yielding
+    // /nominatim/search rather than the gateway root.
+    'geocoding_url' => MapGateway::serviceUrl(
+        $gatewayScheme,
+        $gatewayHost,
+        $geocodingPort,
+        $geocodingPath,
     ),
 ];

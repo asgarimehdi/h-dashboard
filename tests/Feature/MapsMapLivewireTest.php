@@ -36,11 +36,10 @@ class MapsMapLivewireTest extends TestCase
 
     public function test_mount_defaults(): void
     {
-        Config::set('map.tile_url_template', 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png');
-
+        // No local fallback: the default is the Gateway-derived tile URL (#2194).
         Livewire::test('maps.map')
             ->assertStatus(200)
-            ->assertSet('map_tile_template', 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png')
+            ->assertSet('map_tile_template', 'http://127.0.0.1:8080/tiles/{z}/{x}/{y}.png')
             ->assertSet('setview', '[36.558188, 48.716125]')
             ->assertSet('zoom', '8');
     }
@@ -59,15 +58,14 @@ class MapsMapLivewireTest extends TestCase
 
     public function test_parent_embedding(): void
     {
-        Config::set('map.tile_url_template', 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png');
         // maps.map is embedded via <livewire:maps.map/> in multiple parents
         // (maps.point, maps.county, maps.route, maps.route2,
         //  reports.map-no-boundary, maps.unit).
         // Verify the component renders consistently with its map container
-        // regardless of parent context.
+        // regardless of parent context, and keeps the shared Gateway URL.
         Livewire::test('maps.map')
             ->assertStatus(200)
-            ->assertSet('map_tile_template', 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png')
+            ->assertSet('map_tile_template', 'http://127.0.0.1:8080/tiles/{z}/{x}/{y}.png')
             ->assertSeeHtml('id="map"');
     }
 

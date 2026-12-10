@@ -12,7 +12,8 @@ return new class extends Component {
 
     public function mount(): void
     {
-        $this->map_tile_template = config('map.tile_url_template', 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png');
+        // #2194: both URLs are composed in config/map.php from the shared Gateway.
+        $this->map_tile_template = (string) config('map.tile_url_template');
         $this->routing_url = (string) config('map.routing_url');
         $this->waypoint1 = '36.149617, 49.217189';
         $this->waypoint2 = '36.146862, 49.229586';

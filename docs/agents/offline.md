@@ -10,15 +10,19 @@
 | Row anchors re-derived on `beta` @ `7325b6ec` (issue #1507) — that SHA is the
 | one these anchors are true on; re-derive after any merge that moves these files.
 | Routing rows re-derived on `beta` @ `5c113cb9` (issue #2190, Gateway `/routing`).
+| Map rows re-derived on `beta` @ `394ccd24` (issue #2194, shared `MAP_SERVER_*` Gateway).
 
 > **CSP connect-src (#1281):** the phase-1 policy derives its `connect-src` origins from `config('map.routing_url')` and `config('map.geocoding_url')` (OSRM + Nominatim). An on-prem tile/routing/geocoding host must therefore be added to **both** the config and the resulting policy; otherwise `/maps/route` and `/maps/route2` fail under enforcing. OSRM/Nominatim are documented above as internal.
 
 ## Verdict
 
-- **Browser runtime:** the only real internet dependency is the **map basemap tile**,
-  served by OpenStreetMap through `TILE_URL_TEMPLATE`. Leaflet, draw, routing-machine,
-  jalalidatepicker, FullCalendar (v7, bundled by Vite since #2081), Highcharts, the
-  Vazirmatn font, the Vite bundle and Livewire are all served by this application.
+- **Browser runtime:** all map services (tiles, routing, geocoding) are derived
+  from the shared `MAP_SERVER_*` Gateway (`config/map.php`); there is no public
+  provider in the default configuration. A non-empty `TILE_URL_TEMPLATE` is the
+  only way to point tiles at a different source (for example public OSM or a
+  same-origin proxy). Leaflet, draw, routing-machine, jalalidatepicker,
+  FullCalendar (v7, bundled by Vite since #2081), Highcharts, the Vazirmatn
+  font, the Vite bundle and Livewire are all served by this application.
   One hidden exception: `/op` (served from the Composer package
   `amnuts/opcache-gui`, `vendor/amnuts/opcache-gui/index.php`) pulls
   React, ReactDOM and axios from cdnjs — and that route exists **only** when
@@ -28,8 +32,9 @@
   the gate-protected `/docs/api.json` document). There is no external runtime
   load from the API contract; browse `docs/api/openapi.json` locally instead.
 - **Server egress:** nothing reaches the public internet by default. Zabbix
-  (`ZABBIX_URL`), OSRM (`ROUTING_SERVER_*`) and Nominatim (`GEOCODING_SERVER_*`) are
-  expected to be internal (`127.0.0.1`); Sentry and mail only egress when configured.
+  (`ZABBIX_URL`) and every map service (`MAP_SERVER_*`, with per-service
+  `MAP_*_PORT` / `MAP_*_PATH`) are expected to be internal (`127.0.0.1`);
+  Sentry and mail only egress when configured.
 - **Build / install:** `composer install`, `npm install`, `docker pull` and
   `npx playwright install` need the internet. `npm run build` and `php artisan` do not.
   These are **not** runtime dependencies and must never be counted as such.
@@ -51,19 +56,19 @@ row carries `file:line` and local/external, never a general description.
 | 3 | `app.blade.php:18-19` | stylesheet | `css/leaflet/leaflet.css`, `css/other/jalalidatepicker.min.css` | local | — |
 | 4 | `app.blade.php:405` | CDN script | `cdn.jsdelivr.net/npm/sweetalert2@11` | **external, commented out — never loads** | — (needs a code change) |
 | 5 | `app.blade.php:406-410` | service worker | `/sw.js` | local (no cache/offline — see gaps) | — |
-| 6 | `resources/js/map-store.js:118-121` | map tile | `config('map.tile_url_template')` | **external (OSM by default)** | `TILE_URL_TEMPLATE` |
-| 7 | `resources/js/map-store.js:118` | map tile (fallback) | literal `https://{s}.tile.openstreetmap.org/...` | **external, dead but risky** | `TILE_URL_TEMPLATE` (always set today; phase 2 removes the literal) |
-| 8 | `resources/views/livewire/maps/map.blade.php:12,61` | map tile | `tileUrl` handed to the store; OSM literal as the `config()` fallback | external by default | `TILE_URL_TEMPLATE` |
-| 9 | `resources/views/livewire/units/map.blade.php:159` + `resources/js/map-layers.js:519-521` | map tile | `config('map.tile_url_template')` handed over as JSON, `L.tileLayer` built in JS | **external (OSM by default)** | `TILE_URL_TEMPLATE` |
-| 10 | `config/map.php:16-21` | definition | `tile_url_template` | source of truth | `TILE_URL_TEMPLATE` |
-| 11 | `resources/views/livewire/maps/route.blade.php:16,57,81` | JS + fetch | Leaflet/LRM local; OSRM `config('map.routing_url')` (Gateway prefix from `ROUTING_SERVER_PATH`) | local/internal | `ROUTING_SERVER_*` |
-| 12 | `resources/views/livewire/maps/route2.blade.php:22-23,94,116` | JS + fetch | Leaflet/LRM local; geocoding `config('map.geocoding_url')`; OSRM same `routing_url` | local/internal | `GEOCODING_SERVER_*`, `ROUTING_SERVER_*` |
+| 6 | `resources/js/map-store.js:122-128` | map tile | `config('map.tile_url_template')` (Gateway `/tiles` by default) | local/internal by default | `MAP_SERVER_*` + `MAP_TILES_*`; `TILE_URL_TEMPLATE` override |
+| 7 | `resources/js/map-store.js:122-128` | map tile (no fallback) | missing `tileUrl` disables the basemap, never a public provider | local/internal | `MAP_SERVER_*` + `MAP_TILES_*` |
+| 8 | `resources/views/livewire/maps/map.blade.php:12-14,63` | map tile | `tileUrl` handed to the store from `config('map.tile_url_template')` | local/internal by default | `MAP_SERVER_*` + `MAP_TILES_*`; `TILE_URL_TEMPLATE` override |
+| 9 | `resources/views/livewire/units/map.blade.php:180` + `resources/js/map-layers.js:501-521` | map tile | `config('map.tile_url_template')` handed over as JSON, `L.tileLayer` built in JS | local/internal by default | `MAP_SERVER_*` + `MAP_TILES_*`; `TILE_URL_TEMPLATE` override |
+| 10 | `config/map.php:27-31` | definition | `tile_url_template` composed by `App\Support\MapGateway` from `MAP_SERVER_*` + `MAP_TILES_*` | source of truth | `MAP_SERVER_*` + `MAP_TILES_*`; `TILE_URL_TEMPLATE` override |
+| 11 | `resources/views/livewire/maps/route.blade.php:15-16,58` | JS + fetch | Leaflet/LRM local; OSRM `config('map.routing_url')` (`MAP_ROUTING_PATH`, `/routing`) | local/internal | `MAP_SERVER_*` + `MAP_ROUTING_*` |
+| 12 | `resources/views/livewire/maps/route2.blade.php:22-24,96` | JS + fetch | Leaflet/LRM local; geocoding `config('map.geocoding_url')` (`/nominatim`); OSRM same `routing_url` | local/internal | `MAP_SERVER_*` + `MAP_GEOCODING_*` / `MAP_ROUTING_*` |
 | 13 | `resources/views/livewire/map/map-dashboard.blade.php:155` | fetch | `/api/gis/*` (same origin) | local | — |
 | 14 | `resources/js/zabbix-gauges.js:291` (traffic), `:415` (multi-latest) | fetch | `/api/zabbix/*` (same origin) | local | — |
 | 15 | `resources/js/todo-calendar.js` dynamic `import('./todo-calendar-fullcalendar')` (#2081) | JS + CSS | Vite async chunk `public/build/assets/todo-calendar-fullcalendar-*.js` / `*.css` | local, /todo only | — |
 | 16 | `resources/views/livewire/dashboard.blade.php:655-656`, `reports/advanced.blade.php:672-673`, `reports/{persons,units,todos}.blade.php`, `hr/dashboard.blade.php:172`, `it/network-traffic-chart.blade.php:55` | JS | `js/chart/highcharts.js` (+ `accessibility.js` only on dashboard/advanced) | local | — |
 | 17 | `vendor/amnuts/opcache-gui/index.php:536-538` | CDN scripts | `cdnjs.cloudflare.com` → React 18 / ReactDOM 18 / axios | **external — `/op`, local-only** | — (needs a code change; separate issue) |
-| 18 | `public/js/leaflet/leaflet-routing-machine.min.js` | library default | `router.project-osrm.org`, `api.mapbox.com` | external defaults, overridden on both pages via `serviceUrl` | `ROUTING_SERVER_*` |
+| 18 | `public/js/leaflet/leaflet-routing-machine.min.js` | library default | `router.project-osrm.org`, `api.mapbox.com` | external defaults, overridden on both pages via `serviceUrl` | `MAP_SERVER_*` + `MAP_ROUTING_*` |
 
 Verified absences (re-run the greps below): no `<iframe>`, `<object>`, `<embed>`,
 `<video>`, `<audio>`, external image, `preconnect`/`dns-prefetch`, or `url(http…)` in
@@ -101,7 +106,7 @@ Two different questions hide behind "does it work offline":
 |---|---|---|
 | Dashboard, lists, forms, tickets, settings, search | fully | — |
 | Reports (Highcharts, jalalidatepicker, FullCalendar) | fully | — |
-| 6 non-routing map pages: `/maps/county`, `/maps/unit`, `/maps/point`, `/map`, `/reports/map-no-boundary`, `/units/{id}/map` | UI, pan/zoom, popup, GeoJSON layers from the server, draw | **basemap grey/empty** (tiles from OSM) |
+| 6 non-routing map pages: `/maps/county`, `/maps/unit`, `/maps/point`, `/map`, `/reports/map-no-boundary`, `/units/{id}/map` | UI, pan/zoom, popup, GeoJSON layers from the server, draw | **basemap grey/empty** (tiles from the internal Gateway) |
 | `/maps/route` | route if the internal OSRM is up | no basemap; without internal OSRM the route is not computed (unrelated to the internet) |
 | `/maps/route2` | route + geocoding if internal OSRM/Nominatim are up | no basemap; without internal Nominatim address search does not work |
 | `/op` (`APP_ENV=local` only) | HTML shell only | **blank page** — React/axios never arrive from the CDN |
@@ -131,15 +136,16 @@ grep -rnE "(src|href)=[\"'](https?:)?//" resources/views
 # 2) every external URL in shipped code (no vendor/build)
 grep -rnE "https?://" resources/views resources/js resources/css config
 
-# 3) tile consumers (skip bootstrap/cache — it is an artifact); a retired key here is a regression
-grep -rnE "tile_url_template|tile_url|tile_server" config resources app routes tests
+# 3) map consumers and the single Gateway builder (skip bootstrap/cache — it is an artifact)
+grep -rnE "tile_url_template|routing_url|geocoding_url|MAP_SERVER_" config resources app routes tests
 
-# 4) retired tile keys stay retired (#1508 removed tile_server_ip/port/scheme and tile_url)
+# 4) retired per-service keys stay retired (#1508 tiles, #2194 routing/geocoding)
 #    NOTE: match `map.tile_url` with a word boundary — underscores are word characters,
 #    so \b excludes the live `map.tile_url_template` (tile_url is its prefix).
 #    A gitignored local .env may still carry a retired TILE_SERVER_* line — harmless,
-#    it has no consumer; the committed templates must stay empty:
-grep -rnE "TILE_SERVER_|map[.]tile_url\b" config resources app routes tests .env* .env-*   # expected: empty
+#    it has no consumer; the committed templates must stay empty (same for the
+#    ROUTING_SERVER_* / GEOCODING_SERVER_* keys retired in #2194):
+grep -rnE "TILE_SERVER_|ROUTING_SERVER_|GEOCODING_SERVER_|map[.]tile_url\b" config resources app routes tests .env* .env-*   # expected: empty
 
 # 5) network defaults inside vendored libraries
 grep -o -E "router[.]project-osrm[.]org|api[.]mapbox[.]com" public/js/leaflet/leaflet-routing-machine.min.js | sort -u
@@ -164,22 +170,26 @@ after a hard load of each page:
 
 - Dashboard, lists, tickets, todo, settings, search, reports: **zero external requests,
   zero console errors**.
-- The eight map pages: **only `*.tile.openstreetmap.org` requests fail**; everything
-  else is 200. `Alpine.store('map').get()` is non-null on the shared-component pages;
-  `/units/{id}/map` keeps its own `#unitMap` + `window._drawnItems`.
+- The eight map pages: **only the shared Gateway's tile requests fail** when that
+  internal service is down (pre-#2194 the tile host was
+  `*.tile.openstreetmap.org`); everything else is 200. `Alpine.store('map').get()`
+  is non-null on the shared-component pages; `/units/{id}/map` keeps its own
+  `#unitMap` + `window._drawnItems`.
 - `/op` in `APP_ENV=local`: the three cdnjs scripts fail and React throws
   `React is not defined`, leaving the root empty — the deliberate witness.
-- `/maps/route`: OSRM at `127.0.0.1:5000` is refused in this environment (local, not
-  internet); `/it/networks` and `/it/wireless` return 503 while Zabbix is down (local,
-  not internet).
+- `/maps/route`: the Gateway at `127.0.0.1:8080/routing` is refused in this
+  environment (local, not internet); `/it/networks` and `/it/wireless` return 503
+  while Zabbix is down (local, not internet).
 
 ## Gaps / unverified
 
 - **Live offline review** — done on 2026-10-28 with the method above. It confirmed the
-  code-read matrix; no discrepancy to correct.
-- **On-prem tile server** — no address, port or path exists anywhere in the repo (only
-  `config/map.php` and the `.env*` defaults). Phase 2 steps stay conditional until it is
-  specified.
+  code-read matrix; no discrepancy to correct. The map rows reflect the #2194 Gateway
+  cut (a re-run against a Gateway-backed stack is still worthwhile).
+- **Map Gateway availability** — the repo now defines the address/port/path contract
+  (`MAP_SERVER_*`) and builds every URL from it; the map repository's actual route
+  behaviour and the deployment's gateway are outside this workspace. Real traffic to
+  `/tiles`, `/routing` and `/nominatim` is not observable here.
 - **`/op` in production** — local-only by code (`app()->isLocal()`), but if a deployment
   ever sets `APP_ENV=local`, this page breaks without the internet. Recorded, not fixed.
 - **CDN/proxy in front of the deployment** — no nginx config in the repo. A layer outside
@@ -187,30 +197,33 @@ after a hard load of each page:
 - **Leaflet behaviour when the tile server is down** — inferred from the code (no
   fallback logic): the basemap stays grey. The exact `tileerror` behaviour was not
   exercised; re-check during the phase 2 review.
-- **Real request logs to OSM** — no access to deployment logs. "Tiles come from OSM
-  today" rests on `config('map.tile_url_template')` and `.env`, not on observed
-  production traffic.
+- **Real request logs** — no access to deployment logs. "Map traffic goes to the
+  Gateway" rests on `config('map.tile_url_template')`, `routing_url`,
+  `geocoding_url` and `.env`, not on observed production traffic.
 - **`public/sw.js` does not make the app offline-capable.** It only handles
   `install/activate/push/notificationclick` — no `fetch` handler and no cache. Nothing
   calls `pushManager.subscribe`, so it is effectively inert; registration on plain HTTP
   fails and `app.blade.php:409` swallows it with `catch(() => {})` (and
   `install-guid.md:137` suggests `APP_URL=http://...`).
-- **Tile attribution is not OSM's.** `map-store.js:119` (every Alpine map page) and
-  `map-layers.js:520` (`/units/{id}/map`) both render `&copy; Health-Dashboard`. The unit
-  map no longer builds its own attribution — `units/map.blade.php:159` only hands the tile
-  template to `map-layers.js`. OSM requires "© OpenStreetMap contributors"; this is an
-  attribution-policy violation while OSM tiles are in use. Phase 2 must decide the
-  self-hosted server's attribution text and data licence.
+- **Tile attribution is still a placeholder.** `map-store.js:125` (every Alpine map
+  page) and `map-layers.js:520` (`/units/{id}/map`) both render
+  `&copy; Health-Dashboard`. The unit map no longer builds its own attribution —
+  `units/map.blade.php:180` only hands the tile template to `map-layers.js`. The
+  deployment must publish the Gateway's attribution text and data licence; if an
+  operator overrides `TILE_URL_TEMPLATE` with public OSM tiles, OSM requires
+  "© OpenStreetMap contributors".
 - **CSP is Report-Only** (`app/Http/Middleware/SecurityHeaders.php:47`; the enforcing
   branch is `:45`): `img-src 'self' data: blob: https:` and `connect-src 'self'`. `https`
-  tiles pass today, but an `http` tile is only reported; if CSP is ever enforced, `http`
-  tiles and the geocoding fetch to `127.0.0.1:8088` are blocked. The exact header is
-  pinned in `tests/Feature/SecurityHeadersMiddlewareTest.php:35` — changing it breaks the
-  test.
-- **`TILE_SERVER_IP/PORT/SCHEME` and `tile_url` were inert and are retired (#1508).** They built
-  `map.tile_url`, which nothing consumed; changing only `TILE_SERVER_IP` left every map on
-  OSM with no error. `config/map.php` now carries only `tile_url_template`, whose single lever
-  is `TILE_URL_TEMPLATE`.
+  tiles pass today, but an `http` tile (the default Gateway is `http`) is only
+  reported; if CSP is ever enforced, `http` tiles and the geocoding fetch to
+  `127.0.0.1:8080/nominatim/search` are blocked. The exact header is pinned in
+  `tests/Feature/SecurityHeadersMiddlewareTest.php:35` — changing it breaks the test.
+- **Per-service map host keys were retired in a clean cut.** #1508 retired
+  `TILE_SERVER_IP/PORT/SCHEME` and `map.tile_url`; #2194 retired
+  `ROUTING_SERVER_*` / `GEOCODING_SERVER_*` and the duplicated host/scheme reads in
+  `config/map.php`. The only map configuration now is the shared `MAP_SERVER_IP` /
+  `MAP_SERVER_SCHEME`, each service's `MAP_*_PORT` / `MAP_*_PATH`, and the optional
+  non-empty `TILE_URL_TEMPLATE` override.
 - **`/op` CDN and the `Swal` bug need their own issues** (owner decision, 2026-10-28).
   `app.blade.php:405` really is a comment, yet the `livewire:init` listener at `:412-415`
   calls `Swal.fire` with no other provider anywhere in source or `public/build/assets`;
@@ -220,7 +233,7 @@ after a hard load of each page:
   and `tickets/⚡inbox.blade.php:282,338,455`. Recorded here, not fixed — phase 1
   touches no code.
 - **Automated guard:** `tests/Feature/NoExternalRuntimeAssetsTest.php` (issue #1307) pins the
-  table above — nine entries in `self::ALLOWLIST` plus the one in `self::VENDORED_DEFAULTS`
+  table above — three entries in `self::ALLOWLIST` plus the one in `self::VENDORED_DEFAULTS`
   (count each const, not `grep -c "'path' =>"`, which also matches the `$found[]` push). It scans
   `resources/views`, `resources/js`, `resources/css` and `config`; a new external load
   outside the allowlist fails CI. It does not strip comments: the one commented literal is
@@ -228,15 +241,17 @@ after a hard load of each page:
 
 ## Phase 2
 
-Phase 2 is the self-hosted tile server. It starts **only** after the OSM tile-stack
-decision (server address/scheme/port, path template, zoom range, data licence and
-attribution text) is closed — tracked as its own issue, not opened as of 2026-10-28.
-Nothing in phase 2 runs before that: not the `TILE_URL_TEMPLATE` change, not the
-`map-store.js` fallback removal, not the map e2e stub change.
+Phase 2 was the self-hosted tile server. #2194 closes the default half of it: every
+map service now derives from the shared `MAP_SERVER_*` Gateway, so a fresh install
+points tiles at `MAP_SERVER_IP:MAP_TILES_PORT/MAP_TILES_PATH` (`/tiles` by default)
+and never contacts `tile.openstreetmap.org`.
 
-When it does start, the only lever is `TILE_URL_TEMPLATE` (`TILE_SERVER_IP/PORT/SCHEME` were
-retired in #1508) — and acceptance is "zero requests to
-`tile.openstreetmap.org`", not "the map rendered". The preferred topology is a
-same-origin proxy (`TILE_URL_TEMPLATE=/tiles/{z}/{x}/{y}.png` with an nginx
-`proxy_pass`) so the future `img-src 'self'` CSP, HTTPS pages and HSTS
-(`SecurityHeaders.php:51`) stay consistent.
+The preferred topology remains a same-origin proxy, still available without code
+changes by setting a non-empty `TILE_URL_TEMPLATE` (for example
+`TILE_URL_TEMPLATE=/tiles/{z}/{x}/{y}.png` with an nginx `proxy_pass`), so the future
+`img-src 'self'` CSP, HTTPS pages and HSTS (`SecurityHeaders.php:51`) stay consistent.
+Public OSM is likewise only an explicit `TILE_URL_TEMPLATE` override.
+
+Open phase-2 items are the Gateway deployment's acceptance ("zero requests to
+`tile.openstreetmap.org`", not "the map rendered"), its zoom range, data licence,
+attribution text, and a re-run of the manual offline review against the Gateway.

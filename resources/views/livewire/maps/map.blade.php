@@ -9,7 +9,9 @@ return new class extends Component {
 
     public function mount(): void
     {
-        $this->map_tile_template = config('map.tile_url_template', 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png');
+        // #2194: the tile URL is composed in config/map.php from the shared
+        // Gateway (or an explicit TILE_URL_TEMPLATE override). No local default.
+        $this->map_tile_template = (string) config('map.tile_url_template');
         $this->setview = '[36.558188, 48.716125]';
         $this->zoom = '8';
     }

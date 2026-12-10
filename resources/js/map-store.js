@@ -115,10 +115,19 @@ export function registerMapStore(Alpine) {
       const zoom = this.config.zoom ?? 8;
       instance = L.map(el).setView(view, zoom);
 
-      L.tileLayer(this.config.tileUrl ?? 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        attribution: this.config.attribution ?? '&copy; Health-Dashboard',
-        className: 'map-tiles',
-      }).addTo(instance);
+      // #2194: the tile URL is composed in config/map.php from the shared
+      // Gateway (or an explicit TILE_URL_TEMPLATE override). There is no local
+      // fallback — a missing URL leaves the basemap empty instead of silently
+      // switching to a public provider.
+      const tileUrl = this.config.tileUrl;
+      if (tileUrl) {
+        L.tileLayer(tileUrl, {
+          attribution: this.config.attribution ?? '&copy; Health-Dashboard',
+          className: 'map-tiles',
+        }).addTo(instance);
+      } else {
+        console.warn('[map] no tile URL configured; basemap disabled');
+      }
 
       containerEl = el;
 
