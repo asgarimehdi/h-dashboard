@@ -79,4 +79,56 @@ class EnvTemplateConsistencyTest extends TestCase
         $this->assertIsString($config, 'config/session.php must be readable');
         $this->assertStringContainsString("env('SESSION_ENCRYPT', true)", $config);
     }
+
+    /**
+     * Issue #2195 — the five templates must describe the same shared map
+     * gateway, and no template may pin a public tile provider as an override.
+     * A non-empty TILE_URL_TEMPLATE wins over MAP_SERVER_*, so leaving the
+     * public OSM URL in the e2e template silently kept E2E off the on-prem
+     * /tiles gateway.
+     */
+    public function test_every_env_template_uses_the_shared_map_gateway_contract(): void
+    {
+        $expected = [
+            'MAP_SERVER_IP' => '127.0.0.1',
+            'MAP_SERVER_SCHEME' => 'http',
+            'MAP_TILES_PORT' => '8080',
+            'MAP_TILES_PATH' => '/tiles',
+            'MAP_ROUTING_PORT' => '8080',
+            'MAP_ROUTING_PATH' => '/routing',
+            'MAP_GEOCODING_PORT' => '8080',
+            'MAP_GEOCODING_PATH' => '/nominatim',
+        ];
+
+        foreach (self::TEMPLATES as $template) {
+            $contents = file_get_contents(base_path($template));
+
+            $this->assertIsString($contents, "{$template} must be readable");
+
+            foreach ($expected as $key => $value) {
+                $this->assertSame(
+                    1,
+                    preg_match_all('/^'.preg_quote($key, '/').'=(.*)$/m', $contents, $matches),
+                    "{$template} must set {$key} exactly once"
+                );
+                $this->assertSame($value, trim($matches[1][0]), "{$template} must pin {$key}={$value}");
+            }
+
+            $this->assertSame(
+                1,
+                preg_match_all('/^TILE_URL_TEMPLATE=(.*)$/m', $contents, $matches),
+                "{$template} must set TILE_URL_TEMPLATE exactly once"
+            );
+            $this->assertSame(
+                '',
+                trim($matches[1][0]),
+                "{$template} must leave TILE_URL_TEMPLATE empty so the shared gateway is used"
+            );
+            $this->assertStringNotContainsString(
+                'tile.openstreetmap.org',
+                $contents,
+                "{$template} must not pin a public tile provider as an override"
+            );
+        }
+    }
 }
