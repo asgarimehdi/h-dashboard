@@ -8,9 +8,12 @@
 
 ## Leaflet map lifecycle (issue #028)
 
-> **Tile template comes only from `TILE_URL_TEMPLATE`.** `TILE_SERVER_IP` / `TILE_SERVER_PORT` /
-> `TILE_SERVER_SCHEME` and the derived `map.tile_url` were retired in #1508 — `tile_url_template`
-> is the only tile key left. → `docs/agents/offline.md`.
+> **Map service URLs come only from the shared Gateway (#2194).** `config/map.php`
+> composes `tile_url_template`, `routing_url` and `geocoding_url` from
+> `MAP_SERVER_IP` / `MAP_SERVER_SCHEME` plus each service's `MAP_*_PORT` /
+> `MAP_*_PATH`. `TILE_URL_TEMPLATE` is an optional non-empty override; an empty
+> value falls back to the Gateway. `TILE_SERVER_*`, `ROUTING_SERVER_*` and
+> `GEOCODING_SERVER_*` are retired. → `docs/agents/offline.md`.
 
 The Leaflet instance lives in a **module-scope variable in `resources/js/map-store.js`** (registered
 in `resources/js/bootstrap.js`) — **not** on `window.map`, and not inside the reactive Alpine store

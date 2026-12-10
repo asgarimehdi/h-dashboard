@@ -24,7 +24,7 @@ final class NoExternalRuntimeAssetsTest extends TestCase
 {
     /**
      * The four trees a browser load can be written in. config/ is included
-     * because TILE_URL_TEMPLATE is the only real destination lever.
+     * because a config default can point at an external host on its own.
      *
      * @var array<int, string>
      */
@@ -63,7 +63,7 @@ final class NoExternalRuntimeAssetsTest extends TestCase
     ];
 
     /**
-     * Loopback is "internal": these are local OSRM/Nominatim/APP_URL defaults.
+     * Loopback is "internal": these are local service/APP_URL defaults.
      *
      * @var array<int, string>
      */
@@ -94,60 +94,12 @@ final class NoExternalRuntimeAssetsTest extends TestCase
             'reason' => 'از وقتی provider حذف شد کامنت است؛ assertionِ kind=commented اگر کسی uncomment کند قرمز می‌شود.',
         ],
         [
-            'path' => 'config/map.php',
-            'group' => 'config-default',
-            'host' => 'tile.openstreetmap.org',
-            'expected' => 1,
-            'kind' => 'config-default',
-            'reason' => 'پیش‌فرضِ TILE_URL_TEMPLATE، تنها اهرم واقعیِ مقصد کاشی؛ فقط literal کد در :9 شمرده می‌شود، نه کامنت :6.',
-        ],
-        [
             'path' => 'config/queue.php',
             'group' => 'config-default',
             'host' => 'sqs.us-east-1.amazonaws.com',
             'expected' => 1,
             'kind' => 'server-side',
             'reason' => 'پیشوند SQS، egress سرور، هرگز در مرورگر؛ از سینک مستند معاف است.',
-        ],
-        [
-            'path' => 'resources/views/livewire/maps/map.blade.php',
-            'group' => 'config-default',
-            'host' => 'tile.openstreetmap.org',
-            'expected' => 1,
-            'kind' => 'fallback-live',
-            'reason' => 'در :56 به Alpine.store(\'map\') داده می‌شود. تغییر آگاهانهٔ TILE_URL_TEMPLATE به هاستِ on-prem این مدخل و ردیف جدول را هم می‌خواهد.',
-        ],
-        [
-            'path' => 'resources/views/livewire/units/map.blade.php',
-            'group' => 'config-default',
-            'host' => 'tile.openstreetmap.org',
-            'expected' => 1,
-            'kind' => 'fallback-live',
-            'reason' => 'L.tileLayer(mapTileTemplate) در :234. تغییر آگاهانهٔ TILE_URL_TEMPLATE به هاستِ on-prem این مدخل و ردیف جدول را هم می‌خواهد.',
-        ],
-        [
-            'path' => 'resources/views/livewire/maps/route.blade.php',
-            'group' => 'config-default',
-            'host' => 'tile.openstreetmap.org',
-            'expected' => 1,
-            'kind' => 'fallback-dead',
-            'reason' => 'مقدار می‌گیرد، خوانده نمی‌شود. تغییر آگاهانهٔ TILE_URL_TEMPLATE به هاستِ on-prem این مدخل و ردیف جدول را هم می‌خواهد.',
-        ],
-        [
-            'path' => 'resources/views/livewire/maps/route2.blade.php',
-            'group' => 'config-default',
-            'host' => 'tile.openstreetmap.org',
-            'expected' => 1,
-            'kind' => 'fallback-dead',
-            'reason' => 'همان route.blade.php: مقدار می‌گیرد، خوانده نمی‌شود. تغییر آگاهانهٔ TILE_URL_TEMPLATE به هاستِ on-prem این مدخل و ردیف جدول را هم می‌خواهد.',
-        ],
-        [
-            'path' => 'resources/js/map-store.js',
-            'group' => 'js-fallback',
-            'host' => 'tile.openstreetmap.org',
-            'expected' => 1,
-            'kind' => 'fallback-dead',
-            'reason' => '?? امروز override می‌شود، فاز ۲ حذفش می‌کند. تغییر آگاهانهٔ TILE_URL_TEMPLATE به هاستِ on-prem این مدخل و ردیف جدول را هم می‌خواهد.',
         ],
     ];
 
@@ -184,8 +136,8 @@ final class NoExternalRuntimeAssetsTest extends TestCase
             $rows["{$group} relative css url"] = [$group, 'background: url(/img/x.png)', false];
         }
 
-        // config/map.php:6 is a comment literal above the counted :9 literal
-        // (lines 7-8 sit between them) — no comment stripping, so the regex must not match it.
+        // #2194 moved the map hosts into the shared MAP_SERVER_* gateway; the
+        // remaining loopback literals are application/service defaults only.
         $rows['config-default commented literal'] = ['config-default', '// https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', false];
         $rows['load-call relative fetch'] = ['load-call', "fetch('/api/x')", false];
         $rows['tile-layer variable'] = ['tile-layer', 'L.tileLayer(mapTileTemplate)', false];
@@ -195,9 +147,8 @@ final class NoExternalRuntimeAssetsTest extends TestCase
     }
 
     /**
-     * Representative loopback literals config/ and the route pages carry.
-     * #2190 removed the routing fallbacks from both route pages; only route2's
-     * geocoding fallback remains there, and config/map.php keeps the hosts.
+     * Representative loopback literals config/ carries. The map service hosts
+     * are built from MAP_SERVER_* (#2194), so only app/service defaults remain.
      *
      * @return array<string, array{0: string}>
      */
@@ -207,9 +158,6 @@ final class NoExternalRuntimeAssetsTest extends TestCase
             'config/app.php:55' => ['http://localhost'],
             'config/cors.php:22' => ['http://localhost:8000'],
             'config/mail.php:49' => ['http://localhost'],
-            'config/map.php:6' => ['http://127.0.0.1:5000'],
-            'config/map.php:31' => ['http://127.0.0.1:8088'],
-            'route2.blade.php:23' => ['http://127.0.0.1:8088'],
         ];
     }
 

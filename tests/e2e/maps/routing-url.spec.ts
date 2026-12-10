@@ -22,6 +22,8 @@ test.describe('maps — routing URL', () => {
     await expect.poll(() => requests.length, { timeout: 15000 }).toBeGreaterThan(0);
 
     const requested = requests[0];
+    // #2194: both service URLs share the Gateway host/port.
+    expect(requested.port).toBe('8080');
     expect(requested.pathname).toBe(
       '/routing/route/v1/driving/49.217189,36.149617;49.229586,36.146862',
     );
@@ -53,6 +55,7 @@ test.describe('maps — routing URL', () => {
 
     // Input is lat,lng; OSRM must receive longitude,latitude.
     const requested = requests[0];
+    expect(requested.port).toBe('8080');
     expect(requested.pathname).toBe(
       '/routing/route/v1/driving/51.389,35.6892;51.6675,32.6546',
     );

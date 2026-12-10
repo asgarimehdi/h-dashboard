@@ -76,13 +76,13 @@ class MapsRouteLivewireTest extends TestCase
         $this->actingAs($result['user']);
         session()->put('current_unit_id', $result['unit']->id);
 
-        // #2190: the default must point at the maps Gateway's /routing prefix,
-        // not at OSRM's old root-level port. Assert the literal value, not the
-        // config compared with itself.
-        $this->assertSame('http://127.0.0.1:5000/routing', config('map.routing_url'));
+        // #2194: the default points at the shared maps Gateway's /routing
+        // prefix, not at OSRM's old root-level port. Assert the literal value,
+        // not the config compared with itself.
+        $this->assertSame('http://127.0.0.1:8080/routing', config('map.routing_url'));
 
         Livewire::test('maps/route')
-            ->assertSet('routing_url', 'http://127.0.0.1:5000/routing');
+            ->assertSet('routing_url', 'http://127.0.0.1:8080/routing');
     }
 
     public function test_mount_sets_tile_template(): void
@@ -93,7 +93,10 @@ class MapsRouteLivewireTest extends TestCase
         $this->actingAs($result['user']);
         session()->put('current_unit_id', $result['unit']->id);
 
-        $expectedTemplate = config('map.tile_url_template', 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png');
+        // #2194: tiles come from the Gateway unless TILE_URL_TEMPLATE overrides.
+        $expectedTemplate = 'http://127.0.0.1:8080/tiles/{z}/{x}/{y}.png';
+
+        $this->assertSame($expectedTemplate, config('map.tile_url_template'));
 
         Livewire::test('maps/route')
             ->assertSet('map_tile_template', $expectedTemplate);

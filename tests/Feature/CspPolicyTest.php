@@ -17,18 +17,35 @@ describe('CspPolicy', function () {
     });
 
     it('connect-src carries routing and geocoding origins from config', function () {
-        config(['map.routing_url' => 'http://127.0.0.1:5000']);
-        config(['map.geocoding_url' => 'http://127.0.0.1:8088']);
+        config(['map.routing_url' => 'http://127.0.0.1:8080']);
+        config(['map.geocoding_url' => 'http://127.0.0.1:8080/nominatim']);
         $csp = CspPolicy::for('N');
-        expect($csp)->toContain('connect-src \'self\' http://127.0.0.1:5000 http://127.0.0.1:8088');
+        expect($csp)->toContain('connect-src \'self\' http://127.0.0.1:8080');
     });
 
     it('drops the gateway path from connect-src, keeping only the origin (#2190)', function () {
         config(['map.routing_url' => 'http://10.0.0.5:8080/routing']);
-        config(['map.geocoding_url' => 'http://127.0.0.1:8088']);
+        config(['map.geocoding_url' => 'http://10.0.0.5:8080/nominatim']);
         $csp = CspPolicy::for('N');
-        expect($csp)->toContain('connect-src \'self\' http://10.0.0.5:8080 http://127.0.0.1:8088');
+        expect($csp)->toContain('connect-src \'self\' http://10.0.0.5:8080');
         expect($csp)->not->toContain('/routing');
+        expect($csp)->not->toContain('/nominatim');
+    });
+
+    it('allows the configured tile origin in img-src (#2194)', function () {
+        // The default tile source is the internal HTTP Gateway, so the origin
+        // must be present or the enforcing gate blocks every tile.
+        config(['map.tile_url_template' => 'http://10.0.0.5:8080/tiles/{z}/{x}/{y}.png']);
+        $csp = CspPolicy::for('N');
+        expect($csp)->toContain("img-src 'self' data: blob: http://10.0.0.5:8080 https:");
+        expect($csp)->not->toContain('{z}');
+        expect($csp)->not->toContain('/tiles');
+    });
+
+    it('keeps https: in img-src when the tile template is empty', function () {
+        config(['map.tile_url_template' => '']);
+        $csp = CspPolicy::for('N');
+        expect($csp)->toContain("img-src 'self' data: blob: https:");
     });
 
     it('no longer allows data: fonts after the FullCalendar v7 migration (#2081)', function () {

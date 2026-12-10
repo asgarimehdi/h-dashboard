@@ -176,7 +176,8 @@ return new class extends Component {
 }; ?>
 
 <div>
-    <script type="application/json" nonce="{{ Vite::cspNonce() }}" id="unit-map-data">@json(['tileTemplate' => config('map.tile_url_template', 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png'), 'geojson' => $geojson])</script>
+    {{-- #2194: the tile URL is composed in config/map.php; no local fallback. --}}
+    <script type="application/json" nonce="{{ Vite::cspNonce() }}" id="unit-map-data">@json(['tileTemplate' => config('map.tile_url_template'), 'geojson' => $geojson])</script>
     <x-header title="نقشه: {{ $unit['name'] ?? '' }}" separator progress-indicator>
         <x-slot:actions>
             <x-help:button section="units" wireModel="showHelpModal" />

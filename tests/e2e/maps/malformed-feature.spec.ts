@@ -57,7 +57,7 @@ function collectErrors(page: Page): string[] {
 }
 
 async function stubTiles(page: Page): Promise<void> {
-  await page.route(/tile\.openstreetmap\.org/, (route) =>
+  await page.route(/\/tiles\//, (route) =>
     route.fulfill({ status: 200, contentType: 'image/png', body: TILE_PNG }),
   );
 }

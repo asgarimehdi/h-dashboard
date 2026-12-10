@@ -13,12 +13,14 @@ import { test, expect, login } from '../shared/fixtures';
  * 3. a 4xx/5xx status — which `fetch`, unlike axios, does NOT reject — is
  *    handled by the explicit `response.ok` branch.
  *
- * Only `/maps/route2` renders this code, so the mock lives on the geocoding
- * URL's `/search` path; the routing service is left alone (its failure is
- * unrelated and only logs a console error).
+ * Only `/maps/route2` renders this code, so the mock lives on the full
+ * Gateway geocoding path `/nominatim/search` (#2194); matching only
+ * `endsWith('/search')` would also pass when the `/nominatim` prefix is lost.
+ * The routing service is left alone (its failure is unrelated and only logs a
+ * console error).
  */
 
-const GEOCODE_PATH = '/search';
+const GEOCODE_PATH = '/nominatim/search';
 
 async function openRoute2(page: import('@playwright/test').Page) {
   const pageErrors: string[] = [];
@@ -54,7 +56,7 @@ test('geocoding query is URL-encoded and every lookup is issued once', async ({ 
 
   const queries: string[] = [];
   await page.route(
-    (url) => url.pathname.endsWith(GEOCODE_PATH),
+    (url) => url.pathname === GEOCODE_PATH,
     async (route) => {
       const url = new URL(route.request().url());
       queries.push(url.searchParams.get('q') ?? '');
@@ -79,7 +81,7 @@ test('a non-array geocoding body is rejected without an uncaught error', async (
   const { pageErrors, dialogs } = await openRoute2(page);
 
   await page.route(
-    (url) => url.pathname.endsWith(GEOCODE_PATH),
+    (url) => url.pathname === GEOCODE_PATH,
     (route) =>
       route.fulfill({ contentType: 'application/json', body: JSON.stringify({ error: 'boom' }) }),
   );
@@ -97,7 +99,7 @@ test('an HTTP error is handled by the response.ok branch, not the catch', async 
   const { pageErrors, consoleErrors, dialogs } = await openRoute2(page);
 
   await page.route(
-    (url) => url.pathname.endsWith(GEOCODE_PATH),
+    (url) => url.pathname === GEOCODE_PATH,
     (route) => route.fulfill({ status: 503, contentType: 'text/plain', body: 'unavailable' }),
   );
 

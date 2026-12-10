@@ -168,10 +168,20 @@ ZABBIX_URL=http://127.0.0.1:8443/api_jsonrpc.php
 ZABBIX_TOKEN=...
 ZABBIX_OUT_ITEM_ID=...    # Zabbix itemid — outbound interface
 ZABBIX_IN_ITEM_ID=...     # Zabbix itemid — inbound interface
-# Map tiles: only TILE_URL_TEMPLATE has any effect (TILE_SERVER_* were retired in #1508).
-TILE_URL_TEMPLATE=https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png
-# Routing (OSRM): Gateway path prefix; empty = OSRM served at the host root.
-ROUTING_SERVER_PATH=/routing
+# ── Map gateway (#2194) ──
+# One host and scheme for tiles, routing and geocoding; each service adds its
+# own gateway port and path prefix. Change MAP_SERVER_SCHEME to https once.
+MAP_SERVER_IP=127.0.0.1
+MAP_SERVER_SCHEME=http
+MAP_TILES_PORT=8080
+MAP_TILES_PATH=/tiles
+MAP_ROUTING_PORT=8080
+MAP_ROUTING_PATH=/routing
+MAP_GEOCODING_PORT=8080
+MAP_GEOCODING_PATH=/nominatim
+# Optional tile override (public OSM or a same-origin proxy). Leave EMPTY to
+# use the shared Gateway; only a non-empty value overrides it.
+TILE_URL_TEMPLATE=
 ```
 
 `ZABBIX_OUT_ITEM_ID` / `ZABBIX_IN_ITEM_ID` feed the 5-minute traffic sync; with
