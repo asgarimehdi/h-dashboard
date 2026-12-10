@@ -14,6 +14,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Session;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
 use Spatie\Permission\PermissionRegistrar;
@@ -408,6 +409,37 @@ class TicketCommentApiComprehensiveTest extends TestCase
         $this->authAsUserA();
         $this->apiPost("/api/tickets/{$this->ticket->id}/comments", [], $this->authToken)
             ->assertStatus(422);
+    }
+
+    /**
+     * #2192: `parent_id` is a bigint FK. Without `integer` the raw value
+     * reached the existence verifier and PostgreSQL raised `22P02`/`22003`,
+     * answered as a 500 instead of a 422.
+     *
+     * @return array<string, array{string}>
+     */
+    public static function malformedParentIdProvider(): array
+    {
+        return [
+            'non-numeric string' => ['abc'],
+            'overflowing integer' => ['9999999999999999999'],
+        ];
+    }
+
+    #[DataProvider('malformedParentIdProvider')]
+    public function test_store_rejects_non_integer_parent_id(string $value): void
+    {
+        $this->authAsUserA();
+
+        $this->apiPost("/api/tickets/{$this->ticket->id}/comments", [
+            'body' => 'پاسخ با شناسه غیرعددی',
+            'parent_id' => $value,
+        ], $this->authToken)->assertStatus(422)
+            ->assertJsonValidationErrors('parent_id');
+
+        $this->assertSame(0, TicketComment::query()
+            ->where('body', 'پاسخ با شناسه غیرعددی')
+            ->count());
     }
 
     public function test_store_rejects_parent_from_other_ticket(): void

@@ -126,9 +126,12 @@ class TicketCommentController extends Controller
             return response()->json(['message' => 'Ticket not accessible.'], 403);
         }
 
+        // #2192: `integer` before `exists` (non-numeric values used to 500).
+        // Keep the note above `validate()`: Scramble exports a comment sitting
+        // on a rule array as that field's OpenAPI description.
         $validated = $request->validate([
             'body' => 'required|string|max:10000',
-            'parent_id' => 'nullable|exists:ticket_comments,id',
+            'parent_id' => 'bail|nullable|integer|exists:ticket_comments,id',
         ]);
 
         // If parent_id provided, verify it belongs to same ticket

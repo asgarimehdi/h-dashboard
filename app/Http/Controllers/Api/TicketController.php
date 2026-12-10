@@ -438,8 +438,10 @@ class TicketController extends Controller
             return $result;
         }
 
+        // #2192: `integer` gates `exists` (the raw value used to reach the
+        // verifier and 500); `bail` keeps the 422 to one message.
         $validated = $request->validate([
-            'assignee_id' => ['required', Rule::exists('users', 'id')->whereNull('deleted_at')],
+            'assignee_id' => ['bail', 'required', 'integer', Rule::exists('users', 'id')->whereNull('deleted_at')],
         ]);
 
         $assignee = User::find($validated['assignee_id']);

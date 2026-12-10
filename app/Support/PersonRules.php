@@ -101,14 +101,17 @@ class PersonRules
     {
         $prefix = $required ? 'required' : 'sometimes|required';
 
+        // #2192: `integer` before `exists` on every numeric FK column —
+        // without it a non-numeric value reaches the verifier and PostgreSQL
+        // raises `22P02` (answered as 500 on both API and Livewire paths).
         return [
             'f_name' => $prefix.'|string|max:255',
             'l_name' => $prefix.'|string|max:255',
-            't_id' => $prefix.'|exists:tahsils,id',
-            'e_id' => $prefix.'|exists:estekhdams,id',
-            's_id' => $prefix.'|exists:semats,id',
-            'r_id' => $prefix.'|exists:radifs,id',
-            'u_id' => $prefix.'|exists:units,id',
+            't_id' => $prefix.'|bail|integer|exists:tahsils,id',
+            'e_id' => $prefix.'|bail|integer|exists:estekhdams,id',
+            's_id' => $prefix.'|bail|integer|exists:semats,id',
+            'r_id' => $prefix.'|bail|integer|exists:radifs,id',
+            'u_id' => $prefix.'|bail|integer|exists:units,id',
             // #738: free-text phone, optional, simple max length — no format
             // constraint (see the migration's docblock).
             'phone' => 'nullable|string|max:20',
