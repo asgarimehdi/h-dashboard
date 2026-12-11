@@ -800,6 +800,77 @@ test('#1030: both password-change paths revoke all of an account\'s tokens', fun
     expect($targetB->tokens()->count())->toBe(0);
 });
 
+// ──────────────────────────────────────────────
+// Issue #2210 — deactivation revokes the target's API tokens
+// ──────────────────────────────────────────────
+
+test('#2210: deactivating a user revokes every API token', function () {
+    $target = users1030Target($this->unit, '2210000001');
+    $flutterId = $target->createToken('flutter-app')->accessToken->id;
+    $mapId = $target->createToken('map-dashboard')->accessToken->id;
+
+    Livewire::actingAs($this->admin)->test('users.index')
+        ->call('delete', $target->id);
+
+    $this->assertSoftDeleted($target);
+    $this->assertDatabaseMissing('personal_access_tokens', ['id' => $flutterId]);
+    $this->assertDatabaseMissing('personal_access_tokens', ['id' => $mapId]);
+    expect($target->tokens()->count())->toBe(0);
+});
+
+test('#2210: a token issued before deactivation stays dead after re-activation', function () {
+    $target = users1030Target($this->unit, '2210000002');
+    $plainTextToken = $target->createToken('flutter-app')->plainTextToken;
+
+    Livewire::actingAs($this->admin)->test('users.index')
+        ->call('delete', $target->id);
+
+    Livewire::actingAs($this->admin)->test('users.index')
+        ->call('restore', $target->id);
+
+    expect($target->fresh()->trashed())->toBeFalse();
+
+    // A real request boots a fresh auth guard; forget the Livewire test guard
+    // so the Bearer token (not the admin's cached session user) is resolved.
+    $this->app['auth']->forgetGuards();
+
+    $this->withHeaders([
+        'Authorization' => 'Bearer '.$plainTextToken,
+        'Accept' => 'application/json',
+    ])->getJson('/api/user')->assertUnauthorized();
+});
+
+test('#2210: an aborted deactivation transaction leaves tokens intact', function () {
+    $this->admin->assignRole('admin');
+    $tokenId = $this->admin->createToken('flutter-app')->accessToken->id;
+
+    // Mirrors users.index::delete(): the guard runs before the revoke in the
+    // same closure, so an abort (#1663) must not strand a revoked token.
+    expect(fn () => DB::transaction(function (): void {
+        RoleGuard::assertAdminUserSurvives($this->admin);
+        $this->admin->tokens()->delete();
+    }))->toThrow(HttpException::class);
+
+    $this->assertDatabaseHas('personal_access_tokens', ['id' => $tokenId]);
+});
+
+test('#2210: the backfill migration only clears tokens of already-deactivated users', function () {
+    $trashed = users1030Target($this->unit, '2210000003');
+    $trashed->createToken('flutter-app');
+    $trashed->delete();
+
+    $active = users1030Target($this->unit, '2210000004');
+    $activeTokenId = $active->createToken('flutter-app')->accessToken->id;
+
+    // The migration already ran during RefreshDatabase's fresh migrate; run
+    // its backfill again against the rows seeded above.
+    $migration = require database_path('migrations/2026_12_11_000001_delete_tokens_of_deactivated_users.php');
+    $migration->up();
+
+    expect($trashed->tokens()->count())->toBe(0);
+    $this->assertDatabaseHas('personal_access_tokens', ['id' => $activeTokenId]);
+});
+
 // Issue #1028: the account-to-person binding itself is a scope boundary.
 // AccessService reads scope from the bound person's unit when the user has
 // no context and no `user_units` rows, so an out-of-scope `n_code` on
