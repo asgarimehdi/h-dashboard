@@ -17,9 +17,9 @@ use Spatie\Permission\Models\Role;
 
 return new class extends Component
 {
-    use ClampsPageSize;
     // FQCN keeps the anonymous class on the line the PHPStan baseline pins.
     use \App\Traits\ConfirmsPassword;
+    use ClampsPageSize;
     use Toast;
     use WithPagination;
 
@@ -286,6 +286,14 @@ return new class extends Component
         \Illuminate\Support\Facades\DB::transaction(function () use ($user): void {
             RoleGuard::assertAdminUserSurvives($user);
             $user->delete();
+
+            // Issue #2210: deactivation is the strongest account action an
+            // admin can take, so it must kill every API session — exactly like
+            // an admin password reset (#1030). Without this, `restore()`
+            // silently re-arms every token minted before deactivation. It is
+            // inside the same transaction as the soft delete, so a rolled-back
+            // deactivation (#1663) never strands a half-revoked account.
+            $user->tokens()->delete();
         });
         $this->warning("$user->name غیرفعال شد", 'غیرفعال شد!', position: 'toast-bottom');
     }
