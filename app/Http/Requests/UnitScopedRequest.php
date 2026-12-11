@@ -49,4 +49,20 @@ class UnitScopedRequest extends FormRequest
 
         return true;
     }
+
+    /**
+     * Read-path counterpart to assertAccessibleUnit().
+     *
+     * An out-of-scope READ answers 404 so a caller cannot distinguish
+     * "exists but is outside my scope" from "does not exist" (API audit
+     * decision). Writes keep the 403 from assertAccessibleUnit().
+     */
+    public function assertVisibleUnit(int $unitId): JsonResponse|true
+    {
+        if (! in_array($unitId, $this->accessibleIds())) {
+            return response()->json(['message' => 'Unit not accessible.'], 404);
+        }
+
+        return true;
+    }
 }

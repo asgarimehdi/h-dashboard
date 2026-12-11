@@ -75,8 +75,9 @@ class TicketCommentController extends Controller
     {
         $accessibleIds = $request->accessibleIds();
 
+        // Read path: out-of-scope is a 404 (API audit).
         if (! in_array($ticket->unit_id, $accessibleIds)) {
-            return response()->json(['message' => 'Ticket not accessible.'], 403);
+            return response()->json(['message' => 'Ticket not accessible.'], 404);
         }
 
         $threaded = $request->boolean('threaded');
@@ -189,8 +190,9 @@ class TicketCommentController extends Controller
     {
         $accessibleIds = $request->accessibleIds();
 
+        // Read path: out-of-scope is a 404 (API audit).
         if (! in_array($ticket->unit_id, $accessibleIds) || $comment->ticket_id !== $ticket->id) {
-            return response()->json(['message' => 'Comment not accessible.'], 403);
+            return response()->json(['message' => 'Comment not accessible.'], 404);
         }
 
         // `children()` no longer force-loads `user.person` (#1177); the detail
@@ -323,8 +325,9 @@ class TicketCommentController extends Controller
     {
         $accessibleIds = $request->accessibleIds();
 
+        // Read path: out-of-scope is a 404 (API audit).
         if (! in_array($ticket->unit_id, $accessibleIds) || $comment->ticket_id !== $ticket->id) {
-            return response()->json(['message' => 'Comment not accessible.'], 403);
+            return response()->json(['message' => 'Comment not accessible.'], 404);
         }
 
         $reactions = $comment->reactions()

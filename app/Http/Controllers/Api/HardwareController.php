@@ -34,8 +34,11 @@ class HardwareController extends Controller
 
     /**
      * Check if the given hardware record is within the user's accessible organizational scope.
+     *
+     * `$read` selects the API-audit status for an out-of-scope record: reads
+     * answer 404 (no existence disclosure), writes keep the historical 403.
      */
-    private function assertAccessible(UnitScopedRequest $request, Hardware $hardware): void
+    private function assertAccessible(UnitScopedRequest $request, Hardware $hardware, bool $read = false): void
     {
         $accessibleIds = $request->accessibleIds();
 
@@ -44,7 +47,7 @@ class HardwareController extends Controller
             : $hardware->person()->value('u_id');
 
         if (! $unitId || ! in_array($unitId, $accessibleIds)) {
-            abort(403, 'Hardware record not accessible.');
+            abort($read ? 404 : 403, 'Hardware record not accessible.');
         }
     }
 
@@ -199,7 +202,8 @@ class HardwareController extends Controller
 
     public function show(UnitScopedRequest $request, Hardware $hardware): JsonResponse
     {
-        $this->assertAccessible($request, $hardware);
+        // Read path: out-of-scope is a 404 (API audit).
+        $this->assertAccessible($request, $hardware, read: true);
 
         $hardware->load(['person:id,n_code,f_name,l_name,u_id', 'person.unit:id,name']);
 

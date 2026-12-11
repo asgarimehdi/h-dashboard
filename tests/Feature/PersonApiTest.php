@@ -67,6 +67,17 @@ class PersonApiTest extends TestCase
             ->assertJson(['data' => ['n_code' => $person->n_code]]);
     }
 
+    public function test_user_gets_404_for_person_outside_scope(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['manage_personnel']);
+        $otherUnit = Unit::factory()->create();
+        $other = Person::factory()->create(['u_id' => $otherUnit->id]);
+        $token = $this->createApiToken($user, ['persons:read']);
+
+        // API audit: out-of-scope reads answer 404, not 403.
+        $this->apiGet("/api/persons/{$other->n_code}", $token)->assertNotFound();
+    }
+
     public function test_user_can_create_person(): void
     {
         ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['manage_personnel']);

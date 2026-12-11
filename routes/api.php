@@ -109,7 +109,14 @@ Route::post('/login', function (Request $request) {
 // Authenticated routes — global rate limit: 60 req/min
 Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
     Route::get('/user', function (Request $request) {
-        return $request->user();
+        $user = $request->user();
+
+        // API audit: `/api/user` must not expose the raw national identifier.
+        // Mask it with the same helper `/api/me` uses, so the two self-scoped
+        // payloads cannot drift apart again.
+        $user->n_code = $user->maskedNCode();
+
+        return $user;
     })->name('api.user');
 
     // Self-scoped capabilities (#2137). No ability, like `/user` and `/logout`:
@@ -128,12 +135,9 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
         $abilities = TokenAbilities::resolve($token, $user);
 
         // Mask only the middle of the national code (first 3 + last 2 visible).
-        // `/api/user` keeps returning it raw — masking there would break the
-        // existing Flutter client (owner decision on #2137).
-        $nCode = (string) $user->n_code;
-        $maskedNCode = strlen($nCode) <= 5
-            ? str_repeat('*', strlen($nCode))
-            : substr($nCode, 0, 3).str_repeat('*', strlen($nCode) - 5).substr($nCode, -2);
+        // The same helper backs `/api/user`, so neither self-scoped endpoint
+        // can expose the raw code while the other masks it (API audit).
+        $maskedNCode = $user->maskedNCode();
 
         return response()->json([
             'id' => $user->id,
@@ -528,23 +532,36 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
     });
 
     // HR API routes (Issue #223, #444) — ability:hr:read (Issue #690)
-    Route::prefix('hr')->middleware(['ability:hr:read', 'role_or_permission:view_hr_dashboard'])->group(function () {
-        // Org chart
-        Route::get('/org-chart', [OrgChartController::class, 'orgChart']);
-        Route::get('/org-chart/expandable', [OrgChartController::class, 'orgChartExpandable']);
-        Route::get('/org-chart/subtree/{unitId}', [OrgChartController::class, 'loadSubtree'])
-            ->where('unitId', '[0-9]{1,18}');
+    //
+    // API audit: the group used to require `view_hr_dashboard` for every
+    // endpoint, which made `manage_org_chart` a dead permission on the API
+    // even though the web org chart accepts it (#1632). The org-chart reads
+    // now use the same ANY gate as the web route, while the dashboard-only
+    // surfaces (stats, personnel PII, analytics) stay on `view_hr_dashboard`.
+    // `hr:read` is minted for either permission (ApiAbilities::MAP), so the
+    // ability gate alone never widens access to `/hr/stats`.
+    Route::prefix('hr')->middleware('ability:hr:read')->group(function () {
+        // Org chart — `manage_org_chart|view_hr_dashboard` (ANY).
+        Route::middleware('role_or_permission:manage_org_chart|view_hr_dashboard')->group(function () {
+            Route::get('/org-chart', [OrgChartController::class, 'orgChart']);
+            Route::get('/org-chart/expandable', [OrgChartController::class, 'orgChartExpandable']);
+            Route::get('/org-chart/subtree/{unitId}', [OrgChartController::class, 'loadSubtree'])
+                ->where('unitId', '[0-9]{1,18}');
+        });
 
-        // Stats
-        Route::get('/stats', [HrStatsController::class, 'stats']);
-        Route::get('/vacancies', [HrStatsController::class, 'vacancies']);
-        Route::get('/personnel', [HrStatsController::class, 'personnel']);
-        Route::get('/personnel/{n_code}', [HrStatsController::class, 'personDetail']);
+        // Dashboard-only reads.
+        Route::middleware('role_or_permission:view_hr_dashboard')->group(function () {
+            // Stats
+            Route::get('/stats', [HrStatsController::class, 'stats']);
+            Route::get('/vacancies', [HrStatsController::class, 'vacancies']);
+            Route::get('/personnel', [HrStatsController::class, 'personnel']);
+            Route::get('/personnel/{n_code}', [HrStatsController::class, 'personDetail']);
 
-        // Analytics
-        Route::get('/analytics/headcount-trend', [HrAnalyticsController::class, 'headcountTrend']);
-        Route::get('/analytics/vacancy-trend', [HrAnalyticsController::class, 'vacancyTrend']);
-        Route::get('/analytics/staffing-ratio', [HrAnalyticsController::class, 'staffingRatio']);
+            // Analytics
+            Route::get('/analytics/headcount-trend', [HrAnalyticsController::class, 'headcountTrend']);
+            Route::get('/analytics/vacancy-trend', [HrAnalyticsController::class, 'vacancyTrend']);
+            Route::get('/analytics/staffing-ratio', [HrAnalyticsController::class, 'staffingRatio']);
+        });
     });
 
     // Notification API routes — Issue #690, split read/write per Issue #1002.

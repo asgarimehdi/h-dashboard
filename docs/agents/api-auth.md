@@ -57,6 +57,10 @@ Sanctum middleware semantics: **`ability:a,b` = ANY one of them**, **`abilities:
 
 **Machine-readable contract (issue #2142):** every route and every `ability:` / `role_or_permission:` on it is also published in the committed OpenAPI 3.1 document `docs/api/openapi.json` (as `x-required-abilities` / `x-required-permissions`). The table below stays the human-readable summary and must not drift from `routes/api.php`; see `docs/agents/api-contract.md` for regeneration and the error envelope.
 
+**Permission → ability mapping is centralized in `app/Support/ApiAbilities.php`.** `User::getApiTokenAbilities()` delegates to `ApiAbilities::forPermissions()`, so the mapping cannot drift from the route gates. Every permission seeded by `PermissionSeeder` must be a key in `ApiAbilities::MAP` or carry a written justification in `ApiAbilities::EXEMPTIONS` (`op-cache`, `manage_users`, `manage_roles`, `manage_zabbix`, `manage_diseases` — web-only capabilities with no `/api/*` route); `ApiAbilitiesTest` fails the suite when a new permission has neither. `hr:read` is minted from **either** `manage_org_chart` or `view_hr_dashboard`: the three `/org-chart*` routes accept either permission, while `/stats`, `/vacancies`, `/personnel*` and `/analytics/*` stay on `view_hr_dashboard`, so `manage_org_chart` alone reaches the org chart and never the dashboard. The emitted array keeps a fixed canonical order (`ApiAbilities::ORDER`) because login/refresh expose it verbatim.
+
+**Out-of-scope reads answer 404, writes answer 403.** A unit-scope failure on a GET returns 404 so a caller cannot distinguish "exists but outside my scope" from "does not exist"; mutating endpoints keep the historical 403. Use `UnitScopedRequest::assertVisibleUnit()` (404) for reads and `assertAccessibleUnit()` (403) for writes; `HardwareController` / `HardwareAuditController` pass `read: true` to their `assertAccessible()` helper on read endpoints. Attachment downloads are the one exception by surface: the API route answers 404, the web route keeps its 403 (and URL-context redirect contract).
+
 | Route group | Read (GET) | Write (POST/PUT/DELETE) |
 |---|---|---|
 | `/api/login`, `/api/user`, `/api/me`, `/api/logout`, `/api/token/refresh` | **none** — `POST /api/login` is public (no `auth:sanctum`); `GET /api/user`, `GET /api/me` (#2137) + `POST /api/logout`, `POST /api/token/refresh` are `auth:sanctum` only (self-scoped; logout by #1071, refresh by #2138) | — |
@@ -67,7 +71,7 @@ Sanctum middleware semantics: **`ability:a,b` = ANY one of them**, **`abilities:
 | `/api/reports/*` | `ability:reports:read` + `role_or_permission:manage_personnel` | — |
 | `/api/persons/*` | `ability:persons:read` + `role_or_permission:kargozini\|manage_personnel` | `abilities:persons:write` + `role_or_permission:manage_personnel` |
 | `/api/todos*` | `ability:todos:read,todos:write` (any of the two) + `role_or_permission:calendar` | `abilities:todos:write` (nested inside the outer group, ALL) + `role_or_permission:calendar` (#837) |
-| `/api/hr/*` | `ability:hr:read` + `role_or_permission:view_hr_dashboard`; row-level PII in `/personnel*` requires `kargozini\|manage_personnel` | — (no write routes; the group is GET-only) |
+| `/api/hr/*` | `ability:hr:read` + `role_or_permission:manage_org_chart\|view_hr_dashboard` for `/org-chart*`; `role_or_permission:view_hr_dashboard` for `/stats`, `/vacancies`, `/personnel*` and `/analytics/*`; row-level PII in `/personnel*` requires `kargozini\|manage_personnel` | — (no write routes; the group is GET-only) |
 | `/api/notifications*` | `ability:notifications:read` | `abilities:notifications:write` (POST `{id}/read` and `read-all`, in their own group since #1002) |
 | `/api/gis/units`, `/api/gis/stats`, `/api/gis/clusters` | `ability:gis:read` + `role_or_permission:map\|bw` | — |
 | `/api/gis/hardware` (#1743) | same `gis` group **plus** `role_or_permission:manage_hardware` (nested = AND — `gis:read` + `map\|bw` still apply) | — |

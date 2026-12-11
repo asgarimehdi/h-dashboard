@@ -8,8 +8,8 @@ use App\Models\Attachment;
 use App\Models\Ticket;
 use App\Services\TicketTransitionService;
 use Illuminate\Filesystem\FilesystemAdapter;
-use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -26,8 +26,6 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
  */
 class TicketAttachmentController extends Controller
 {
-    use AuthorizesRequests;
-
     /**
      * Extensions safe to render inside the browser. Everything else — zip,
      * rar, docx, xlsx, anything unknown — is forced to download.
@@ -142,14 +140,19 @@ class TicketAttachmentController extends Controller
         ], 201);
     }
 
-    public function show(Ticket $ticket, Attachment $attachment): StreamedResponse
+    public function show(Request $request, Ticket $ticket, Attachment $attachment): StreamedResponse
     {
         // Nested binding: an attachment of another ticket is not addressable
         // under this ticket at all.
         abort_unless((int) $attachment->ticket_id === (int) $ticket->id, 404);
 
         // Unit scope, re-checked at download time (not when the link was made).
-        $this->authorize('view', $attachment);
+        // API audit: an out-of-scope READ answers 404 so the client cannot
+        // distinguish a hidden document from a missing one. The web route keeps
+        // its historical 403 (and its URL-context redirect contract).
+        if (! $request->user()?->can('view', $attachment)) {
+            abort($request->is('api/*') ? 404 : 403);
+        }
 
         $path = ltrim((string) $attachment->file_path, '/');
 

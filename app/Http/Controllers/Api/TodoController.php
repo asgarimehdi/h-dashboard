@@ -118,8 +118,9 @@ class TodoController extends Controller
 
     public function show(UnitScopedRequest $request, Todo $todo): JsonResponse
     {
+        // Read path: out-of-scope is a 404 (API audit).
         if (! $this->isTodoAccessible($request, $todo)) {
-            return response()->json(['message' => 'Unauthorized.'], 403);
+            return response()->json(['message' => 'Unauthorized.'], 404);
         }
 
         return response()->json([
