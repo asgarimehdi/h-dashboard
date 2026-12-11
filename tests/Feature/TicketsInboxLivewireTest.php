@@ -3320,6 +3320,42 @@ class TicketsInboxLivewireTest extends TestCase
         $this->assertSame([], Storage::disk('public')->allFiles('attachments'));
     }
 
+    /**
+     * #2200: the web completion path is the third write point. A long Persian
+     * name must still complete the ticket and be stored capped, not fail the
+     * whole transition on the varchar(255) INSERT.
+     */
+    public function test_file_uploads_cap_a_long_file_name(): void
+    {
+        Storage::fake('local');
+        Storage::fake('public');
+
+        ['user' => $user] = $this->createUserWithUnit(['view_assigned_tickets', 'manage_unit_tickets']);
+        $this->actingAs($user);
+
+        $ticket = $this->createTicket(['status' => 'accepted', 'current_assignee_id' => $user->id]);
+
+        $file = UploadedFile::fake()->create(str_repeat('ن', 300).'.pdf', 100, 'application/pdf');
+
+        Livewire::test('tickets.inbox')
+            ->call('openCompletionModal', $ticket->id)
+            ->set('completionNote', 'گزارش تستی با نام بلند')
+            ->set('completionFiles', [$file])
+            ->call('submitAction')
+            ->assertHasNoErrors()
+            ->assertDispatched('swal');
+
+        $ticket->refresh();
+        $this->assertSame('completed', $ticket->status);
+
+        $attachment = Attachment::where('ticket_id', $ticket->id)->firstOrFail();
+        $expected = str_repeat('ن', 251).'.pdf';
+
+        $this->assertSame($expected, $attachment->file_name);
+        $this->assertLessThanOrEqual(Attachment::FILE_NAME_MAX_LENGTH, mb_strlen($attachment->file_name));
+        Storage::disk('local')->assertExists($attachment->file_path);
+    }
+
     // =====================================================================
     // #906 — creator column is null-safe
     //

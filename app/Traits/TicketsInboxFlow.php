@@ -2,6 +2,7 @@
 
 namespace App\Traits;
 
+use App\Models\Attachment;
 use App\Models\Ticket;
 use App\Models\Todo;
 use App\Models\Unit;
@@ -548,7 +549,7 @@ trait TicketsInboxFlow
             foreach ($this->completionFiles ?: [] as $file) {
                 $storedFiles[] = [
                     'path' => $file->store('attachments', 'local'),
-                    'file_name' => $file->getClientOriginalName(),
+                    'file_name' => Attachment::normalizeFileName($file->getClientOriginalName()),
                     'file_size' => $file->getSize(),
                 ];
             }

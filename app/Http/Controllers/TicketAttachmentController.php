@@ -75,7 +75,10 @@ class TicketAttachmentController extends Controller
 
         $file = $request->file('file');
         /** @var UploadedFile $file */
-        $name = $file->getClientOriginalName();
+        // #2200: the column is varchar(255); fold the client name through the
+        // shared normaliser before it reaches the activity text, the row or a
+        // download header.
+        $name = Attachment::normalizeFileName($file->getClientOriginalName());
         $size = $file->getSize();
         $path = $file->store('attachments', 'local');
 
@@ -161,7 +164,7 @@ class TicketAttachmentController extends Controller
         // A row whose file is gone must 404, never 500.
         abort_if($path === '' || ! $disk->exists($path), 404);
 
-        $name = $attachment->file_name ?: basename($path);
+        $name = Attachment::normalizeFileName($attachment->file_name ?: basename($path));
         $extension = strtolower(pathinfo($path, PATHINFO_EXTENSION));
 
         // `response()`/`download()` set `Content-Type` from the file on disk

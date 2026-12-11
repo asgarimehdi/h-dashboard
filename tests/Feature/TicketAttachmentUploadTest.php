@@ -189,6 +189,40 @@ class TicketAttachmentUploadTest extends TestCase
         Storage::disk('local')->assertExists($attachment->file_path);
     }
 
+    /**
+     * #2200: `file_name` is varchar(255); the raw upload name used to be
+     * stored verbatim, so a real long Persian scan name 500'd on INSERT.
+     * The shared normaliser caps it by character and the download still works.
+     */
+    public function test_upload_caps_a_long_file_name_and_the_download_still_works(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['manage_unit_tickets', 'view_assigned_tickets']);
+        $ticket = $this->makeTicket($user, $unit);
+        $token = $this->createApiToken($user, ['tickets:write', 'tickets:read']);
+
+        $response = $this->apiMultipartPost($this->uploadUrl($ticket), [
+            'file' => UploadedFile::fake()->create(str_repeat('ن', 300).'.pdf', 10, 'application/pdf'),
+        ], $token);
+
+        $expected = str_repeat('ن', 251).'.pdf';
+
+        $response->assertCreated()
+            ->assertJsonPath('data.file_name', $expected);
+
+        $attachment = Attachment::firstOrFail();
+        $this->assertSame($expected, $attachment->file_name);
+        $this->assertLessThanOrEqual(Attachment::FILE_NAME_MAX_LENGTH, mb_strlen($attachment->file_name));
+
+        // The stored value is a legal download header too — no 500.
+        $this->apiGet(
+            route('api.tickets.attachments.download', [
+                'ticket' => $ticket->id,
+                'attachment' => $attachment->id,
+            ]),
+            $token,
+        )->assertOk();
+    }
+
     public function test_upload_rejects_a_disallowed_file_type_and_leaves_no_file(): void
     {
         ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['manage_unit_tickets']);
@@ -305,6 +339,38 @@ class TicketAttachmentUploadTest extends TestCase
             $this->assertNotNull($attachment->file_path);
             Storage::disk('local')->assertExists($attachment->file_path);
         }
+    }
+
+    /**
+     * #2200: `POST /api/tickets` with `files[]` shares the same normaliser.
+     */
+    public function test_create_caps_a_long_file_name(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['create_ticket']);
+        $target = Unit::factory()->create(['is_active' => true, 'can_receive_tickets' => true]);
+
+        $token = $this->createApiToken($user, ['tickets:write']);
+
+        $response = $this->apiMultipartPost('/api/tickets', [
+            'subject' => 'تیکت با نام پیوست بلند',
+            'content' => 'نام پیوست بیش از ۲۵۵ نویسه است',
+            'priority' => 'normal',
+            'unit_id' => $target->id,
+            'files' => [
+                UploadedFile::fake()->create(str_repeat('گ', 300).'.pdf', 10, 'application/pdf'),
+            ],
+        ], $token);
+
+        $expected = str_repeat('گ', 251).'.pdf';
+
+        $response->assertCreated()
+            ->assertJsonPath('data.attachments.0.file_name', $expected);
+
+        $ticket = Ticket::where('subject', 'تیکت با نام پیوست بلند')->firstOrFail();
+        $attachment = $ticket->attachments()->firstOrFail();
+
+        $this->assertSame($expected, $attachment->file_name);
+        $this->assertLessThanOrEqual(Attachment::FILE_NAME_MAX_LENGTH, mb_strlen($attachment->file_name));
     }
 
     public function test_create_rejects_more_than_five_files(): void
