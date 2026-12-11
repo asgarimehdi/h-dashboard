@@ -240,6 +240,27 @@ class TicketAttachmentDownloadTest extends TestCase
             ->assertNotFound();
     }
 
+    /**
+     * #2200: a row written outside the app (direct SQL, a future caller) may
+     * carry path separators and quotes. The download header runs through the
+     * same normaliser, so the file still serves instead of throwing.
+     */
+    public function test_a_poisoned_stored_file_name_is_sanitised_in_the_download_header(): void
+    {
+        Storage::fake('local');
+        ['user' => $user, 'ticket' => $ticket, 'attachment' => $attachment] = $this->ticketWithAttachment(
+            'archive.zip',
+            'zip-bytes',
+        );
+
+        $attachment->update(['file_name' => 'nested/"archive".zip']);
+
+        $response = $this->actingAs($user)->get($this->webDownloadUrl($ticket, $attachment));
+
+        $response->assertOk();
+        $response->assertDownload('archive.zip');
+    }
+
     // ---------------------------------------------------------------------
     // API route (Sanctum token — the web route's `unit_context` would 302 the
     // app instead, so the Flutter client gets its own route)

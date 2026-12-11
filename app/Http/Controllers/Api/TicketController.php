@@ -302,7 +302,7 @@ class TicketController extends Controller
             foreach ($files as $file) {
                 $storedFiles[] = [
                     'path' => $file->store('attachments', 'local'),
-                    'file_name' => $file->getClientOriginalName(),
+                    'file_name' => Attachment::normalizeFileName($file->getClientOriginalName()),
                     'file_size' => $file->getSize(),
                 ];
             }
