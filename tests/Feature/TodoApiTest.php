@@ -1019,7 +1019,8 @@ class TodoApiTest extends TestCase
 
         $response = $this->apiGet("/api/todos/{$todo->id}", $token);
 
-        $response->assertStatus(403);
+        // API audit: out-of-scope reads answer 404, not 403.
+        $response->assertNotFound();
     }
 
     public function test_user_cannot_update_todo_in_inaccessible_unit(): void
@@ -1076,7 +1077,8 @@ class TodoApiTest extends TestCase
         // Null-unit todos are outside any user's org scope — must be denied (issue #249)
         $response = $this->apiGet("/api/todos/{$todo->id}", $token);
 
-        $response->assertStatus(403);
+        // API audit: out-of-scope reads answer 404, not 403.
+        $response->assertNotFound();
     }
 
     public function test_user_cannot_update_todo_with_null_unit(): void
@@ -1142,7 +1144,8 @@ class TodoApiTest extends TestCase
 
         $response = $this->apiGet("/api/todos/{$todo->id}", $token);
 
-        $response->assertStatus(403);
+        // API audit: out-of-scope reads answer 404, not 403.
+        $response->assertNotFound();
     }
 
     public function test_index_lists_creator_own_null_unit_todo(): void

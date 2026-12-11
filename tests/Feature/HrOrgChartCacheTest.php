@@ -220,8 +220,8 @@ class HrOrgChartCacheTest extends TestCase
         // field, not an access grant (#1830, owner decision D1=B).
         Session::forget('current_unit_id');
 
-        $this->apiGet("/api/hr/org-chart/subtree/{$unitA->id}", $token)->assertStatus(403);
-        $this->apiGet("/api/hr/org-chart/subtree/{$unitB->id}", $token)->assertStatus(403);
+        $this->apiGet("/api/hr/org-chart/subtree/{$unitA->id}", $token)->assertNotFound();
+        $this->apiGet("/api/hr/org-chart/subtree/{$unitB->id}", $token)->assertNotFound();
 
         // A membership is what grants scope — and, exactly like the users form
         // does when it changes a membership, it invalidates the cached set.
@@ -229,7 +229,7 @@ class HrOrgChartCacheTest extends TestCase
         app(AccessService::class)->clearCache($user);
 
         $this->apiGet("/api/hr/org-chart/subtree/{$unitA->id}", $token)->assertStatus(200);
-        $this->apiGet("/api/hr/org-chart/subtree/{$unitB->id}", $token)->assertStatus(403);
+        $this->apiGet("/api/hr/org-chart/subtree/{$unitB->id}", $token)->assertNotFound();
 
         // Moving the person to another unit bumps the `unit_hierarchy`
         // version, so the cached set is recomputed — and it comes out
@@ -237,6 +237,6 @@ class HrOrgChartCacheTest extends TestCase
         $user->person->update(['u_id' => $unitB->id]);
 
         $this->apiGet("/api/hr/org-chart/subtree/{$unitA->id}", $token)->assertStatus(200);
-        $this->apiGet("/api/hr/org-chart/subtree/{$unitB->id}", $token)->assertStatus(403);
+        $this->apiGet("/api/hr/org-chart/subtree/{$unitB->id}", $token)->assertNotFound();
     }
 }

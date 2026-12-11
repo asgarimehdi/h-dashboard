@@ -29,7 +29,8 @@ class HardwareAuditController extends Controller
      */
     public function index(UnitScopedRequest $request, Hardware $hardware): JsonResponse
     {
-        $this->assertAccessible($request, $hardware);
+        // Read path: out-of-scope is a 404 (API audit).
+        $this->assertAccessible($request, $hardware, read: true);
 
         // Issue #1777: these filters used to reach the query builder raw, so
         // `user_id=abc` raised 22P02 and `date_from=garbage` raised 22007 (both
@@ -78,7 +79,8 @@ class HardwareAuditController extends Controller
      */
     public function show(UnitScopedRequest $request, Hardware $hardware, HardwareAudit $audit): JsonResponse
     {
-        $this->assertAccessible($request, $hardware);
+        // Read path: out-of-scope is a 404 (API audit).
+        $this->assertAccessible($request, $hardware, read: true);
 
         if ($audit->hardware_id !== $hardware->id) {
             return response()->json(['message' => 'Audit not found for this hardware.'], 404);
@@ -318,7 +320,8 @@ class HardwareAuditController extends Controller
      */
     public function export(UnitScopedRequest $request, Hardware $hardware)
     {
-        $this->assertAccessible($request, $hardware);
+        // Read path: out-of-scope is a 404 (API audit).
+        $this->assertAccessible($request, $hardware, read: true);
 
         // Issue #1777: same raw filters as index() — validate before they
         // reach the typed columns, and bind dates as normalized literals.
@@ -522,8 +525,11 @@ class HardwareAuditController extends Controller
 
     /**
      * Check if the hardware is within user's organizational scope.
+     *
+     * `$read` selects the API-audit status for an out-of-scope record: read
+     * endpoints answer 404, write endpoints keep the historical 403.
      */
-    private function assertAccessible(UnitScopedRequest $request, Hardware $hardware): void
+    private function assertAccessible(UnitScopedRequest $request, Hardware $hardware, bool $read = false): void
     {
         $user = $request->user();
         $accessibleIds = $request->accessibleIds();
@@ -533,7 +539,7 @@ class HardwareAuditController extends Controller
             : $hardware->person()->value('u_id');
 
         if (! $unitId || ! in_array($unitId, $accessibleIds)) {
-            abort(403, 'Hardware record not accessible.');
+            abort($read ? 404 : 403, 'Hardware record not accessible.');
         }
     }
 

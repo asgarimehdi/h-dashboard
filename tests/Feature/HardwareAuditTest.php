@@ -202,7 +202,8 @@ class HardwareAuditTest extends TestCase
             'Authorization' => 'Bearer '.$token,
         ])->getJson("/api/hardware/{$otherHardware->id}/audits");
 
-        $response->assertStatus(403);
+        // API audit: out-of-scope reads answer 404, not 403.
+        $response->assertNotFound();
     }
 
     public function test_audit_api_filters_by_action(): void

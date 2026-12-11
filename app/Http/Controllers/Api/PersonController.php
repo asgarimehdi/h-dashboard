@@ -120,8 +120,9 @@ class PersonController extends Controller
     {
         $accessibleIds = $request->accessibleIds();
 
+        // Read path: out-of-scope is a 404 (API audit).
         if (! in_array($person->u_id, $accessibleIds)) {
-            return response()->json(['message' => 'Person not accessible.'], 403);
+            return response()->json(['message' => 'Person not accessible.'], 404);
         }
 
         $data = Person::query()

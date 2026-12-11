@@ -229,22 +229,21 @@ class ApiMeTest extends TestCase
     }
 
     /**
-     * `/api/user` stays byte-for-byte unchanged (raw `n_code`, owner decision):
-     * masking lives only in `/api/me`, so the existing Flutter client keeps
-     * reading the same payload.
+     * API audit: `/api/user` must not expose the raw national code. It now
+     * masks with the same helper as `/api/me`, so both self-scoped payloads
+     * agree and neither leaks the identifier.
      */
-    public function test_user_endpoint_keeps_returning_the_raw_n_code(): void
+    public function test_user_endpoint_masks_the_national_code_like_me(): void
     {
         ['user' => $user] = $this->createUserWithUnit(role: 'user');
 
         $token = $this->loginAs($user)->json('token');
 
-        $this->apiGet('/api/user', $token)
-            ->assertOk()
-            ->assertJsonFragment(['n_code' => $user->n_code]);
+        $userResponse = $this->apiGet('/api/user', $token)->assertOk();
+        $meResponse = $this->apiGet('/api/me', $token)->assertOk();
 
-        $this->apiGet('/api/me', $token)
-            ->assertOk()
-            ->assertJsonMissing(['n_code' => $user->n_code]);
+        $this->assertNotSame($user->n_code, $userResponse->json('n_code'));
+        $this->assertMatchesRegularExpression('/^\d{3}\*{5}\d{2}$/', $userResponse->json('n_code'));
+        $this->assertSame($userResponse->json('n_code'), $meResponse->json('n_code'));
     }
 }

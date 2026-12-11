@@ -127,7 +127,8 @@ class UnitApiTest extends TestCase
 
         $response = $this->apiGet("/api/units/{$inaccessible->id}", $token);
 
-        $response->assertStatus(403);
+        // API audit: out-of-scope reads answer 404, not a 403 that confirms existence.
+        $response->assertNotFound();
     }
 
     public function test_admin_can_create_root_unit(): void
