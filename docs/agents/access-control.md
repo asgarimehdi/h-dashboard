@@ -98,6 +98,11 @@ The last-admin rule (#1663) sits **on top of** that ceiling and has **no** admin
 `pluck()` not `count()` — Postgres forbids the aggregate) and only fires when the write
 removes the role from its last holder.
 
+Deactivation also ends the account's **web** session (#2213): `users/index::delete()` bumps
+`session_epoch` and clears `remember_token` in the same transaction and **before** the soft delete,
+so `restore()` cannot revive a browser that was signed in when the account was disabled. The write
+must precede `delete()` — a save after the soft delete is scoped out and silently matches zero rows.
+
 The `admin` role is protected by **identity**, not by its permissions: it carries `role:admin`
 route access (the backup groups in `routes/web.php`) that no permission represents. A non-admin
 cannot assign it, edit it, rename it or delete it — and cannot create a role **named** `admin` or
