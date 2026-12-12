@@ -101,7 +101,7 @@ Route::post('/login', function (Request $request) {
     return response()->json([
         'token' => $newToken->plainTextToken,
         'abilities' => $abilities,
-        'expires_at' => $expiresAt?->toIso8601ZuluString(),
+        'expires_at' => $expiresAt?->toISOString(),
         'expires_in' => $expiresAt ? $expiration * 60 : null,
     ]);
 })->middleware('throttle:api-login')->name('api.login');
@@ -314,7 +314,7 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
 
         return response()->json([
             'token' => $newToken->plainTextToken,
-            'expires_at' => $newExpiresAt->toIso8601ZuluString(),
+            'expires_at' => $newExpiresAt->toISOString(),
             'expires_in' => $expiration * 60,
         ]);
     })->name('api.token.refresh');

@@ -8,6 +8,7 @@ use App\Models\HardwareAudit;
 use App\Models\Person;
 use App\Models\Unit;
 use App\Models\User;
+use App\Support\JalaliDateFormatter;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Session;
@@ -124,6 +125,37 @@ class HardwareAuditControllerTest extends TestCase
             ->assertJsonPath('data.id', $audit->id)
             ->assertJsonStructure(['data' => ['diff_summary', 'action_label', 'source_label']]);
         $this->assertIsArray($response->json('data.diff_summary'));
+    }
+
+    /**
+     * F07: audit `created_at` uses the canonical `toISOString()` wire format —
+     * UTC, `Z` suffix and microseconds. `created_at_jalali` is intentionally
+     * left untouched.
+     */
+    public function test_show_serializes_created_at_in_canonical_utc_microsecond_format(): void
+    {
+        $this->hardware->update(['cpu' => 'Intel i7']);
+        $audit = HardwareAudit::where('hardware_id', $this->hardware->id)
+            ->where('action', 'updated')
+            ->firstOrFail();
+
+        $token = $this->createTokenForUser($this->user, ['hardware:read']);
+        $response = $this->apiGet("/api/hardware/{$this->hardware->id}/audits/{$audit->id}", $token)
+            ->assertOk();
+
+        $createdAt = (string) $response->json('data.created_at');
+
+        $this->assertMatchesRegularExpression(
+            '/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/',
+            $createdAt,
+        );
+        $this->assertSame($audit->created_at->toISOString(), $createdAt);
+
+        // F07 scope: the Jalali presentation field must not change.
+        $this->assertSame(
+            JalaliDateFormatter::format($audit->created_at, 'Y/m/d H:i:s', null),
+            $response->json('data.created_at_jalali'),
+        );
     }
 
     public function test_index_omits_operator_ip_and_user_agent(): void

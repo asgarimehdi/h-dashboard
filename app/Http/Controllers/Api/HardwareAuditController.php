@@ -417,7 +417,7 @@ class HardwareAuditController extends Controller
             'source' => $audit->source,
             'source_label' => $this->getSourceLabel($audit->source),
             'changes' => $audit->changes,
-            'created_at' => $audit->created_at?->toIso8601String(),
+            'created_at' => $audit->created_at?->toISOString(),
             'created_at_jalali' => JalaliDateFormatter::format($audit->created_at, 'Y/m/d H:i:s', null),
             'user' => $audit->user ? [
                 'id' => $audit->user->id,

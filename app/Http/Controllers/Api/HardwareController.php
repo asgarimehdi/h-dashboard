@@ -78,8 +78,8 @@ class HardwareController extends Controller
             'comments' => $hardware->comments,
             'mark' => (bool) $hardware->mark,
             'clean_at' => $hardware->clean_at?->format('Y-m-d'),
-            'created_at' => $hardware->created_at?->toIso8601String(),
-            'updated_at' => $hardware->updated_at?->toIso8601String(),
+            'created_at' => $hardware->created_at?->toISOString(),
+            'updated_at' => $hardware->updated_at?->toISOString(),
             'person' => $hardware->relationLoaded('person') && $hardware->person ? [
                 'n_code' => $hardware->person->n_code,
                 'name' => trim($hardware->person->f_name.' '.$hardware->person->l_name),

@@ -264,6 +264,40 @@ class HardwareApiTest extends TestCase
             ->assertJsonPath('data.person.unit', $unit->name);
     }
 
+    /**
+     * F07: timestamps use the canonical `toISOString()` wire format — UTC,
+     * `Z` suffix and microseconds — while `clean_at` stays date-only.
+     */
+    public function test_show_uses_canonical_timestamps_and_keeps_clean_at_date_only(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['manage_hardware']);
+        $person = Person::first();
+        $hardware = Hardware::create([
+            'n_code' => $person->n_code,
+            'pc_name' => 'PC-F07-TIMESTAMPS',
+            'clean_at' => '2026-02-08',
+        ]);
+
+        $token = $this->createApiToken($user, ['hardware:read']);
+        $response = $this->apiGet("/api/hardware/{$hardware->id}", $token)->assertOk();
+
+        $createdAt = (string) $response->json('data.created_at');
+        $updatedAt = (string) $response->json('data.updated_at');
+
+        $this->assertMatchesRegularExpression(
+            '/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/',
+            $createdAt,
+        );
+        $this->assertMatchesRegularExpression(
+            '/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/',
+            $updatedAt,
+        );
+        $this->assertSame($hardware->created_at->toISOString(), $createdAt);
+        $this->assertSame($hardware->updated_at->toISOString(), $updatedAt);
+
+        $this->assertSame('2026-02-08', $response->json('data.clean_at'));
+    }
+
     public function test_user_gets_404_for_hardware_outside_scope(): void
     {
         ['user' => $user] = $this->createUserWithUnit(['manage_hardware']);
