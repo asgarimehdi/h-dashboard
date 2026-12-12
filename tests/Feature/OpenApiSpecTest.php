@@ -105,6 +105,26 @@ class OpenApiSpecTest extends TestCase
         return $normalized ?? $path;
     }
 
+    /**
+     * The documented query-parameter names of a GET operation, sorted.
+     *
+     * @return list<string>
+     */
+    private function queryParameterNames(string $path): array
+    {
+        $names = [];
+
+        foreach ($this->paths()[$path]['get']['parameters'] ?? [] as $parameter) {
+            if (is_array($parameter) && ($parameter['in'] ?? null) === 'query') {
+                $names[] = (string) $parameter['name'];
+            }
+        }
+
+        sort($names);
+
+        return $names;
+    }
+
     public function test_the_committed_document_is_openapi_31_and_host_independent(): void
     {
         $spec = $this->spec();
@@ -314,6 +334,83 @@ class OpenApiSpecTest extends TestCase
         $export = $paths['/hardware/{hardware}/audits/export']['get']['responses']['200']['content'] ?? [];
         $this->assertArrayHasKey('text/csv', $export);
         $this->assertArrayHasKey('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', $export);
+    }
+
+    public function test_notification_unread_count_documents_the_bodyless_304_response(): void
+    {
+        $paths = $this->paths();
+
+        $responses = $paths['/notifications/unread-count']['get']['responses'] ?? [];
+
+        $this->assertArrayHasKey('304', $responses, 'GET /notifications/unread-count must document its 304 response.');
+
+        $notModified = $responses['304'];
+        $this->assertIsArray($notModified);
+        $this->assertArrayNotHasKey('content', $notModified, 'A 304 response carries no body.');
+        $this->assertNotSame('', $notModified['description'] ?? '', 'The 304 response needs a description.');
+
+        // 200 still documents the `count` payload the controller returns.
+        $this->assertSame(
+            'integer',
+            $responses['200']['content']['application/json']['schema']['properties']['count']['type'] ?? null,
+        );
+
+        // The paginated list endpoint is a different operation and never 304s.
+        $this->assertArrayNotHasKey('304', $paths['/notifications']['get']['responses'] ?? []);
+    }
+
+    public function test_gis_endpoints_document_only_the_query_parameters_they_apply(): void
+    {
+        $expected = [
+            '/gis/units' => ['bbox'],
+            '/gis/hardware' => ['bbox', 'mark', 'shutdown', 'type'],
+            '/gis/tickets' => ['bbox', 'priority', 'status'],
+            '/gis/stats' => ['bbox'],
+            '/gis/clusters' => ['bbox', 'zoom'],
+        ];
+
+        foreach ($expected as $path => $names) {
+            sort($names);
+
+            $this->assertSame(
+                $names,
+                $this->queryParameterNames($path),
+                "{$path} must document exactly the query parameters it applies.",
+            );
+        }
+
+        // `bbox` is correct on every endpoint; `zoom` remains documented only
+        // on the clustering endpoint that reads it.
+        foreach (['/gis/units', '/gis/hardware', '/gis/tickets', '/gis/stats', '/gis/clusters'] as $path) {
+            $this->assertContains('bbox', $this->queryParameterNames($path));
+        }
+
+        $this->assertContains('zoom', $this->queryParameterNames('/gis/clusters'));
+        $this->assertNotContains('zoom', $this->queryParameterNames('/gis/units'));
+    }
+
+    public function test_hr_personnel_path_parameter_matches_the_route(): void
+    {
+        $paths = $this->paths();
+
+        $this->assertArrayHasKey('/hr/personnel/{n_code}', $paths);
+        $this->assertArrayNotHasKey('/hr/personnel/{nCode}', $paths, 'The path parameter must use the route name `n_code`.');
+
+        $pathParameters = [];
+        foreach ($paths['/hr/personnel/{n_code}']['get']['parameters'] ?? [] as $parameter) {
+            if (is_array($parameter) && ($parameter['in'] ?? null) === 'path') {
+                $pathParameters[] = $parameter;
+            }
+        }
+
+        $this->assertCount(1, $pathParameters);
+        $this->assertSame('n_code', $pathParameters[0]['name'] ?? null);
+
+        $route = collect(app('router')->getRoutes()->getRoutes())
+            ->first(fn ($route): bool => $route->uri() === 'api/hr/personnel/{n_code}');
+
+        $this->assertNotNull($route, 'The documented path must match a real route.');
+        $this->assertContains('n_code', $route->parameterNames());
     }
 
     public function test_only_the_json_document_route_is_exposed(): void

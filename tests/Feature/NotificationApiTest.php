@@ -306,9 +306,14 @@ class NotificationApiTest extends TestCase
         $this->assertNotEmpty($etag);
         $this->assertStringContainsString('private', (string) $response->headers->get('Cache-Control'));
 
-        $this->actingAs($user)
-            ->getJson('/api/notifications/unread-count', ['If-None-Match' => $etag])
-            ->assertStatus(304);
+        $notModified = $this->actingAs($user)
+            ->getJson('/api/notifications/unread-count', ['If-None-Match' => $etag]);
+
+        // The OpenAPI contract documents a bodyless 304; assert the runtime
+        // response matches it (Symfony drops the body and keeps the validator).
+        $notModified->assertStatus(304);
+        $this->assertSame('', $notModified->getContent());
+        $this->assertSame($etag, $notModified->headers->get('ETag'));
     }
 
     public function test_unread_count_etag_changes_when_a_new_notification_arrives_with_the_same_count(): void

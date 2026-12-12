@@ -34,6 +34,27 @@ use Dedoc\Scramble\Support\Generator\Types\StringType;
  */
 final class ApiContractTransformer implements DocumentTransformer
 {
+    /**
+     * The query parameters each GIS endpoint actually applies.
+     *
+     * Every GIS action type-hints the same `GisRequest`, so Scramble emits the
+     * union of that request's validation rules on all of them. The controller
+     * only reads a subset per action: `units`/`stats` filter by `bbox` only,
+     * `hardware` adds `type`/`shutdown`/`mark`, `tickets` adds
+     * `priority`/`status`, and `clusters` uses `zoom`+`bbox`. The shared request
+     * keeps validating the union at runtime (unchanged); the documented
+     * contract lists exactly the parameters that change the response.
+     *
+     * @var array<string, list<string>>
+     */
+    private const GIS_QUERY_PARAMETERS = [
+        'gis/units' => ['bbox'],
+        'gis/hardware' => ['bbox', 'type', 'shutdown', 'mark'],
+        'gis/tickets' => ['bbox', 'priority', 'status'],
+        'gis/stats' => ['bbox'],
+        'gis/clusters' => ['bbox', 'zoom'],
+    ];
+
     public function handle(OpenApi $document, OpenApiContext $context): void
     {
         $components = $document->components;
@@ -144,8 +165,18 @@ final class ApiContractTransformer implements DocumentTransformer
             $responses['422'] = new Reference('responses', 'ValidationError', $components);
         }
 
+        // `GET /notifications/unread-count` answers a matching `If-None-Match`
+        // with a bodyless 304 (Symfony's `isNotModified`); Scramble cannot infer
+        // it from the controller. It belongs to this endpoint only — the
+        // paginated `GET /notifications` list never replies 304.
+        if ($operation->method === 'get' && ltrim($path, '/') === 'notifications/unread-count') {
+            $responses['304'] = Response::make(304)
+                ->setDescription('Not Modified — the `If-None-Match` validator still matches the caller\'s unread set, so no body is returned.');
+        }
+
         $operation->responses = array_values($responses);
 
+        $this->restrictGisQueryParameters($operation, $path);
         $this->documentBinaryDownloads($operation, $path);
         $this->pinZabbixItemIdSchemas($operation, $path);
         $this->pinLoginAbilitiesSchema($operation, $path);
@@ -256,6 +287,33 @@ final class ApiContractTransformer implements DocumentTransformer
         }
 
         return false;
+    }
+
+    /**
+     * Drop the query parameters a GIS action validates but never applies.
+     *
+     * The allowed parameters keep the schema Scramble inferred from
+     * `GisRequest` (`bbox`, `zoom`, …), so only the not-applied ones are
+     * removed; runtime validation is untouched.
+     */
+    private function restrictGisQueryParameters(Operation $operation, string $path): void
+    {
+        if ($operation->method !== 'get') {
+            return;
+        }
+
+        $allowed = self::GIS_QUERY_PARAMETERS[ltrim($path, '/')] ?? null;
+
+        if ($allowed === null) {
+            return;
+        }
+
+        $operation->parameters = array_values(array_filter(
+            $operation->parameters,
+            fn ($parameter): bool => ! $parameter instanceof Parameter
+                || $parameter->in !== 'query'
+                || in_array($parameter->name, $allowed, true),
+        ));
     }
 
     /**

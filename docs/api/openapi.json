@@ -774,86 +774,6 @@
                 ],
                 "parameters": [
                     {
-                        "name": "zoom",
-                        "in": "query",
-                        "description": "#1805 \u2014 same 0..22 contract as DiseaseMapRequest; out-of-range\nmust be a 422, not a 500 from pow()/raw SQL.",
-                        "schema": {
-                            "type": [
-                                "integer",
-                                "null"
-                            ],
-                            "minimum": 0,
-                            "maximum": 22
-                        }
-                    },
-                    {
-                        "name": "shutdown",
-                        "in": "query",
-                        "description": "#2080 \u2014 a bad value used to be a silent 200 with the wrong\nfilter applied (filter_var maps anything unknown to false).",
-                        "schema": {
-                            "type": [
-                                "boolean",
-                                "null"
-                            ]
-                        }
-                    },
-                    {
-                        "name": "mark",
-                        "in": "query",
-                        "schema": {
-                            "type": [
-                                "boolean",
-                                "null"
-                            ]
-                        }
-                    },
-                    {
-                        "name": "type",
-                        "in": "query",
-                        "description": "#1811: `type` (hardware) and `priority`/`status` (tickets) are\npassed to a `string` normaliser or a typed `where()`. An array\nvalue must be a 422 instead of a TypeError/coerced 200. #2109: `type` is free text, so it is capped at the column width;\n`priority`/`status` share the ticket vocabulary with\n`/api/tickets` so an unknown value is a 422 instead of a cached\nempty collection.",
-                        "schema": {
-                            "type": [
-                                "string",
-                                "null"
-                            ],
-                            "maxLength": 255
-                        }
-                    },
-                    {
-                        "name": "priority",
-                        "in": "query",
-                        "schema": {
-                            "type": [
-                                "string",
-                                "null"
-                            ],
-                            "enum": [
-                                "low",
-                                "normal",
-                                "urgent",
-                                null
-                            ]
-                        }
-                    },
-                    {
-                        "name": "status",
-                        "in": "query",
-                        "schema": {
-                            "type": [
-                                "string",
-                                "null"
-                            ],
-                            "enum": [
-                                "created",
-                                "forwarded",
-                                "accepted",
-                                "completed",
-                                "rejected",
-                                null
-                            ]
-                        }
-                    },
-                    {
                         "name": "bbox",
                         "in": "query",
                         "schema": {
@@ -1024,19 +944,6 @@
                 ],
                 "parameters": [
                     {
-                        "name": "zoom",
-                        "in": "query",
-                        "description": "#1805 \u2014 same 0..22 contract as DiseaseMapRequest; out-of-range\nmust be a 422, not a 500 from pow()/raw SQL.",
-                        "schema": {
-                            "type": [
-                                "integer",
-                                "null"
-                            ],
-                            "minimum": 0,
-                            "maximum": 22
-                        }
-                    },
-                    {
                         "name": "shutdown",
                         "in": "query",
                         "description": "#2080 \u2014 a bad value used to be a silent 200 with the wrong\nfilter applied (filter_var maps anything unknown to false).",
@@ -1067,40 +974,6 @@
                                 "null"
                             ],
                             "maxLength": 255
-                        }
-                    },
-                    {
-                        "name": "priority",
-                        "in": "query",
-                        "schema": {
-                            "type": [
-                                "string",
-                                "null"
-                            ],
-                            "enum": [
-                                "low",
-                                "normal",
-                                "urgent",
-                                null
-                            ]
-                        }
-                    },
-                    {
-                        "name": "status",
-                        "in": "query",
-                        "schema": {
-                            "type": [
-                                "string",
-                                "null"
-                            ],
-                            "enum": [
-                                "created",
-                                "forwarded",
-                                "accepted",
-                                "completed",
-                                "rejected",
-                                null
-                            ]
                         }
                     },
                     {
@@ -1309,52 +1182,6 @@
                     "Gis"
                 ],
                 "parameters": [
-                    {
-                        "name": "zoom",
-                        "in": "query",
-                        "description": "#1805 \u2014 same 0..22 contract as DiseaseMapRequest; out-of-range\nmust be a 422, not a 500 from pow()/raw SQL.",
-                        "schema": {
-                            "type": [
-                                "integer",
-                                "null"
-                            ],
-                            "minimum": 0,
-                            "maximum": 22
-                        }
-                    },
-                    {
-                        "name": "shutdown",
-                        "in": "query",
-                        "description": "#2080 \u2014 a bad value used to be a silent 200 with the wrong\nfilter applied (filter_var maps anything unknown to false).",
-                        "schema": {
-                            "type": [
-                                "boolean",
-                                "null"
-                            ]
-                        }
-                    },
-                    {
-                        "name": "mark",
-                        "in": "query",
-                        "schema": {
-                            "type": [
-                                "boolean",
-                                "null"
-                            ]
-                        }
-                    },
-                    {
-                        "name": "type",
-                        "in": "query",
-                        "description": "#1811: `type` (hardware) and `priority`/`status` (tickets) are\npassed to a `string` normaliser or a typed `where()`. An array\nvalue must be a 422 instead of a TypeError/coerced 200. #2109: `type` is free text, so it is capped at the column width;\n`priority`/`status` share the ticket vocabulary with\n`/api/tickets` so an unknown value is a 422 instead of a cached\nempty collection.",
-                        "schema": {
-                            "type": [
-                                "string",
-                                "null"
-                            ],
-                            "maxLength": 255
-                        }
-                    },
                     {
                         "name": "priority",
                         "in": "query",
@@ -1567,86 +1394,6 @@
                 ],
                 "parameters": [
                     {
-                        "name": "zoom",
-                        "in": "query",
-                        "description": "#1805 \u2014 same 0..22 contract as DiseaseMapRequest; out-of-range\nmust be a 422, not a 500 from pow()/raw SQL.",
-                        "schema": {
-                            "type": [
-                                "integer",
-                                "null"
-                            ],
-                            "minimum": 0,
-                            "maximum": 22
-                        }
-                    },
-                    {
-                        "name": "shutdown",
-                        "in": "query",
-                        "description": "#2080 \u2014 a bad value used to be a silent 200 with the wrong\nfilter applied (filter_var maps anything unknown to false).",
-                        "schema": {
-                            "type": [
-                                "boolean",
-                                "null"
-                            ]
-                        }
-                    },
-                    {
-                        "name": "mark",
-                        "in": "query",
-                        "schema": {
-                            "type": [
-                                "boolean",
-                                "null"
-                            ]
-                        }
-                    },
-                    {
-                        "name": "type",
-                        "in": "query",
-                        "description": "#1811: `type` (hardware) and `priority`/`status` (tickets) are\npassed to a `string` normaliser or a typed `where()`. An array\nvalue must be a 422 instead of a TypeError/coerced 200. #2109: `type` is free text, so it is capped at the column width;\n`priority`/`status` share the ticket vocabulary with\n`/api/tickets` so an unknown value is a 422 instead of a cached\nempty collection.",
-                        "schema": {
-                            "type": [
-                                "string",
-                                "null"
-                            ],
-                            "maxLength": 255
-                        }
-                    },
-                    {
-                        "name": "priority",
-                        "in": "query",
-                        "schema": {
-                            "type": [
-                                "string",
-                                "null"
-                            ],
-                            "enum": [
-                                "low",
-                                "normal",
-                                "urgent",
-                                null
-                            ]
-                        }
-                    },
-                    {
-                        "name": "status",
-                        "in": "query",
-                        "schema": {
-                            "type": [
-                                "string",
-                                "null"
-                            ],
-                            "enum": [
-                                "created",
-                                "forwarded",
-                                "accepted",
-                                "completed",
-                                "rejected",
-                                null
-                            ]
-                        }
-                    },
-                    {
                         "name": "bbox",
                         "in": "query",
                         "schema": {
@@ -1745,73 +1492,6 @@
                             ],
                             "minimum": 0,
                             "maximum": 22
-                        }
-                    },
-                    {
-                        "name": "shutdown",
-                        "in": "query",
-                        "description": "#2080 \u2014 a bad value used to be a silent 200 with the wrong\nfilter applied (filter_var maps anything unknown to false).",
-                        "schema": {
-                            "type": [
-                                "boolean",
-                                "null"
-                            ]
-                        }
-                    },
-                    {
-                        "name": "mark",
-                        "in": "query",
-                        "schema": {
-                            "type": [
-                                "boolean",
-                                "null"
-                            ]
-                        }
-                    },
-                    {
-                        "name": "type",
-                        "in": "query",
-                        "description": "#1811: `type` (hardware) and `priority`/`status` (tickets) are\npassed to a `string` normaliser or a typed `where()`. An array\nvalue must be a 422 instead of a TypeError/coerced 200. #2109: `type` is free text, so it is capped at the column width;\n`priority`/`status` share the ticket vocabulary with\n`/api/tickets` so an unknown value is a 422 instead of a cached\nempty collection.",
-                        "schema": {
-                            "type": [
-                                "string",
-                                "null"
-                            ],
-                            "maxLength": 255
-                        }
-                    },
-                    {
-                        "name": "priority",
-                        "in": "query",
-                        "schema": {
-                            "type": [
-                                "string",
-                                "null"
-                            ],
-                            "enum": [
-                                "low",
-                                "normal",
-                                "urgent",
-                                null
-                            ]
-                        }
-                    },
-                    {
-                        "name": "status",
-                        "in": "query",
-                        "schema": {
-                            "type": [
-                                "string",
-                                "null"
-                            ],
-                            "enum": [
-                                "created",
-                                "forwarded",
-                                "accepted",
-                                "completed",
-                                "rejected",
-                                null
-                            ]
                         }
                     },
                     {
@@ -5010,7 +4690,7 @@
                 ]
             }
         },
-        "/hr/personnel/{nCode}": {
+        "/hr/personnel/{n_code}": {
             "get": {
                 "operationId": "hrStats.personDetail",
                 "description": "Token ability: `hr:read`. Required permission: `view_hr_dashboard`.",
@@ -5020,7 +4700,7 @@
                 ],
                 "parameters": [
                     {
-                        "name": "nCode",
+                        "name": "n_code",
                         "in": "path",
                         "required": true,
                         "schema": {
@@ -5581,6 +5261,9 @@
                     },
                     "403": {
                         "$ref": "#/components/responses/Forbidden"
+                    },
+                    "304": {
+                        "description": "Not Modified \u2014 the `If-None-Match` validator still matches the caller's unread set, so no body is returned."
                     }
                 },
                 "x-required-abilities": [
