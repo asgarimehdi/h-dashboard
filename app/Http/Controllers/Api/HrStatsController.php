@@ -255,14 +255,14 @@ class HrStatsController extends Controller
      *
      * @response array{data: Person}
      */
-    public function personDetail(UnitScopedRequest $request, string $nCode): JsonResponse
+    public function personDetail(UnitScopedRequest $request, string $n_code): JsonResponse
     {
         $accessibleIds = $request->accessibleIds();
 
         $person = Person::query()
             ->select($this->personColumns($request))
             ->with(['unit:id,name', 'semat:id,name', 'tahsil:id,name', 'estekhdam:id,name', 'radif:id,name'])
-            ->where('n_code', $nCode)
+            ->where('n_code', $n_code)
             ->first();
 
         if (! $person || ! in_array($person->u_id, $accessibleIds)) {
