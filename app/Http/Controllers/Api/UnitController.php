@@ -8,6 +8,7 @@ use App\Models\Unit;
 use App\Models\UnitType;
 use App\Models\UnitTypeRelationship;
 use App\Rules\PerPage;
+use App\Rules\StrictInteger;
 use App\Services\AccessService;
 use App\Services\UnitDeletionService;
 use App\Support\RegionScope;
@@ -91,16 +92,17 @@ class UnitController extends Controller
 
     public function store(UnitScopedRequest $request): JsonResponse
     {
-        // #2192: `integer` must precede `exists` on every numeric FK column —
-        // the raw value otherwise reaches the verifier and PostgreSQL raises
-        // `22P02`, answered as a 500. `bail` is not the mechanism; it only
-        // keeps the 422 to a single message (same shape as #2173).
+        // #2192 + #2218: `StrictInteger` must precede `exists` on every numeric
+        // FK column — the raw value otherwise reaches the verifier and
+        // PostgreSQL raises `22P02`, answered as a 500; and plain `integer`
+        // accepts `true`, which then matches row 1. `bail` is not the
+        // mechanism; it only keeps the 422 to a single message (#2173).
         $validated = $request->validate([
             'name' => 'required|string|max:255',
             'description' => 'nullable|string|max:20000',
-            'region_id' => 'bail|nullable|integer|exists:regions,id',
-            'parent_id' => 'bail|nullable|integer|exists:units,id',
-            'unit_type_id' => 'bail|required|integer|exists:unit_types,id',
+            'region_id' => ['bail', 'nullable', new StrictInteger, 'exists:regions,id'],
+            'parent_id' => ['bail', 'nullable', new StrictInteger, 'exists:units,id'],
+            'unit_type_id' => ['bail', 'required', new StrictInteger, 'exists:unit_types,id'],
             'lat' => 'nullable|numeric|between:-90,90',
             'lng' => 'nullable|numeric|between:-180,180',
         ]);
@@ -110,7 +112,10 @@ class UnitController extends Controller
         // (#2111).
         $accessibleIds = $request->accessibleIds();
 
-        if (! empty($validated['parent_id']) && ! in_array($validated['parent_id'], $accessibleIds)) {
+        // #2218: strict int comparison (defence in depth, same behaviour for
+        // valid int/integer-string payloads).
+        if (! empty($validated['parent_id'])
+            && ! in_array((int) $validated['parent_id'], array_map('intval', $accessibleIds), true)) {
             return response()->json(['message' => 'Parent unit not accessible.'], 403);
         }
 
@@ -181,13 +186,13 @@ class UnitController extends Controller
             return response()->json(['message' => 'Unit not accessible.'], 403);
         }
 
-        // #2192: same `integer`-before-`exists` rule as store().
+        // #2192 + #2218: same strict integer-before-exists rule as store().
         $validated = $request->validate([
             'name' => 'sometimes|required|string|max:255',
             'description' => 'nullable|string|max:20000',
-            'region_id' => 'bail|nullable|integer|exists:regions,id',
-            'parent_id' => 'bail|nullable|integer|exists:units,id',
-            'unit_type_id' => 'bail|sometimes|required|integer|exists:unit_types,id',
+            'region_id' => ['bail', 'nullable', new StrictInteger, 'exists:regions,id'],
+            'parent_id' => ['bail', 'nullable', new StrictInteger, 'exists:units,id'],
+            'unit_type_id' => ['bail', 'sometimes', 'required', new StrictInteger, 'exists:unit_types,id'],
             'lat' => 'nullable|numeric|between:-90,90',
             'lng' => 'nullable|numeric|between:-180,180',
         ]);
@@ -196,7 +201,9 @@ class UnitController extends Controller
         // region half was missing while this comment claimed it ran).
         $accessibleIds = $request->accessibleIds();
 
-        if (! empty($validated['parent_id']) && ! in_array($validated['parent_id'], $accessibleIds)) {
+        // #2218: strict int comparison (defence in depth).
+        if (! empty($validated['parent_id'])
+            && ! in_array((int) $validated['parent_id'], array_map('intval', $accessibleIds), true)) {
             return response()->json(['message' => 'Parent unit not accessible.'], 403);
         }
 

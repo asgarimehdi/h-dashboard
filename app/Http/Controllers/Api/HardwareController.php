@@ -7,6 +7,7 @@ use App\Http\Requests\UnitScopedRequest;
 use App\Models\Hardware;
 use App\Models\Person;
 use App\Rules\PerPage;
+use App\Rules\StrictInteger;
 use App\Services\CacheInvalidationServiceInterface;
 use App\Services\HardwareBulkAuditWriter;
 use App\Support\HardwareAuditChange;
@@ -294,7 +295,9 @@ class HardwareController extends Controller
 
         $validated = $request->validate([
             'ids' => 'required|array',
-            'ids.*' => 'integer|exists:hardwares,id',
+            // #2218: `StrictInteger` rejects JSON booleans (`true` used to
+            // pass `integer` as id 1) while keeping the #2192 422 shape.
+            'ids.*' => [new StrictInteger, 'exists:hardwares,id'],
             'mark' => 'required|boolean',
         ]);
 
@@ -374,7 +377,8 @@ class HardwareController extends Controller
 
         $validated = $request->validate([
             'ids' => 'required|array',
-            'ids.*' => 'integer|exists:hardwares,id',
+            // #2218: see bulkMark() — a boolean id is a 422, never row 1.
+            'ids.*' => [new StrictInteger, 'exists:hardwares,id'],
         ]);
 
         // #1670: `whereIn` collapses duplicates, so the count check must compare

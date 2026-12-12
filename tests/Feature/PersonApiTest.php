@@ -178,6 +178,63 @@ class PersonApiTest extends TestCase
     }
 
     /**
+     * #2218: `filter_var(true, FILTER_VALIDATE_INT)` returns `1`, so the raw
+     * `integer` rule accepts a JSON boolean; the loose `in_array(true, …)`
+     * scope check then matches ANY non-zero unit id and `Person::create()`
+     * binds `true` as the bigint `1`. Unit 1 is deliberately out of scope.
+     */
+    public function test_store_rejects_a_boolean_unit_id_with_422(): void
+    {
+        // Unit 1 exists (so post-fix 422 is the type rejection, not `exists`)
+        // but is outside the actor's scope: only the unit created below is
+        // accessible.
+        Unit::factory()->create(['id' => 1]);
+        $this->resyncSequence('units');
+
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['manage_personnel']);
+        $this->assertNotSame(1, $unit->id);
+
+        $existing = Person::where('u_id', $unit->id)->firstOrFail();
+        $token = $this->createApiToken($user, ['persons:read', 'persons:write']);
+
+        $this->apiPost('/api/persons', [
+            'n_code' => '2218000001',
+            'f_name' => 'John',
+            'l_name' => 'Doe',
+            't_id' => $existing->t_id,
+            'e_id' => $existing->e_id,
+            's_id' => $existing->s_id,
+            'r_id' => $existing->r_id,
+            'u_id' => true,
+        ], $token)->assertStatus(422)
+            ->assertJsonValidationErrors('u_id');
+
+        $this->assertDatabaseMissing('persons', ['n_code' => '2218000001']);
+    }
+
+    /**
+     * #2218: the update path shares the same hole — a boolean `u_id` passed
+     * validation and the loose scope check, moving the person into unit 1.
+     */
+    public function test_update_rejects_a_boolean_unit_id_with_422(): void
+    {
+        Unit::factory()->create(['id' => 1]);
+        $this->resyncSequence('units');
+
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['manage_personnel']);
+        $this->assertNotSame(1, $unit->id);
+
+        $person = Person::where('u_id', $unit->id)->firstOrFail();
+        $token = $this->createApiToken($user, ['persons:read', 'persons:write']);
+
+        $this->apiPut("/api/persons/{$person->n_code}", ['u_id' => true], $token)
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('u_id');
+
+        $this->assertSame($unit->id, $person->fresh()->u_id);
+    }
+
+    /**
      * #1896: an API transfer must move the linked user's primary unit too.
      *
      * `persons.u_id` and `user_units.is_primary` are one invariant; before the

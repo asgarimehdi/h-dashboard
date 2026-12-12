@@ -142,7 +142,9 @@ class PersonController extends Controller
 
         $accessibleIds = $request->accessibleIds();
 
-        if (! in_array($validated['u_id'], $accessibleIds)) {
+        // #2218 defence in depth: ints, strictly. A raw boolean used to match
+        // any non-zero id here even if validation ever let it through.
+        if (! in_array((int) $validated['u_id'], array_map('intval', $accessibleIds), true)) {
             return response()->json(['message' => 'Unit not accessible.'], 403);
         }
 
@@ -181,7 +183,8 @@ class PersonController extends Controller
         // disclosure through differential error responses (403 vs 422).
         $validated = $request->validate(PersonRules::apiRules(required: false));
 
-        if (isset($validated['u_id']) && ! in_array($validated['u_id'], $accessibleIds)) {
+        if (isset($validated['u_id'])
+            && ! in_array((int) $validated['u_id'], array_map('intval', $accessibleIds), true)) {
             return response()->json(['message' => 'Unit not accessible.'], 403);
         }
 

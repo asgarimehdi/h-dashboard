@@ -10,6 +10,7 @@ use App\Models\Todo;
 use App\Models\Unit;
 use App\Models\UnitPopulation;
 use App\Models\UnitType;
+use App\Models\UnitTypeRelationship;
 use App\Models\User;
 use App\Services\CacheInvalidationServiceInterface;
 use App\Support\RoleGuard;
@@ -210,6 +211,76 @@ class UnitApiTest extends TestCase
         }
 
         $this->assertSame($unit->unit_type_id, $unit->fresh()->unit_type_id);
+    }
+
+    /**
+     * #2218: a JSON `true` passes `integer` (`filter_var(true) === 1`) and the
+     * loose parent-scope `in_array`, so the unit was filed under out-of-scope
+     * unit 1 — or, worse, moved there on update.
+     */
+    public function test_store_rejects_a_boolean_parent_id_with_422(): void
+    {
+        $this->seedRootUnitType();
+        UnitTypeRelationship::create([
+            'child_unit_type_id' => UnitType::ROOT_ID,
+            'allowed_parent_unit_type_id' => UnitType::ROOT_ID,
+        ]);
+        // Unit 1 exists and is the allowed parent type, but is out of scope.
+        Unit::factory()->create(['id' => 1, 'unit_type_id' => UnitType::ROOT_ID]);
+        $this->resyncSequence('units');
+
+        ['user' => $user] = $this->createUserWithUnit(['organization']);
+        $token = $this->createApiToken($user, ['units:read', 'units:write']);
+
+        $this->apiPost('/api/units', [
+            'name' => 'Unit-bool-parent',
+            'unit_type_id' => UnitType::ROOT_ID,
+            'parent_id' => true,
+        ], $token)->assertStatus(422)
+            ->assertJsonValidationErrors('parent_id');
+
+        $this->assertDatabaseMissing('units', ['name' => 'Unit-bool-parent']);
+    }
+
+    public function test_store_rejects_a_boolean_region_id_with_422(): void
+    {
+        $this->seedRootUnitType();
+        DB::table('regions')->insert([
+            'id' => 1,
+            'name' => 'Region-1',
+            'type' => 'province',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $this->resyncSequence('regions');
+
+        ['user' => $user] = $this->createUserWithUnit(['organization']);
+        $token = $this->createApiToken($user, ['units:read', 'units:write']);
+
+        $this->apiPost('/api/units', [
+            'name' => 'Unit-bool-region',
+            'unit_type_id' => UnitType::ROOT_ID,
+            'region_id' => true,
+        ], $token)->assertStatus(422)
+            ->assertJsonValidationErrors('region_id');
+
+        $this->assertDatabaseMissing('units', ['name' => 'Unit-bool-region']);
+    }
+
+    public function test_update_rejects_a_boolean_parent_id_with_422(): void
+    {
+        Unit::factory()->create(['id' => 1]);
+        $this->resyncSequence('units');
+
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['organization']);
+        $this->assertNotSame(1, $unit->id);
+        $token = $this->createApiToken($user, ['units:read', 'units:write']);
+
+        $this->apiPut("/api/units/{$unit->id}", ['parent_id' => true], $token)
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('parent_id');
+
+        $this->assertNull($unit->fresh()->parent_id);
     }
 
     public function test_user_can_update_accessible_unit(): void

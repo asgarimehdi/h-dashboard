@@ -12,6 +12,7 @@ use App\Models\TicketComment;
 use App\Models\TicketCommentReaction;
 use App\Models\User;
 use App\Rules\PerPage;
+use App\Rules\StrictInteger;
 use App\Support\ActorLabel;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\DB;
@@ -127,12 +128,13 @@ class TicketCommentController extends Controller
             return response()->json(['message' => 'Ticket not accessible.'], 403);
         }
 
-        // #2192: `integer` before `exists` (non-numeric values used to 500).
+        // #2192 + #2218: `StrictInteger` before `exists` (non-numeric values
+        // used to 500; plain `integer` also accepted a JSON `true` as id 1).
         // Keep the note above `validate()`: Scramble exports a comment sitting
         // on a rule array as that field's OpenAPI description.
         $validated = $request->validate([
             'body' => 'required|string|max:10000',
-            'parent_id' => 'bail|nullable|integer|exists:ticket_comments,id',
+            'parent_id' => ['bail', 'nullable', new StrictInteger, 'exists:ticket_comments,id'],
         ]);
 
         // If parent_id provided, verify it belongs to same ticket

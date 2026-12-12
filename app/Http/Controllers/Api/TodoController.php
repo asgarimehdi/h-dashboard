@@ -7,6 +7,7 @@ use App\Http\Requests\TodoIndexRequest;
 use App\Http\Requests\UnitScopedRequest;
 use App\Http\Resources\TodoResource;
 use App\Models\Todo;
+use App\Rules\StrictInteger;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -78,7 +79,8 @@ class TodoController extends Controller
 
     public function store(UnitScopedRequest $request): JsonResponse
     {
-        // #2192: `integer` before `exists` (non-numeric values used to 500).
+        // #2192 + #2218: `StrictInteger` keeps the non-numeric 422 and also
+        // rejects JSON booleans, which `integer` accepted as `1`.
         // Keep the note above `validate()`: Scramble exports a comment sitting
         // on a rule array as that field's OpenAPI description.
         $validated = $request->validate([
@@ -86,7 +88,7 @@ class TodoController extends Controller
             'start_at' => 'required|date',
             'end_at' => 'nullable|date|after_or_equal:start_at',
             'is_completed' => 'boolean',
-            'unit_id' => 'nullable|bail|integer|exists:units,id',
+            'unit_id' => ['nullable', 'bail', new StrictInteger, 'exists:units,id'],
         ]);
 
         $user = $request->user();
@@ -97,7 +99,9 @@ class TodoController extends Controller
         // rather than storing a null-unit todo (#249).
         $unitId = $validated['unit_id'] ?? $user->primaryUnit()?->id;
 
-        if (! $unitId || ! in_array($unitId, $request->accessibleIds())) {
+        // #2218 defence in depth: compare ints strictly, so a raw type that
+        // ever slips past validation cannot make the loose-match decision.
+        if (! $unitId || ! in_array((int) $unitId, array_map('intval', $request->accessibleIds()), true)) {
             return response()->json(['message' => 'Unauthorized to create todo in this unit.'], 403);
         }
 

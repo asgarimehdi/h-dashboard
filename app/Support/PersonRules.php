@@ -2,6 +2,7 @@
 
 namespace App\Support;
 
+use App\Rules\StrictInteger;
 use Illuminate\Support\Arr;
 
 /**
@@ -38,7 +39,7 @@ class PersonRules
      * Rules for `Api\PersonController::store()` / `update()`.
      *
      * @param  bool  $required  true = store, false = update (sometimes|required, no n_code)
-     * @return array<string, string>
+     * @return array<string, string|array<int, mixed>>
      */
     public static function apiRules(bool $required = true): array
     {
@@ -61,7 +62,7 @@ class PersonRules
      * silently — and `savePerson()` does not hold them at validation time.
      *
      * @param  int|null  $editingId  the record under edit, null on create
-     * @return array<string, string>
+     * @return array<string, string|array<int, mixed>>
      */
     public static function webRules(?int $editingId = null): array
     {
@@ -85,7 +86,7 @@ class PersonRules
      * the API and the web form enforce `size:10`, not `digits:10` and not a
      * checksum — see the ruling in #1866.
      *
-     * @return array<string, string>
+     * @return array<string, string|array<int, mixed>>
      */
     public static function importRules(): array
     {
@@ -95,23 +96,27 @@ class PersonRules
     }
 
     /**
-     * @return array<string, string>
+     * @return array<string, string|array<int, mixed>>
      */
     private static function commonRules(bool $required): array
     {
         $prefix = $required ? 'required' : 'sometimes|required';
+        $prefixRules = $required ? ['required'] : ['sometimes', 'required'];
 
-        // #2192: `integer` before `exists` on every numeric FK column —
-        // without it a non-numeric value reaches the verifier and PostgreSQL
-        // raises `22P02` (answered as 500 on both API and Livewire paths).
+        // #2192 + #2218: `integer` alone is not enough on a numeric FK — it
+        // accepts `true` (`filter_var(true) === 1`), so the raw value reached
+        // the verifier *and* the loose scope check. `StrictInteger` keeps the
+        // 500-free 422 from #2192 while rejecting booleans before `exists`.
+        $foreignId = static fn (string $table): array => ['bail', new StrictInteger, "exists:{$table},id"];
+
         return [
             'f_name' => $prefix.'|string|max:255',
             'l_name' => $prefix.'|string|max:255',
-            't_id' => $prefix.'|bail|integer|exists:tahsils,id',
-            'e_id' => $prefix.'|bail|integer|exists:estekhdams,id',
-            's_id' => $prefix.'|bail|integer|exists:semats,id',
-            'r_id' => $prefix.'|bail|integer|exists:radifs,id',
-            'u_id' => $prefix.'|bail|integer|exists:units,id',
+            't_id' => [...$prefixRules, ...$foreignId('tahsils')],
+            'e_id' => [...$prefixRules, ...$foreignId('estekhdams')],
+            's_id' => [...$prefixRules, ...$foreignId('semats')],
+            'r_id' => [...$prefixRules, ...$foreignId('radifs')],
+            'u_id' => [...$prefixRules, ...$foreignId('units')],
             // #738: free-text phone, optional, simple max length — no format
             // constraint (see the migration's docblock).
             'phone' => 'nullable|string|max:20',
