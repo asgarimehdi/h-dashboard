@@ -60,13 +60,24 @@ Route::post('/login', function (Request $request) {
     $expiresAt = $expiration > 0 ? now()->addMinutes($expiration) : null;
 
     // #1837: bound the live-token set per user. Mint first, then prune, so the
-    // token being returned can never be the one deleted.
+    // token being returned is never the one this transaction deletes.
     $cap = (int) config('sanctum.max_tokens_per_user', 10);
     if ($cap < 1) {
         $cap = 10; // blank/non-positive env value falls back to the default, never to "no cap"
     }
 
     $newToken = DB::transaction(function () use ($user, $abilities, $cap, $expiresAt) {
+        // #2224: serialise mint+prune per user on the same users-row lock
+        // `User::setPrimaryUnit()` takes. Without it two concurrent logins
+        // prune against the same committed set and both commit, leaving more
+        // than $cap live tokens — and one login's prune can delete the token
+        // the other just returned. Inside the transaction, before minting:
+        // a lock taken after createToken guarantees nothing.
+        DB::table('users')
+            ->where('id', $user->id)
+            ->lockForUpdate()
+            ->value('id');
+
         $newToken = $user->createToken('flutter-app', $abilities, $expiresAt);
 
         // Keep the new token + the newest ($cap - 1) older ACTIVE ones.
