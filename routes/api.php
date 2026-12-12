@@ -256,6 +256,17 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
         DB::beginTransaction();
 
         try {
+            // #2227: take the same users-row lock login takes (#2224) BEFORE
+            // locking the token row, so rotation and login's mint+prune
+            // serialise in the same `users → tokens` order. Without it the two
+            // paths still interleave: a concurrent login can prune against the
+            // pre-rotation set while this transaction mints outside its
+            // `id < L` cutoff, growing the live set past the cap.
+            DB::table('users')
+                ->where('id', $userId)
+                ->lockForUpdate()
+                ->value('id');
+
             $locked = DB::table('personal_access_tokens')
                 ->where('id', $tokenId)
                 ->lockForUpdate()
