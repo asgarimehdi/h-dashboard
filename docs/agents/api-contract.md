@@ -91,6 +91,11 @@ Additive pagination convention, owner-approved in #2211 (F03):
 - Notifications' `since` cursor mode is not a page sequence: it keeps
   `{data, meta: {next_since, has_more}}` (no `links`), and `per_page` sets the
   cursor window size.
+- Expired-cursor resync (`meta.resync = true`) is the one page sequence that
+  **drops** a query parameter from its links: the offending `since` is removed
+  (`appends($request->except('since'))`) while everything else, notably
+  `per_page`, is preserved. Re-sending the expired cursor would re-enter the
+  resync branch and replay page 1 forever.
 
 Intentional exceptions — do **not** wrap these in `data`:
 

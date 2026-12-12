@@ -293,6 +293,73 @@ class NotificationApiTest extends TestCase
         $response->assertJsonPath('meta.current_page', 1);
     }
 
+    public function test_expired_since_resync_links_drop_the_stale_cursor(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit();
+
+        $base = now()->subDays(10)->startOfSecond();
+        for ($i = 0; $i < 5; $i++) {
+            $this->makeNotification($user, $base->copy()->addMinutes($i), "n{$i}");
+        }
+
+        $response = $this->actingAs($user)->getJson(
+            '/api/notifications?since='.urlencode(now()->subDays(8)->toISOString()).'&per_page=2'
+        );
+
+        $response->assertOk()->assertJsonCount(2, 'data');
+        $response->assertJsonPath('meta.resync', true);
+        $response->assertJsonPath('meta.current_page', 1);
+        $response->assertJsonPath('meta.per_page', 2);
+        $response->assertJsonStructure([
+            'data',
+            'links' => ['first', 'last', 'prev', 'next'],
+            'meta' => ['current_page', 'last_page', 'per_page', 'total', 'resync'],
+        ]);
+
+        $next = $response->json('links.next');
+        $this->assertNotNull($next);
+
+        parse_str((string) parse_url($next, PHP_URL_QUERY), $nextQuery);
+        $this->assertArrayNotHasKey('since', $nextQuery);
+        $this->assertSame('2', (string) $nextQuery['per_page']);
+        $this->assertSame('2', (string) $nextQuery['page']);
+
+        $firstIds = collect($response->json('data'))->pluck('id')->all();
+
+        // Following the link must leave the resync branch and advance the page.
+        $nextUri = parse_url($next, PHP_URL_PATH).'?'.parse_url($next, PHP_URL_QUERY);
+        $second = $this->actingAs($user)->getJson($nextUri);
+        $second->assertOk()->assertJsonCount(2, 'data');
+        $second->assertJsonPath('meta.current_page', 2);
+        $second->assertJsonMissingPath('meta.resync');
+
+        $secondIds = collect($second->json('data'))->pluck('id')->all();
+        $this->assertNotSame($firstIds, $secondIds);
+        $this->assertEmpty(array_intersect($firstIds, $secondIds));
+    }
+
+    public function test_normal_since_cursor_keeps_its_own_contract(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit();
+
+        $base = now()->subMinutes(10)->startOfSecond();
+        $notifications = [];
+        for ($i = 0; $i < 4; $i++) {
+            $notifications[] = $this->makeNotification($user, $base->copy()->addSeconds($i), "n{$i}");
+        }
+
+        $response = $this->actingAs($user)->getJson(
+            '/api/notifications?since='.urlencode($base->toISOString()).'&per_page=2'
+        );
+
+        $response->assertOk()->assertJsonCount(2, 'data');
+        $response->assertJsonPath('meta.has_more', true);
+        $response->assertJsonStructure(['data', 'meta' => ['next_since', 'has_more']]);
+        $response->assertJsonMissingPath('meta.resync');
+        $response->assertJsonMissingPath('links');
+        $this->assertSame($notifications[0]->id, $response->json('data.0.id'));
+    }
+
     // ── unread-count ETag (issue #2141) ──────────────────────────────────
 
     public function test_unread_count_returns_private_etag_and_304_on_match(): void

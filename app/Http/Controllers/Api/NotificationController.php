@@ -55,7 +55,11 @@ class NotificationController extends Controller
             $notifications = Notification::where('user_id', $userId)
                 ->orderByDesc('created_at')
                 ->paginate($perPage)
-                ->withQueryString();
+                // The cursor is what triggered the resync, so it must not ride
+                // along on the generated page links: following `next` would
+                // re-enter this branch and replay page 1 forever. Everything
+                // else (notably `per_page`) is preserved.
+                ->appends($request->except('since'));
 
             return NotificationResource::collection($notifications)
                 ->additional(['meta' => ['resync' => true]]);
