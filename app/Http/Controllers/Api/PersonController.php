@@ -8,9 +8,11 @@ use App\Models\Hardware;
 use App\Models\Person;
 use App\Models\User;
 use App\Rules\PerPage;
+use App\Rules\StrictInteger;
 use App\Services\PersonService;
 use App\Support\PersonRules;
 use App\Traits\PersianNormalizer;
+use Dedoc\Scramble\Attributes\QueryParameter;
 use Illuminate\Http\JsonResponse;
 
 class PersonController extends Controller
@@ -43,6 +45,7 @@ class PersonController extends Controller
     /**
      * @response array{data: list<Person>, links: array{first: string, last: string, prev: string|null, next: string|null}, meta: array{current_page: int, last_page: int, per_page: int, total: int}}
      */
+    #[QueryParameter('per_page', type: 'integer', description: 'Number of results per page (1-100). Defaults to 20.', default: 20, infer: false)]
     public function index(UnitScopedRequest $request): JsonResponse
     {
         // Issue #1777: `search[]=x` used to blow up inside foldedTerm()
@@ -104,7 +107,10 @@ class PersonController extends Controller
 
         // Issue #894: see UnitController::index(). 422 instead of a silent one-sided
         // clamp; `min()` kept as defence in depth.
-        $request->validate(['per_page' => ['sometimes', new PerPage(100)]]);
+        $request->validate([
+            // T4 (#2211): the same strict contract as tickets/notifications.
+            'per_page' => ['sometimes', new StrictInteger, new PerPage(100)],
+        ]);
         $perPage = min((int) $request->get('per_page', 20), 100);
         $persons = $query->paginate($perPage)
             // Additive T4 (#2211): links keep the caller's filters and window.

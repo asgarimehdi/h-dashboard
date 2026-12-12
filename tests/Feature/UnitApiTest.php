@@ -667,11 +667,88 @@ class UnitApiTest extends TestCase
 
         $this->apiGet('/api/units?per_page=0', $token)->assertStatus(422);
 
-        // Junk input keeps the existing fallback rather than failing, and a
-        // valid page is still bounded.
+        // Both bounds are 422 and no rows are silently dropped; a valid page is
+        // still bounded.
         $ok = $this->apiGet('/api/units?per_page=20', $token);
         $ok->assertStatus(200);
         $this->assertCount(20, $ok->json('data'));
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function invalidPerPageProvider(): array
+    {
+        return [
+            'boolean true' => ['true'],
+            'float' => ['1.5'],
+            'quoted decimal' => ['"1.5"'],
+            'zero' => ['0'],
+            'negative' => ['-1'],
+            'malformed string' => ['abc'],
+            'scientific notation' => ['1e2'],
+        ];
+    }
+
+    /**
+     * T4 (#2211): units use the same strict `per_page` contract as tickets and
+     * notifications, so a sloppy value is a 422 rather than a silent fallback.
+     */
+    #[DataProvider('invalidPerPageProvider')]
+    public function test_pagination_rejects_non_strict_per_page(string $value): void
+    {
+        ['unit' => $unit] = $this->createUserWithUnit(['organization']);
+
+        Unit::create(['name' => 'Child', 'parent_id' => $unit->id]);
+
+        $user = User::first();
+        $token = $this->createApiToken($user, ['units:read']);
+        $countBefore = Unit::count();
+
+        $this->apiGet('/api/units?per_page='.urlencode($value), $token)
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['per_page']);
+
+        $this->assertSame($countBefore, Unit::count());
+    }
+
+    public function test_pagination_rejects_an_array_per_page(): void
+    {
+        ['unit' => $unit] = $this->createUserWithUnit(['organization']);
+        Unit::create(['name' => 'Child', 'parent_id' => $unit->id]);
+
+        $user = User::first();
+        $token = $this->createApiToken($user, ['units:read']);
+
+        $this->apiGet('/api/units?per_page[]=1', $token)
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['per_page']);
+    }
+
+    public function test_pagination_accepts_the_full_strict_integer_range(): void
+    {
+        ['unit' => $unit] = $this->createUserWithUnit(['organization']);
+
+        for ($i = 0; $i < 30; $i++) {
+            Unit::create(['name' => "Child {$i}", 'parent_id' => $unit->id]);
+        }
+
+        $user = User::first();
+        $token = $this->createApiToken($user, ['units:read']);
+
+        $one = $this->apiGet('/api/units?per_page=1', $token)->assertOk();
+        $this->assertSame(1, $one->json('meta.per_page'));
+        $this->assertCount(1, $one->json('data'));
+        $this->assertSame(31, $one->json('meta.total'));
+
+        $hundred = $this->apiGet('/api/units?per_page=100', $token)->assertOk();
+        $this->assertSame(100, $hundred->json('meta.per_page'));
+        $this->assertCount(31, $hundred->json('data'));
+
+        // Omitting the parameter still uses the endpoint default (15).
+        $default = $this->apiGet('/api/units', $token)->assertOk();
+        $this->assertSame(15, $default->json('meta.per_page'));
+        $this->assertCount(15, $default->json('data'));
     }
 
     public function test_pagination_adds_links_without_changing_data_and_meta(): void

@@ -82,12 +82,15 @@ Additive pagination convention, owner-approved in #2211 (F03):
   silently reset the page size.
 - `GET /api/units` (default 15) and `GET /api/persons` (default 20) previously
   returned `{data, meta}` only. They now add `links`; both existing keys are
-  unchanged and the 100-row cap is unchanged.
-- `GET /api/tickets` and `GET /api/notifications` accept `?per_page=` (default
-  20, maximum 100). The value must be a strict positive integer: booleans,
-  floats, decimal/exponent strings, `0`, negatives, arrays and malformed
-  strings are a 422 on `per_page`, not a silent clamp. Both remain
-  `Resource::collection($paginator)` envelopes.
+  unchanged and the 100-row cap is unchanged. They accept the same
+  `?per_page=` contract as tickets/notifications (see next bullet).
+- `GET /api/units`, `/api/persons`, `/api/tickets` and `/api/notifications` all
+  accept `?per_page=` (default 15/20/20/20 respectively, maximum 100). The
+  value must be a strict positive integer: booleans, floats, decimal/exponent
+  strings, `0`, negatives, arrays and malformed strings are a 422 on
+  `per_page`, not a silent clamp or fallback. Ticket/Notification responses
+  remain `Resource::collection($paginator)` envelopes; Unit/Person keep their
+  `{data, links, meta}` shape.
 - Notifications' `since` cursor mode is not a page sequence: it keeps
   `{data, meta: {next_since, has_more}}` (no `links`), and `per_page` sets the
   cursor window size.

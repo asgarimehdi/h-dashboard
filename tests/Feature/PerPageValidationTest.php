@@ -111,11 +111,42 @@ class PerPageValidationTest extends TestCase
     }
 
     /**
-     * The regression the expert review flagged: junk input must keep falling
-     * back to the controller's default, exactly like `?days=abc` does. A naive
+     * Endpoints that still let a non-numeric value fall back to the controller
+     * default. Units/Persons moved to the strict contract in T4 (#2211), so
+     * they are covered by `strictEndpointProvider` below.
+     *
+     * @return array<string, array{0: string, 1: string, 2: array<int, string>}>
+     */
+    public static function lenientEndpointProvider(): array
+    {
+        return [
+            'hardware' => ['/api/hardware', 'manage_hardware', ['hardware:read']],
+            'todos' => ['/api/todos', 'calendar', ['todos:read']],
+            'hr personnel' => ['/api/hr/personnel', 'view_hr_dashboard', ['hr:read']],
+        ];
+    }
+
+    /**
+     * Endpoints that adopted the strict T4 contract: junk is a 422, matching
+     * tickets and notifications.
+     *
+     * @return array<string, array{0: string, 1: string, 2: array<int, string>}>
+     */
+    public static function strictEndpointProvider(): array
+    {
+        return [
+            'units' => ['/api/units', 'organization', ['units:read']],
+            'persons' => ['/api/persons', 'kargozini', ['persons:read']],
+        ];
+    }
+
+    /**
+     * The regression the expert review flagged: on the endpoints that did not
+     * adopt the strict T4 contract, junk input must keep falling back to the
+     * controller's default, exactly like `?days=abc` does. A naive
      * `max(1, min(...))` would answer 1 row here instead of the default page.
      */
-    #[DataProvider('endpointProvider')]
+    #[DataProvider('lenientEndpointProvider')]
     public function test_non_numeric_per_page_falls_back_to_the_default(string $endpoint, string $permission, array $abilities): void
     {
         $this->createUserWithUnit([$permission]);
@@ -125,6 +156,21 @@ class PerPageValidationTest extends TestCase
 
         $response->assertStatus(200);
         $this->assertGreaterThanOrEqual(1, $response->json('meta.per_page'));
+    }
+
+    /**
+     * T4 (#2211): units and persons reject junk instead of falling back, the
+     * same contract tickets and notifications carry.
+     */
+    #[DataProvider('strictEndpointProvider')]
+    public function test_non_numeric_per_page_is_rejected_on_strict_endpoints(string $endpoint, string $permission, array $abilities): void
+    {
+        $this->createUserWithUnit([$permission]);
+        $token = $this->createApiToken(User::first(), $abilities);
+
+        $this->apiGet("{$endpoint}?per_page=abc", $token)
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['per_page']);
     }
 
     /**

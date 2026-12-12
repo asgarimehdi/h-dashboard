@@ -799,6 +799,81 @@ class PersonApiTest extends TestCase
     }
 
     /**
+     * @return array<string, array{string}>
+     */
+    public static function invalidPerPageProvider(): array
+    {
+        return [
+            'boolean true' => ['true'],
+            'float' => ['1.5'],
+            'quoted decimal' => ['"1.5"'],
+            'zero' => ['0'],
+            'negative' => ['-1'],
+            'malformed string' => ['abc'],
+            'scientific notation' => ['1e2'],
+        ];
+    }
+
+    /**
+     * T4 (#2211): persons use the same strict `per_page` contract as tickets
+     * and notifications, so a sloppy value is a 422 rather than a fallback.
+     */
+    #[DataProvider('invalidPerPageProvider')]
+    public function test_pagination_rejects_non_strict_per_page(string $value): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['manage_personnel']);
+
+        Person::factory()->create(['u_id' => $unit->id]);
+
+        $token = $this->createApiToken($user, ['persons:read']);
+        $countBefore = Person::count();
+
+        $this->apiGet('/api/persons?per_page='.urlencode($value), $token)
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['per_page']);
+
+        $this->assertSame($countBefore, Person::count());
+    }
+
+    public function test_pagination_rejects_an_array_per_page(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['manage_personnel']);
+
+        Person::factory()->create(['u_id' => $unit->id]);
+
+        $token = $this->createApiToken($user, ['persons:read']);
+
+        $this->apiGet('/api/persons?per_page[]=1', $token)
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['per_page']);
+    }
+
+    public function test_pagination_accepts_the_full_strict_integer_range(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['manage_personnel']);
+
+        for ($i = 0; $i < 24; $i++) {
+            Person::factory()->create(['u_id' => $unit->id]);
+        }
+
+        $token = $this->createApiToken($user, ['persons:read']);
+
+        $one = $this->apiGet('/api/persons?per_page=1', $token)->assertOk();
+        $this->assertSame(1, $one->json('meta.per_page'));
+        $this->assertCount(1, $one->json('data'));
+        $this->assertSame(25, $one->json('meta.total'));
+
+        $hundred = $this->apiGet('/api/persons?per_page=100', $token)->assertOk();
+        $this->assertSame(100, $hundred->json('meta.per_page'));
+        $this->assertCount(25, $hundred->json('data'));
+
+        // Omitting the parameter still uses the endpoint default (20).
+        $default = $this->apiGet('/api/persons', $token)->assertOk();
+        $this->assertSame(20, $default->json('meta.per_page'));
+        $this->assertCount(20, $default->json('data'));
+    }
+
+    /**
      * Read the value of one query-string key from a pagination URL.
      */
     private function queryValue(?string $url, string $key): ?string

@@ -5802,6 +5802,15 @@
                         }
                     },
                     {
+                        "name": "per_page",
+                        "in": "query",
+                        "description": "Number of results per page (1-100). Defaults to 20.",
+                        "schema": {
+                            "type": "integer",
+                            "default": 20
+                        }
+                    },
+                    {
                         "name": "sort_by",
                         "in": "query",
                         "schema": {
@@ -9893,8 +9902,10 @@
                     {
                         "name": "per_page",
                         "in": "query",
+                        "description": "Number of results per page (1-100). Defaults to 15.",
                         "schema": {
-                            "type": "string"
+                            "type": "integer",
+                            "default": 15
                         }
                     }
                 ],

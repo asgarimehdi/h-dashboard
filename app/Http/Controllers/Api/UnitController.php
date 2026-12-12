@@ -13,6 +13,7 @@ use App\Services\AccessService;
 use App\Services\UnitDeletionService;
 use App\Support\RegionScope;
 use App\Support\RootUnitPrivilege;
+use Dedoc\Scramble\Attributes\QueryParameter;
 use Illuminate\Http\JsonResponse;
 
 class UnitController extends Controller
@@ -45,6 +46,7 @@ class UnitController extends Controller
     /**
      * @response array{data: list<Unit>, links: array{first: string, last: string, prev: string|null, next: string|null}, meta: array{current_page: int, last_page: int, per_page: int, total: int}}
      */
+    #[QueryParameter('per_page', type: 'integer', description: 'Number of results per page (1-100). Defaults to 15.', default: 15, infer: false)]
     public function index(UnitScopedRequest $request): array
     {
         $ids = $request->accessibleIds();
@@ -54,7 +56,12 @@ class UnitController extends Controller
         // returns the whole scoped table. `PerPage` turns that into a 422, the
         // contract `ReportDays` already sets for `?days`. The `min()` stays as
         // defence in depth in case validation is ever bypassed.
-        $request->validate(['per_page' => ['sometimes', new PerPage(100)]]);
+        $request->validate([
+            // T4 (#2211): the same strict contract as tickets/notifications —
+            // booleans, floats, decimal/exponent/malformed strings and arrays
+            // are a 422, not a silent fallback or clamp.
+            'per_page' => ['sometimes', new StrictInteger, new PerPage(100)],
+        ]);
         $perPage = min($request->integer('per_page', 15), 100);
         $units = Unit::query()
             ->select(self::UNIT_COLUMNS)
