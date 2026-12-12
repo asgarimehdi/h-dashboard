@@ -29,7 +29,7 @@ Health Dashboard is a Laravel application for managing hospital/healthcare cente
 | Cache/Queue | Redis |
 | Auth | Laravel Sanctum |
 | Tests | Pest |
-| Mobile | Flutter (Sanctum API tokens) |
+| API clients | Laravel Sanctum bearer tokens (no Flutter client ships in this repo) |
 
 ### Quick Start
 

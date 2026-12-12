@@ -20,7 +20,7 @@
 
 ### Token lifecycle & pruning (#1820)
 
-`POST /api/login` mints a fresh `flutter-app` token on every call and keeps at most `SANCTUM_MAX_TOKENS_PER_USER` (default `10`) live tokens per user: mint and prune run in one transaction, and the prune deletes the user's oldest **active** rows by `id` beyond that cap (rotated/revoked history is ignored), so the token just returned is never the one deleted (#1837, active-only by #2176). A single-live-token policy is still an open product decision — set the env var to `1` to opt in without a code change. Tokens are minted with `expires_at = now + SANCTUM_TOKEN_EXPIRATION` when the configured expiration is positive, and `expires_at = NULL` when it is `0`. That column is **metadata for the client**, not the hard deadline on its own: the guard ANDs `created_at + expiration` with `expires_at`, so no token outlives 24h from its own creation and setting a farther `expires_at` cannot extend it (#2138, see `config/sanctum.php`). Login returns `expires_at` (ISO-8601 UTC) and `expires_in` (seconds) beside `token` so the client can refresh before a 401.
+`POST /api/login` mints a fresh token named `flutter-app` on every call (a fixed name string in `routes/api.php`; it does not imply a Flutter client ships in this repo) and keeps at most `SANCTUM_MAX_TOKENS_PER_USER` (default `10`) live tokens per user: mint and prune run in one transaction, and the prune deletes the user's oldest **active** rows by `id` beyond that cap (rotated/revoked history is ignored), so the token just returned is never the one deleted (#1837, active-only by #2176). A single-live-token policy is still an open product decision — set the env var to `1` to opt in without a code change. Tokens are minted with `expires_at = now + SANCTUM_TOKEN_EXPIRATION` when the configured expiration is positive, and `expires_at = NULL` when it is `0`. That column is **metadata for the client**, not the hard deadline on its own: the guard ANDs `created_at + expiration` with `expires_at`, so no token outlives 24h from its own creation and setting a farther `expires_at` cannot extend it (#2138, see `config/sanctum.php`). Login returns `expires_at` (ISO-8601 UTC) and `expires_in` (seconds) beside `token` so the client can refresh before a 401.
 
 - `sanctum:prune-expired` runs daily at 05:30 (between `imports:prune-sheets` 05:15 and `reports:generate-daily` 06:00) with Sanctum's default 24-hour grace, so a row is deleted once `expires_at` is more than 24h past **or** `created_at` is more than `expiration + 24h` old — 48 hours with the default `SANCTUM_TOKEN_EXPIRATION=1440`. Since #2138 login/refresh write `expires_at = created_at + expiration`, both branches fire at the same 48-hour mark.
 - **Lineage (#2176):** every login mints an independent, unguessable `family_id` (UUID) for the token it returns. A rotation mints the replacement in the SAME family; the consumed row is kept and soft-revoked (`rotated_at` + `revoked_at`) instead of deleted, so Sanctum's `findToken()` can still resolve a replay. A family never identifies a user — one user can hold several unrelated families (one per login/device).
@@ -43,10 +43,10 @@ The GIS dashboard and the Zabbix pages call `/api/gis/*` and `/api/zabbix/*` wit
 
 ### Caller capabilities — `GET /api/me` (#2137)
 
-Sanctum tokens are opaque, so `GET /api/user` cannot tell the Flutter client which modules it may open. `GET /api/me` is self-scoped (`auth:sanctum`, **no ability**) and returns `{id, name, n_code, abilities, units[]}`:
+Sanctum tokens are opaque, so `GET /api/user` cannot tell a token-bearing client which modules it may open. `GET /api/me` is self-scoped (`auth:sanctum`, **no ability**) and returns `{id, name, n_code, abilities, units[]}`:
 
 - `abilities` is **only** the token's abilities — `currentAccessToken()->abilities` for a Bearer token, and `getApiTokenAbilities()` when the caller is a session-cookie `TransientToken` (guard with `instanceof PersonalAccessToken`, never read `->abilities` unguarded). Raw roles/permissions are deliberately not exposed.
-- `n_code` is **masked here only** (first 3 + last 2 visible); `/api/user` keeps returning it raw because masking it there is breaking for the existing client.
+- `n_code` is **masked on both self-scoped endpoints**: `GET /api/user` and `GET /api/me` both return `User::maskedNCode()` — first 3 + last 2 visible, middle replaced with `*`, and a code of 5 characters or fewer fully masked. Neither endpoint returns the raw national code (#2216; `ApiMeTest::test_user_endpoint_masks_the_national_code_like_me` pins equality).
 - `units` is every `user_units` row as `{id, name, role, is_primary}` — not just `primaryUnit()`.
 - `POST /api/login` also returns `abilities` additively next to `token`; `/api/me` stays the refresh path.
 
@@ -86,7 +86,7 @@ Sanctum middleware semantics: **`ability:a,b` = ANY one of them**, **`abilities:
 - **Read and write ticket groups are independent (#895).** The reads sit in `ability:tickets:read` + `role_or_permission:view_assigned_tickets|view_all_tickets`; the writes sit in their **own** `abilities:tickets:write` group plus a per-route `permission:*`, and **no write route requires `tickets:read`**. They used to be nested inside the read group, and because nested middleware is AND, a token that satisfied `tickets:write` but not `tickets:read` — which is exactly what `getApiTokenAbilities()` mints for the seeded `user` role, holding `create_ticket` alone — was rejected with `Invalid ability provided.` on every write. `abilities:tickets:write` + `permission:*` per route is load-bearing and must stay on every write. `tickets:write` itself is minted from `create_ticket` **or** `manage_unit_tickets` (#1867) — minting it from `create_ticket` alone left a `manage_unit_tickets`-only token 403'd at the ability gate on every route whose permission it already held.
 - **The picker/meta GETs live in the write group and must stay registered before `GET /tickets/{ticket}` (#2139).** `GET /api/tickets/target-units` and `GET /api/tickets/meta` sit in `abilities:tickets:write` + `permission:create_ticket`; `GET /api/tickets/{ticket}/assignees` sits in the same group + `permission:manage_unit_tickets`. Because Laravel matches in registration order, the write group is declared **above** the read group — otherwise `{ticket}` swallows `target-units`/`meta` and the read gate answers 403 (user) or 404 (admin). `target-units` is eligibility-only (`can_receive_tickets && is_active`, the shared `TicketTargetUnit::eligibleUnits()` predicate) and hides the caller's own unit, exactly like the web picker; `store()` aligns by dropping its `assertAccessibleUnit()` and rejecting the caller's own unit, so every listed id is creatable (compatibility test). `assignees` uses `user_units` only (#1830) within the caller's scope; `assign()` aligns by dropping its `persons.u_id` fallback.
 - **Notification writes are split from reads (#1002, superseding the #837 arrangement).** `POST /api/notifications/{id}/read` and `POST /api/notifications/read-all` sit in their own group behind `abilities:notifications:write`, and `getApiTokenAbilities()` mints **both** `notifications:read` and `notifications:write`. Tokens minted before the split carry only `read` and get a 403 on the POSTs until they are re-minted — that is expected, not a bug to route around.
-- Tokens are **scoped and revoked on password change** (#678) on **both** password-change paths: the self-service form (`resources/views/livewire/auth/changepassword.blade.php`) and an admin reset through `users.index`'s `updateUser()` (#1030) each `delete()` **all** of the account's Sanctum tokens (today the Flutter app's; legacy `map-dashboard` tokens from before #1428 die with them), so the two paths stay in lockstep. The admin path is guarded on an actually-changed password: a profile/role edit that leaves the password untouched does not revoke by itself. Separately (#1823), an edit that **changes the holder's effective API ability set** — a role/permission change through `users.index`, a role permission change through `roles.index`, a role deletion, or a permission deletion or rename through `permissions.index` (a permission's **name** feeds `getApiTokenAbilities()`, so a name change revokes; a label-only edit revokes nothing) — deletes that holder's tokens (on any change, grant or revoke, so token abilities always equal the holder's current abilities); a privilege-neutral edit (no-op, role rename-only, unit-only) revokes nothing. API tests use **real Bearer tokens** with explicit abilities, not bare `Sanctum::actingAs()` — pattern in `tests/Feature/ApiAbilityTest.php`.
+- Tokens are **scoped and revoked on password change** (#678) on **both** password-change paths: the self-service form (`resources/views/livewire/auth/changepassword.blade.php`) and an admin reset through `users.index`'s `updateUser()` (#1030) each `delete()` **all** of the account's Sanctum tokens (today any token-based client's; legacy `map-dashboard` tokens from before #1428 die with them), so the two paths stay in lockstep. The admin path is guarded on an actually-changed password: a profile/role edit that leaves the password untouched does not revoke by itself. Separately (#1823), an edit that **changes the holder's effective API ability set** — a role/permission change through `users.index`, a role permission change through `roles.index`, a role deletion, or a permission deletion or rename through `permissions.index` (a permission's **name** feeds `getApiTokenAbilities()`, so a name change revokes; a label-only edit revokes nothing) — deletes that holder's tokens (on any change, grant or revoke, so token abilities always equal the holder's current abilities); a privilege-neutral edit (no-op, role rename-only, unit-only) revokes nothing. API tests use **real Bearer tokens** with explicit abilities, not bare `Sanctum::actingAs()` — pattern in `tests/Feature/ApiAbilityTest.php`.
 
 
 ### Numeric FK validation (#2192, #2218)
@@ -120,7 +120,7 @@ therefore a property of that group and of the middleware's position in it — fi
 | An **authenticated** `web` response — page HTML, `/livewire/{hash}/update` JSON, exports, attachment downloads, `/scope/fingerprint` | app — `NoStoreAuthenticatedResponses` (appended to `web` after `SecurityHeaders`); `$exceptions->respond()` repeats it for an authenticated early 403/404/419/429/500 (#2074) | all six **plus** `Cache-Control: private, no-store, max-age=0` (`App\Support\CacheHeaders::NO_STORE`, `set()` not `append()`). Guest non-Livewire responses keep Symfony's `no-cache, private`; Livewire component pages already carry Livewire's own `no-cache, must-revalidate, no-store, max-age=0, private` from `SupportDisablingBackButtonCache`. `/api/*` is #2046's surface and is not touched here |
 | A response rendered **before** `SecurityHeaders` runs — the auth `302 → /login`, an `AuthenticateSession` invalidation, a CSRF `419`, a `429`, a router-level `404`/`405`, and a `500` raised in an earlier pipe or during bootstrap | app — `SecurityHeaders` never ran, so `$exceptions->respond()` in `bootstrap/app.php` applies the same six headers with a **fresh** nonce (#2006) | **all six**. The nonce matches no tag: Laravel's default error page inlines two `<style>` blocks without one, so under `CSP_ENFORCING=true` the error page renders unstyled (report-only, the default, is unaffected) |
 | `GET /up` 200 | outside the `web` group **and** outside the exception path | **none of the six** |
-| `/api/*` | app — `api` group, where `SecurityHeaders` is **not** registered | `X-Request-Id` only (#1068). Deliberate exception: `GET /api/tickets/{ticket}/attachments/{attachment}` sets `Cache-Control: private, no-store, max-age=0`, `X-Content-Type-Options: nosniff` and `X-Frame-Options: DENY` itself (`TicketAttachmentController::DOWNLOAD_HEADERS`) — the inline jpg/jpeg/png/pdf attachment is the only browser-rendered document on the API, so XFO is the one header that does real work there |
+| `/api/*` | app — `api` group; `SecurityHeaders` is **not** registered, but `NoStoreApiResponses` is appended (#2046) | `X-Request-Id` (#1068) **plus** `Cache-Control: private, no-store, max-age=0` on every response, including error responses rendered by `$exceptions->respond()` (see [API cache control](#api-cache-control-2046)). The attachment download additionally sets `X-Content-Type-Options: nosniff` and `X-Frame-Options: DENY` (`TicketAttachmentController::DOWNLOAD_HEADERS`) — the inline jpg/jpeg/png/pdf attachment is the only browser-rendered document on the API, so XFO is the one header that does real work there |
 | Static assets — `/build/assets`, and the regex locations `/js`, `/css`, `/icons`, `/fonts` | **nginx** | `X-Content-Type-Options: nosniff` via `add_header` in `install-guid.md` (§ static assets, ~lines 262–291); repeated per location because `add_header` does not inherit, and pinned by `InstallGuideNginxConfigTest`. **No `X-Frame-Options`** (#1571): assets are never framing targets, and nginx `add_header` appends rather than replaces, so a value here would ship beside the middleware's `DENY` as a duplicate — the single `X-Frame-Options` a browser sees on web responses comes from the app |
 
 The app-layer CSP is single-sourced in `App\Support\CspPolicy::for($nonce)` with a per-request
@@ -156,6 +156,30 @@ path.
 > or at bootstrap. What remains uncovered: `GET /up`, `/api/*`, static assets (nginx), and any
 > non-exception response produced outside the `web` group.
 
+#### API cache control (#2046)
+
+`App\Http\Middleware\NoStoreApiResponses` is appended to the **`api`** group in
+`bootstrap/app.php` and overwrites `Cache-Control` with
+`private, no-store, max-age=0` (`App\Support\CacheHeaders::NO_STORE`, `set()` not
+`append()`). Every `/api/*` payload is treated as PII-bearing, so a 200 list, the
+login 200/401 and a validation 422 carry the same directive.
+
+Responses the exception handler renders never reach the api middleware's after-code
+(the `auth:sanctum` 401, an `Authorize` 403, a router-level 404/405, a throttle 429,
+a `ValidationException` 422, and a 500). `$exceptions->respond()` in
+`bootstrap/app.php` applies the same header to every `/api/*` response, so the policy
+is uniform across success and error responses. `tests/Feature/ApiCacheControlTest.php`
+pins each of those branches (including 401/403/404/405/422/429).
+
+It deliberately does **not** add the six web security headers; `X-Request-Id` is the
+API correlation header. Two narrow caveats: a CORS preflight (`OPTIONS`) answered
+early by the global `HandleCors` middleware never enters the api group, and the
+attachment download adds its own `X-Content-Type-Options`/`X-Frame-Options`; its
+`Cache-Control` is the same no-store value. `GET /api/notifications/unread-count` sets `private, must-revalidate` in the
+controller, but the api middleware runs after the controller and overwrites it with
+`private, no-store, max-age=0`; the `ETag`/`Vary: Authorization`/304 behavior is
+unaffected.
+
 ### CSP violation reporting (issue #742)
 
 `POST /csp-report` (name `csp.report`) — **public, no auth**, `throttle:60,1`, handled by `App\Http\Controllers\CspReportController` (extracted from the old `routes/web.php` closure in #1767).
@@ -173,19 +197,63 @@ path.
 - Web downloads (`/hardware/export`, `/units/export`, `/kargozini/persons/export`, `/tools/backup/full|table/{table}`) — `throttle:web-downloads`, 10/min per user (#1712). One shared budget across all five; keyed by user id (IP for a user-less request).
 - **Signed GET downloads (#2076, #2049):** the three export routes and both backup downloads carry `signed:relative`; their pages mint a fresh link with `App\Support\SignedDownload::url()` (relative, 60-minute TTL). Unsigned, tampered or expired links are rejected (403) after the auth/role gates. The throttle runs *before* the signature, so an unsigned request still spends the caller's own budget — accepted, never another user's (#855 keeps the relative form so a host/proxy mismatch cannot 403 a legitimate admin).
 
-### CORS Hardening
+### API rate limiting
 
-`config/cors.php` changes:
-- `allowed_origins_patterns` now **empty array in production** (was always localhost/127.0.0.1)
-- `max_age` increased from 0 to 86400 (reduces preflight requests)
+Two independent limiters are registered in `AppServiceProvider::boot()` and attached
+in `routes/api.php`:
 
-## Notification API (Flutter)
+| Bucket | Middleware | Limit | Key |
+|---|---|---|---|
+| Authenticated API | `throttle:api-user` on the `auth:sanctum` group | **60 requests/minute** | authenticated user id; IP only if no user is resolved (defensive fallback) |
+| Login | `throttle:api-login` on `POST /api/login` only | **5 requests/minute** per IP **and** 5/minute per submitted `n_code` | two independent counters: `ip:<ip>` and `account:<normalized n_code>` |
 
-REST API endpoints for the Flutter mobile app (`/api/notifications/*`):
+- The 60/min budget covers every authenticated `/api/*` route, including the
+  self-scoped `/user`, `/me`, `/logout`, `/token/refresh`, and the notification
+  reads; a 304 from `unread-count` still spends one request (the throttle runs
+  before the controller).
+- The login budget is **not** the 60/min API limit: the per-account counter is keyed
+  on the submitted `n_code` (truncated to 10 characters, lowercased and
+  transliterated), so rotating source IPs does not reset it; a missing or
+  non-scalar `n_code` falls back to the IP limit. The limiter runs **before**
+  validation, so a throttled malformed request is 429 rather than 422 (#1666).
+- Exceeding either bucket returns **429** with Laravel's `X-RateLimit-Limit`,
+  `X-RateLimit-Remaining`, `X-RateLimit-Reset` and `Retry-After` headers; the JSON
+  body is the standard `{"message": "Too Many Attempts."}` envelope, and the
+  exception path stamps the API no-store cache header.
+
+### CORS (deployment gate, D-01)
+
+`config/cors.php` allows cross-origin **browser** requests on `api/*` and
+`sanctum/csrf-cookie`; it does not affect native/CLI clients, which are not subject
+to CORS.
+
+- **Allowed origin:** exactly the single `APP_URL` value (`allowed_origins`), with
+  the config default `http://localhost:8000` when unset. A cross-origin browser
+  client must be served from that origin, or its origin must be added to the
+  deployment's CORS config before it can call the API.
+- **Production (`APP_ENV=production`):** `allowed_origins_patterns` is `[]` — there
+  are **no** localhost/127.0.0.1 exceptions. Only `APP_URL` is allowed.
+- **Non-production:** the same `APP_URL` origin plus `http://localhost[:port]` and
+  `http://127.0.0.1[:port]` (`https` also matches) via `allowed_origins_patterns`.
+  These patterns are development conveniences and never ship in production.
+- `supports_credentials` is `true` (credentialed requests are allowed) and `max_age`
+  is `86400` (one preflight cache day).
+- **`APP_URL`'s role is broader than CORS:** it is the canonical public URL and the
+  fallback host allowlist; Sanctum also always trusts the incoming request host plus
+  the `APP_URL` host for same-origin cookie calls. A deployment can therefore accept
+  same-origin cookie calls from a host different from `APP_URL` while a
+  *cross-origin* browser client still needs its own origin allowed.
+- **Native bearer-token clients are unaffected:** CORS is enforced by browsers. A
+  mobile/native client sending `Authorization: Bearer …` is not blocked by CORS; it
+  still needs the token abilities and Spatie permissions described above.
+
+## Notification API (mobile/bearer clients)
+
+REST API endpoints for token-bearing mobile clients (`/api/notifications/*`):
 
 | Endpoint | Method | Purpose |
 |---|---|---|
-| `/api/notifications` | GET | Paginated notification list (20/page); optional `?since=<ISO8601>` for incremental polls (ascending, `meta.next_since`/`meta.has_more`, 7-day resync) |
+| `/api/notifications` | GET | Paginated notification list (default 20/page, `?per_page=` 1-100); optional `?since=<ISO8601>` for incremental polls (ascending, `meta.next_since`/`meta.has_more`, 7-day resync) |
 | `/api/notifications/unread-count` | GET | Count of unread notifications; `ETag`/`If-None-Match` → 304 |
 | `/api/notifications/{id}/read` | POST | Mark single notification as read |
 | `/api/notifications/read-all` | POST | Mark all notifications as read |
