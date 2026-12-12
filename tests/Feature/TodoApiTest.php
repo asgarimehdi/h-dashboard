@@ -133,6 +133,30 @@ class TodoApiTest extends TestCase
         $this->assertDatabaseMissing('todos', ['title' => 'تسک شناسه غیرعددی']);
     }
 
+    /**
+     * #2218: a JSON `true` survives `integer` (`filter_var(true) === 1`) and
+     * the loose `in_array(true, …)` scope check, so the todo was created in
+     * unit 1 even when unit 1 was outside the caller's scope.
+     */
+    public function test_store_rejects_a_boolean_unit_id_with_422(): void
+    {
+        Unit::factory()->create(['id' => 1]);
+        $this->resyncSequence('units');
+
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['calendar']);
+        $this->assertNotSame(1, $unit->id);
+        $token = $this->createApiToken($user, ['todos:read', 'todos:write']);
+
+        $this->apiPost('/api/todos', [
+            'title' => 'تسک شناسه بولی',
+            'start_at' => '2026-07-15 10:00:00',
+            'unit_id' => true,
+        ], $token)->assertStatus(422)
+            ->assertJsonValidationErrors('unit_id');
+
+        $this->assertDatabaseMissing('todos', ['title' => 'تسک شناسه بولی']);
+    }
+
     public function test_created_todo_belongs_to_authenticated_user(): void
     {
         ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['calendar']);

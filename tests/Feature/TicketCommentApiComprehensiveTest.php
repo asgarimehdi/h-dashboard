@@ -443,6 +443,29 @@ class TicketCommentApiComprehensiveTest extends TestCase
             ->count());
     }
 
+    /**
+     * #2218: `integer` accepts a JSON `true` (`filter_var(true) === 1`), so
+     * `parent_id: true` resolved to comment 1 and created the reply there.
+     */
+    public function test_store_rejects_a_boolean_parent_id_with_422(): void
+    {
+        $this->makeComment(['body' => 'ریشه بولی']);
+        DB::table('ticket_comments')->where('body', 'ریشه بولی')->update(['id' => 1]);
+        $this->resyncSequence('ticket_comments');
+
+        $this->authAsUserA();
+
+        $this->apiPost("/api/tickets/{$this->ticket->id}/comments", [
+            'body' => 'پاسخ با شناسه بولی',
+            'parent_id' => true,
+        ], $this->authToken)->assertStatus(422)
+            ->assertJsonValidationErrors('parent_id');
+
+        $this->assertSame(0, TicketComment::query()
+            ->where('body', 'پاسخ با شناسه بولی')
+            ->count());
+    }
+
     public function test_store_rejects_parent_from_other_ticket(): void
     {
         $this->authAsUserA();
