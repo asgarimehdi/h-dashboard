@@ -5718,7 +5718,7 @@
         "/hr/org-chart": {
             "get": {
                 "operationId": "orgChart.orgChart",
-                "description": "Token ability: `hr:read`. Required permission: `view_hr_dashboard`.",
+                "description": "Token ability: `hr:read`. Required permissions: `manage_org_chart`, `view_hr_dashboard`.",
                 "summary": "GET /api/hr/org-chart \u2014 full org tree with personnel counts per unit",
                 "tags": [
                     "OrgChart"
@@ -5806,6 +5806,7 @@
                     "hr:read"
                 ],
                 "x-required-permissions": [
+                    "manage_org_chart",
                     "view_hr_dashboard"
                 ]
             }
@@ -5813,7 +5814,7 @@
         "/hr/org-chart/expandable": {
             "get": {
                 "operationId": "orgChart.orgChartExpandable",
-                "description": "Token ability: `hr:read`. Required permission: `view_hr_dashboard`.",
+                "description": "Token ability: `hr:read`. Required permissions: `manage_org_chart`, `view_hr_dashboard`.",
                 "summary": "GET /api/hr/org-chart/expandable \u2014 expandable org chart with initial_limit.\nReturns first N root units; children loaded on-demand via loadSubtree",
                 "tags": [
                     "OrgChart"
@@ -5932,6 +5933,7 @@
                     "hr:read"
                 ],
                 "x-required-permissions": [
+                    "manage_org_chart",
                     "view_hr_dashboard"
                 ]
             }
@@ -5939,7 +5941,7 @@
         "/hr/org-chart/subtree/{unitId}": {
             "get": {
                 "operationId": "orgChart.loadSubtree",
-                "description": "Token ability: `hr:read`. Required permission: `view_hr_dashboard`.",
+                "description": "Token ability: `hr:read`. Required permissions: `manage_org_chart`, `view_hr_dashboard`.",
                 "summary": "GET /api/hr/org-chart/subtree/{unitId} \u2014 load entire subtree for a unit",
                 "tags": [
                     "OrgChart"
@@ -6051,6 +6053,7 @@
                     "hr:read"
                 ],
                 "x-required-permissions": [
+                    "manage_org_chart",
                     "view_hr_dashboard"
                 ]
             }
@@ -6358,8 +6361,8 @@
                             }
                         }
                     },
-                    "403": {
-                        "$ref": "#/components/responses/Forbidden"
+                    "404": {
+                        "$ref": "#/components/responses/NotFound"
                     },
                     "429": {
                         "description": "Too many requests",
@@ -6383,8 +6386,8 @@
                     "401": {
                         "$ref": "#/components/responses/Unauthorized"
                     },
-                    "404": {
-                        "$ref": "#/components/responses/NotFound"
+                    "403": {
+                        "$ref": "#/components/responses/Forbidden"
                     }
                 },
                 "x-required-abilities": [
@@ -8464,8 +8467,8 @@
                             }
                         }
                     },
-                    "403": {
-                        "$ref": "#/components/responses/Forbidden"
+                    "404": {
+                        "$ref": "#/components/responses/NotFound"
                     },
                     "429": {
                         "description": "Too many requests",
@@ -8489,8 +8492,8 @@
                     "401": {
                         "$ref": "#/components/responses/Unauthorized"
                     },
-                    "404": {
-                        "$ref": "#/components/responses/NotFound"
+                    "403": {
+                        "$ref": "#/components/responses/Forbidden"
                     },
                     "422": {
                         "$ref": "#/components/responses/ValidationError"
@@ -8680,8 +8683,8 @@
                             }
                         }
                     },
-                    "403": {
-                        "$ref": "#/components/responses/Forbidden"
+                    "404": {
+                        "$ref": "#/components/responses/NotFound"
                     },
                     "429": {
                         "description": "Too many requests",
@@ -8705,8 +8708,8 @@
                     "401": {
                         "$ref": "#/components/responses/Unauthorized"
                     },
-                    "404": {
-                        "$ref": "#/components/responses/NotFound"
+                    "403": {
+                        "$ref": "#/components/responses/Forbidden"
                     }
                 },
                 "x-required-abilities": [
@@ -9666,8 +9669,8 @@
                             }
                         }
                     },
-                    "403": {
-                        "$ref": "#/components/responses/Forbidden"
+                    "404": {
+                        "$ref": "#/components/responses/NotFound"
                     },
                     "429": {
                         "description": "Too many requests",
@@ -9691,8 +9694,8 @@
                     "401": {
                         "$ref": "#/components/responses/Unauthorized"
                     },
-                    "404": {
-                        "$ref": "#/components/responses/NotFound"
+                    "403": {
+                        "$ref": "#/components/responses/Forbidden"
                     }
                 },
                 "x-required-abilities": [
@@ -10402,8 +10405,8 @@
                             }
                         }
                     },
-                    "403": {
-                        "$ref": "#/components/responses/Forbidden"
+                    "404": {
+                        "$ref": "#/components/responses/NotFound"
                     },
                     "429": {
                         "description": "Too many requests",
@@ -10427,8 +10430,8 @@
                     "401": {
                         "$ref": "#/components/responses/Unauthorized"
                     },
-                    "404": {
-                        "$ref": "#/components/responses/NotFound"
+                    "403": {
+                        "$ref": "#/components/responses/Forbidden"
                     }
                 },
                 "x-required-abilities": [
@@ -11795,25 +11798,6 @@
             },
             "ModelNotFoundException": {
                 "description": "Not found",
-                "content": {
-                    "application/json": {
-                        "schema": {
-                            "type": "object",
-                            "properties": {
-                                "message": {
-                                    "type": "string",
-                                    "description": "Error overview."
-                                }
-                            },
-                            "required": [
-                                "message"
-                            ]
-                        }
-                    }
-                }
-            },
-            "AuthorizationException": {
-                "description": "Authorization error",
                 "content": {
                     "application/json": {
                         "schema": {

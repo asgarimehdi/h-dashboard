@@ -266,7 +266,8 @@ class HrStatsController extends Controller
             ->first();
 
         if (! $person || ! in_array($person->u_id, $accessibleIds)) {
-            return response()->json(['message' => 'Person not accessible.'], 403);
+            // Read path: out-of-scope is a 404 (API audit).
+            return response()->json(['message' => 'Person not accessible.'], 404);
         }
 
         return response()->json(['data' => $person]);

@@ -214,8 +214,9 @@ class ApiLoginTest extends TestCase
         $response = $this->withHeader('Authorization', "Bearer {$token}")
             ->getJson('/api/user');
 
+        // API audit: `/api/user` masks the national code like `/api/me`.
         $response->assertOk()
-            ->assertJsonFragment(['n_code' => $user->n_code]);
+            ->assertJsonFragment(['n_code' => $user->maskedNCode()]);
     }
 
     public function test_token_created_with_flutter_app_name(): void

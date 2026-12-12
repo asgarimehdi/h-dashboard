@@ -264,6 +264,18 @@ class HardwareApiTest extends TestCase
             ->assertJsonPath('data.person.unit', $unit->name);
     }
 
+    public function test_user_gets_404_for_hardware_outside_scope(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['manage_hardware']);
+        $otherUnit = Unit::factory()->create();
+        $otherPerson = Person::factory()->create(['u_id' => $otherUnit->id]);
+        $hardware = Hardware::create(['n_code' => $otherPerson->n_code, 'pc_name' => 'HIDDEN-PC']);
+
+        $token = $this->createApiToken($user, ['hardware:read']);
+        // API audit: out-of-scope reads answer 404, not 403.
+        $this->apiGet("/api/hardware/{$hardware->id}", $token)->assertNotFound();
+    }
+
     public function test_user_can_delete_hardware(): void
     {
         ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['manage_hardware']);

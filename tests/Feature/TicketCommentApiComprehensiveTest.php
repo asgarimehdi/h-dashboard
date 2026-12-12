@@ -395,11 +395,12 @@ class TicketCommentApiComprehensiveTest extends TestCase
         $this->assertArrayNotHasKey('children', $response->json('data.0'));
     }
 
-    public function test_index_out_of_scope_403(): void
+    public function test_index_out_of_scope_404(): void
     {
         $this->authAsUserB();
+        // API audit: out-of-scope reads answer 404, not 403.
         $this->apiGet("/api/tickets/{$this->ticket->id}/comments", $this->authToken)
-            ->assertStatus(403);
+            ->assertStatus(404);
     }
 
     // ─── Store ───────────────────────────────────────────────────────────
@@ -592,7 +593,7 @@ class TicketCommentApiComprehensiveTest extends TestCase
         $this->apiGet('/api/tickets/abc/comments', $this->authToken)->assertNotFound();
     }
 
-    public function test_show_comment_from_other_ticket_403(): void
+    public function test_show_comment_from_other_ticket_404(): void
     {
         $this->authAsUserA();
         $otherTicket = Ticket::create([
@@ -602,8 +603,9 @@ class TicketCommentApiComprehensiveTest extends TestCase
         ]);
         $foreign = $this->makeComment(['ticket_id' => $otherTicket->id]);
 
+        // API audit: an unaddressable read answers 404, not 403.
         $this->apiGet("/api/tickets/{$this->ticket->id}/comments/{$foreign->id}", $this->authToken)
-            ->assertStatus(403);
+            ->assertStatus(404);
     }
 
     // ─── Update ──────────────────────────────────────────────────────────

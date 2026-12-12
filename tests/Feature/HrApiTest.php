@@ -372,7 +372,8 @@ class HrApiTest extends TestCase
         $other = Person::factory()->create(['u_id' => $otherUnit->id]);
 
         $response = $this->apiGet("/api/hr/personnel/{$other->n_code}", $token);
-        $response->assertStatus(403);
+        // API audit: out-of-scope reads answer 404, not 403.
+        $response->assertNotFound();
     }
 
     public function test_unauthenticated_gets_401(): void
@@ -620,11 +621,10 @@ class HrApiTest extends TestCase
 
         $this->apiGet('/api/hr/org-chart/subtree/abc', $token)->assertNotFound();
         $this->apiGet('/api/hr/org-chart/subtree/9999999999999999999', $token)->assertNotFound();
-        // Numeric-but-missing is pre-existing authorization behaviour, not a
-        // binding failure: `loadSubtree()` checks scope before looking the unit
-        // up, so an inaccessible id stays 403. The route constraint must not
-        // (and does not) change that.
-        $this->apiGet('/api/hr/org-chart/subtree/999999', $token)->assertForbidden();
+        // API audit: an out-of-scope read now also answers 404 instead of 403,
+        // so a caller cannot distinguish "exists but forbidden" from "missing".
+        // The route constraint still answers the non-numeric cases itself.
+        $this->apiGet('/api/hr/org-chart/subtree/999999', $token)->assertNotFound();
         $this->apiGet('/api/hr/org-chart/subtree/12.5', $token)->assertNotFound();
         $this->apiGet('/api/hr/org-chart/subtree/1e3', $token)->assertNotFound();
     }
@@ -636,7 +636,8 @@ class HrApiTest extends TestCase
         $token = $this->createApiToken($this->user, ['hr:read']);
         $response = $this->apiGet("/api/hr/org-chart/subtree/{$otherUnit->id}", $token);
 
-        $response->assertStatus(403);
+        // API audit: out-of-scope reads answer 404, not 403.
+        $response->assertNotFound();
     }
 
     // === Issue #1022: loadSubtree() builds children in a single pass ===
@@ -852,7 +853,8 @@ class HrApiTest extends TestCase
         $token = $this->createApiToken($outsider, ['hr:read']);
         $response = $this->apiGet("/api/hr/org-chart/subtree/{$this->unit->id}", $token);
 
-        $response->assertStatus(403)
+        // API audit: out-of-scope reads answer 404, not 403.
+        $response->assertStatus(404)
             ->assertJsonPath('message', 'Unit not accessible.');
     }
 

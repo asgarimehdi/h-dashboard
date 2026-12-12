@@ -285,6 +285,24 @@ class TicketAttachmentDownloadTest extends TestCase
             ->assertForbidden();
     }
 
+    public function test_api_download_outside_the_unit_scope_is_not_found(): void
+    {
+        Storage::fake('local');
+
+        // The viewer belongs to a unit of its own; the ticket sits elsewhere.
+        $foreignUnit = Unit::factory()->create();
+
+        ['user' => $user, 'ticket' => $ticket, 'attachment' => $attachment] = $this->ticketWithAttachment(
+            unit: $foreignUnit,
+        );
+
+        $token = $this->createApiToken($user, ['tickets:read']);
+
+        // API audit: out-of-scope reads answer 404, not 403.
+        $this->apiGet($this->apiDownloadUrl($ticket, $attachment), $token)
+            ->assertNotFound();
+    }
+
     public function test_api_download_returns_the_file(): void
     {
         Storage::fake('local');

@@ -262,7 +262,8 @@ class HardwareAuditDetailTest extends TestCase
         $response = $this->withHeaders($this->headers())
             ->getJson("/api/hardware/{$otherHardware->id}/audits/{$audit->id}");
 
-        $response->assertStatus(403);
+        // API audit: out-of-scope reads answer 404, not 403.
+        $response->assertNotFound();
     }
 
     // ---- Rollback error cases ----
@@ -329,7 +330,8 @@ class HardwareAuditDetailTest extends TestCase
         $response = $this->withHeaders($this->headers())
             ->get("/api/hardware/{$otherHardware->id}/audits/export");
 
-        $response->assertStatus(403);
+        // API audit: out-of-scope reads answer 404, not 403.
+        $response->assertNotFound();
     }
 
     // ---- Observer helpers ----

@@ -114,7 +114,9 @@ class TicketController extends Controller
      */
     public function assignees(UnitScopedRequest $request, Ticket $ticket): JsonResponse
     {
-        $result = $request->assertAccessibleUnit($ticket->unit_id);
+        // Read path: out-of-scope is a 404 (API audit), never a 403 that
+        // confirms the ticket exists.
+        $result = $request->assertVisibleUnit($ticket->unit_id);
         if ($result !== true) {
             return $result;
         }
@@ -232,7 +234,8 @@ class TicketController extends Controller
      */
     public function show(UnitScopedRequest $request, Ticket $ticket): JsonResponse
     {
-        $result = $request->assertAccessibleUnit($ticket->unit_id);
+        // Read path: out-of-scope is a 404 (API audit).
+        $result = $request->assertVisibleUnit($ticket->unit_id);
         if ($result !== true) {
             return $result;
         }

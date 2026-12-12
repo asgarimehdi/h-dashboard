@@ -1442,7 +1442,8 @@ class TicketApiTest extends TestCase
         $token = $this->createApiToken($user, ['tickets:read']);
         $response = $this->apiGet("/api/tickets/{$ticket->id}", $token);
 
-        $response->assertStatus(403);
+        // API audit: out-of-scope reads answer 404, not 403.
+        $response->assertNotFound();
     }
 
     public function test_cannot_assign_ticket_to_user_outside_scope(): void

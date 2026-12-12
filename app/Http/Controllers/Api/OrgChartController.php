@@ -156,7 +156,8 @@ class OrgChartController extends Controller
         $accessibleIds = $request->accessibleIds();
 
         if (! in_array($unitId, $accessibleIds)) {
-            return response()->json(['message' => 'Unit not accessible.'], 403);
+            // Read path: out-of-scope is a 404 (API audit).
+            return response()->json(['message' => 'Unit not accessible.'], 404);
         }
 
         $scopeHash = ScopeCacheKey::hash($accessibleIds);

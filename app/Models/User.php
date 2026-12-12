@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Support\ApiAbilities;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Casts\Attribute;
@@ -198,64 +199,29 @@ class User extends Authenticatable
     /**
      * Derive API token abilities from the user's Spatie permissions.
      *
-     * Maps each permission to its corresponding API ability(ies).
-     * Admins (who have all permissions via RoleSeeder) get the full set.
+     * The permission → ability contract lives in {@see ApiAbilities}; this
+     * method only supplies the holder's effective permissions (direct and
+     * inherited through roles, so an admin gets the full set).
      *
      * @return array<int, string>
      */
     public function getApiTokenAbilities(): array
     {
-        // Issue #1002: mutations require their own write ability; every user
-        // with notification access gets both (unconditional, like before).
-        $abilities = ['notifications:read', 'notifications:write'];
+        return ApiAbilities::forPermissions($this->getAllPermissions());
+    }
 
-        if ($this->hasPermissionTo('organization')) {
-            $abilities[] = 'units:read';
-            $abilities[] = 'units:write';
-        }
+    /**
+     * National code with the middle digits masked (first 3 + last 2 visible).
+     *
+     * Shared by `/api/me` and `/api/user` so the two self-scoped payloads
+     * cannot drift into exposing the raw code on one of them.
+     */
+    public function maskedNCode(): string
+    {
+        $nCode = (string) $this->n_code;
 
-        if ($this->hasPermissionTo('manage_hardware')) {
-            $abilities[] = 'hardware:read';
-            $abilities[] = 'hardware:write';
-        }
-
-        if ($this->hasAnyPermission(['view_assigned_tickets', 'view_all_tickets'])) {
-            $abilities[] = 'tickets:read';
-        }
-
-        // #1867: `tickets:write` must cover every permission the ticket write
-        // routes accept — update/destroy/assign/complete (and comment
-        // update/destroy) are gated on `manage_unit_tickets`, not `create_ticket`.
-        if ($this->hasAnyPermission(['create_ticket', 'manage_unit_tickets'])) {
-            $abilities[] = 'tickets:write';
-        }
-
-        if ($this->hasAnyPermission(['kargozini', 'manage_personnel'])) {
-            $abilities[] = 'persons:read';
-        }
-
-        if ($this->hasPermissionTo('manage_personnel')) {
-            $abilities[] = 'persons:write';
-        }
-
-        if ($this->hasPermissionTo('calendar')) {
-            $abilities[] = 'todos:read';
-            $abilities[] = 'todos:write';
-        }
-
-        if ($this->hasPermissionTo('view_hr_dashboard')) {
-            $abilities[] = 'hr:read';
-        }
-
-        if ($this->hasAnyPermission(['map', 'bw'])) {
-            $abilities[] = 'traffic:read';
-            $abilities[] = 'gis:read';
-        }
-
-        if ($this->hasPermissionTo('manage_personnel')) {
-            $abilities[] = 'reports:read';
-        }
-
-        return $abilities;
+        return strlen($nCode) <= 5
+            ? str_repeat('*', strlen($nCode))
+            : substr($nCode, 0, 3).str_repeat('*', strlen($nCode) - 5).substr($nCode, -2);
     }
 }

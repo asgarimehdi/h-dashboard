@@ -73,8 +73,9 @@ class UnitController extends Controller
     {
         $ids = $request->accessibleIds();
 
+        // Read path: out-of-scope is a 404 (API audit).
         if (! in_array($unit->id, $ids)) {
-            return response()->json(['message' => 'Unit not accessible.'], 403);
+            return response()->json(['message' => 'Unit not accessible.'], 404);
         }
 
         $data = Unit::query()
