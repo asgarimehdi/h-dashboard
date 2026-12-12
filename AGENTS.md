@@ -10,7 +10,7 @@
 
 ## Project Overview
 
-Health Dashboard is a Laravel 13.x app for hospital/healthcare hardware inventory, organizational units, tickets, and todos. Built with Livewire 4, MaryUI (DaisyUI), and Alpine.js. Fully RTL and Persian-language. Served to web and a Flutter app (Sanctum API tokens).
+Health Dashboard is a Laravel 13.x app for hospital/healthcare hardware inventory, organizational units, tickets, and todos. Built with Livewire 4, MaryUI (DaisyUI), and Alpine.js. Fully RTL and Persian-language. Served to the web UI; the same application exposes a Sanctum bearer-token API for token-based clients (no Flutter client currently ships in this repository).
 
 ### Tech Stack
 
@@ -19,7 +19,7 @@ Health Dashboard is a Laravel 13.x app for hospital/healthcare hardware inventor
 - **Frontend:** Livewire 4 — **single-file (anonymous-class) components**: the PHP class lives inline at the top of its Blade view under `resources/views/livewire/<feature>/<name>.blade.php`. Alpine.js, MaryUI (DaisyUI), Tailwind CSS 4
 - **Database:** PostgreSQL 16 (Docker, `postgis/postgis:16-3.4`) with PostGIS for spatial/GIS data
 - **Cache/Session/Queue:** Redis (Docker, image pinned in `docker-compose-pgsql-.yml`, password-protected via `REDIS_PASSWORD`)
-- **Auth:** Laravel Sanctum (session guard for web, Bearer tokens for the Flutter app)
+- **Auth:** Laravel Sanctum (session guard for web, Bearer tokens for API clients)
 - **Package Manager:** Composer (backend); npm (frontend): `npm install` + `npm run build` / `vite build` (Node 24, npm 12)
 - **E2E Testing:** Playwright (Chromium, `tests/e2e/`, `npx playwright test`)
 - **Code Quality:** PHPStan level 6 with baseline, Laravel Pint (enforced in CI + pre-commit hook)
