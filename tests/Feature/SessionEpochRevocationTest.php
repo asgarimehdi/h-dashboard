@@ -344,6 +344,114 @@ test('login writes the live epoch into the session', function () {
 });
 
 /**
+ * Drive `users.index::delete()` for a target, the way the UI does.
+ */
+function epochDeleteUser(TestCase $test, User $actor, User $target): void
+{
+    epochFreshSessionStore();
+
+    $test->actingAs($actor);
+
+    Livewire::actingAs($actor)
+        ->test('users.index')
+        ->call('delete', $target->id);
+}
+
+/**
+ * Drive `users.index::restore()` for a target, the way the UI does.
+ */
+function epochRestoreUser(TestCase $test, User $actor, User $target): void
+{
+    epochFreshSessionStore();
+
+    $test->actingAs($actor);
+
+    Livewire::actingAs($actor)
+        ->test('users.index')
+        ->call('restore', $target->id);
+}
+
+/**
+ * Issue #2213 — deactivation must not leave a sleeping web session behind.
+ *
+ * `delete()` soft-deletes the account, but the browser keeps its session row
+ * and remember-me cookie; before this fix both became valid again the moment
+ * an admin called `restore()`. The fix bumps `session_epoch` and clears
+ * `remember_token` in the same transaction, before the soft delete.
+ */
+test('#2213: deactivating a user bumps the epoch and clears the remember token', function () {
+    epochUseDriver(['session.driver' => 'database']);
+
+    $role = Role::create(['name' => 'operator', 'label' => 'اپراتور']);
+    [$actor, $unit] = epochMakeActor();
+    $target = epochMakeTarget($role, [$unit]);
+
+    $target->forceFill(['remember_token' => 'remember-the-victim'])->save();
+
+    epochDeleteUser($this, $actor, $target);
+
+    $trashed = User::withTrashed()->find($target->id);
+
+    expect($trashed->trashed())->toBeTrue()
+        ->and($trashed->session_epoch)->toBe(1)
+        ->and($trashed->remember_token)->toBeNull();
+
+    // Assert the database, not only the component state: a save after the
+    // soft delete passes through the soft-delete scope and matches zero rows.
+    $this->assertDatabaseHas('users', [
+        'id' => $target->id,
+        'session_epoch' => 1,
+        'remember_token' => null,
+    ]);
+});
+
+test('#2213: a session minted before deactivation stays dead after restore', function () {
+    epochUseDriver(['session.driver' => 'database']);
+
+    $role = Role::create(['name' => 'operator', 'label' => 'اپراتور']);
+    [$actor, $unit] = epochMakeActor();
+    $target = epochMakeTarget($role, [$unit]);
+
+    $sessionId = epochCraftSession($this, 'epochdeactivateda', $target, 0);
+
+    epochDeleteUser($this, $actor, $target);
+    epochRestoreUser($this, $actor, $target);
+
+    expect($target->fresh()->trashed())->toBeFalse();
+
+    epochGet($this, '/dashboard', $sessionId)->assertRedirect(route('login'));
+});
+
+test('#2213: a remember-me cookie minted before deactivation cannot authenticate after restore', function () {
+    epochUseDriver(['session.driver' => 'database']);
+
+    $role = Role::create(['name' => 'operator', 'label' => 'اپراتور']);
+    [$actor, $unit] = epochMakeActor();
+    $target = epochMakeTarget($role, [$unit]);
+
+    $target->forceFill(['remember_token' => 'recaller-of-the-victim'])->save();
+
+    $guard = app('auth')->guard('web');
+    $recallerName = $guard->getRecallerName();
+    $recaller = $target->id.'|'.$target->remember_token.'|'
+        .$guard->hashPasswordForCookie($target->password);
+
+    epochDeleteUser($this, $actor, $target);
+    epochRestoreUser($this, $actor, $target);
+
+    expect($target->fresh()->trashed())->toBeFalse();
+
+    // No session cookie: the request can only authenticate through the
+    // recaller cookie. A cleared remember token must make it inert.
+    app('session.store')->flush();
+    app('auth')->forgetGuards();
+
+    $this->withCookie($recallerName, $recaller)
+        ->get('/dashboard')
+        ->assertRedirect(route('login'));
+});
+
+/**
  * Issue #2136 — the listener is registered by Laravel's event discovery, not
  * by a hand-maintained `EventServiceProvider::$listen` map. Assert on the raw
  * map: `getListeners()` resolves each entry into a Closure.

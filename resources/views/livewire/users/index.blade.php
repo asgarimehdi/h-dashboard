@@ -285,6 +285,19 @@ return new class extends Component
         // write boundary if either check is ever relaxed.
         \Illuminate\Support\Facades\DB::transaction(function () use ($user): void {
             RoleGuard::assertAdminUserSurvives($user);
+
+            // Issue #2213: deactivation must also end the account's web
+            // session. The epoch bump kills the current session on its next
+            // request and the cleared remember token stops the recaller
+            // cookie from minting a fresh one — both are needed, and both are
+            // written BEFORE the soft delete: `runSoftDelete()` stamps
+            // `deleted_at` on this instance, so a later save() would be
+            // scoped out and silently match zero rows.
+            $user->forceFill([
+                'session_epoch' => (int) $user->session_epoch + 1,
+                'remember_token' => null,
+            ])->save();
+
             $user->delete();
 
             // Issue #2210: deactivation is the strongest account action an
