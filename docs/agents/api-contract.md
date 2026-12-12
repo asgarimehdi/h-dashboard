@@ -8,7 +8,7 @@ The machine-readable contract for every `/api/*` route lives at
 **`docs/api/openapi.json`** (OpenAPI 3.1). It is generated from the routes,
 FormRequests, controllers and Resources by [Scramble](https://scramble.dedoc.co)
 `0.13.x` — pinned exactly in `composer.json` — and **committed**: the file is the
-source of truth for API clients (the Flutter app), not a build artifact.
+source of truth for API clients, not a build artifact.
 
 `references/api-endpoints.md` stays the human-readable reference. If the two
 disagree, the spec is right and the prose is stale.
@@ -53,8 +53,8 @@ the same PR that changes an endpoint.
 ## Phase-1 error contract is documentation-only
 
 The documented 401/403/404/422 bodies are what the controllers **already**
-return; no exception renderer was changed (owner decision on #2142). The Flutter
-client depends on the current codes and on `errors.<field>` for 422, so a
+return; no exception renderer was changed (owner decision on #2142). API
+clients depend on the current codes and on `errors.<field>` for 422, so a
 behavioural unification of the envelope is a separate, breaking change.
 
 The two 503 responses (the Zabbix availability endpoints) have since been
@@ -118,8 +118,8 @@ yet (owner decision: gradual rollout).
 
 ## Dart client smoke test (manual)
 
-The acceptance criterion is "the Flutter app can generate models from the
-contract". That is proved by running a generator against the committed file —
+The acceptance criterion is that a Dart client can generate models from the
+contract. That is proved by running a generator against the committed file —
 it is **not** a CI step: OpenAPI Generator's Dart generators only have beta
 support for 3.1, and CI must not download a generator on every run.
 
