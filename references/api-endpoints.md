@@ -267,13 +267,13 @@ All scoped via `AccessService::accessibleUnitIds()`. Web pages: `/hr-dashboard` 
 | GET | `/api/zabbix/traffic` | Network traffic from Zabbix — item IDs must be registered on an active `zabbix_devices` row (else 422) |
 | GET | `/api/zabbix/multi-latest` | Multi-item latest values (cached) — same active-device allowlist (any unregistered ID rejects the whole request, 422) |
 
-**Item-ID allowlist (#1621):** both endpoints accept only item IDs present on an **active** `zabbix_devices` row (`ZabbixDevice::registeredItemIds()` — the union of the five id columns). The check runs inside validation, before any cache key is built or the upstream is called, so an unregistered ID never mints a cache entry. An empty registry is fail-closed (`Rule::in([])` rejects everything). Malformed input stays 422 with the same per-field keys; the 503 upstream contract is unchanged.
+**Item-ID allowlist (#1621):** both endpoints accept only item IDs present on an **active** `zabbix_devices` row (`ZabbixDevice::registeredItemIds()` — the union of the five id columns). The check runs inside validation, before any cache key is built or the upstream is called, so an unregistered ID never mints a cache entry. An empty registry is fail-closed (`Rule::in([])` rejects everything). Malformed input stays 422 with the same per-field keys; the 503 upstream contract is status 503 with `{"message": "Service temporarily unavailable"}` (the body key was normalized from `error` in T2/#2211).
 
 **Typed transport (issue #741):** controllers depend on the `App\Services\Zabbix\ZabbixClient` interface, not on `ZabbixService` directly.
 
 - `ZabbixResult` is a final value object: `success($data)` / `fail($failure, $message)`, read via `isOk()`, `failed()`, `data()`, `failure()`, `message()`. Failure kinds are `timeout`, `connection`, `invalid_response`, `error`.
 - `ServiceZabbixClient` is the only implementation (bound in `AppServiceProvider`); it is the single place raw service calls get classified.
-- Both controllers map a failure to **503**, unchanged. The old `catch (\Throwable)` around these calls is **gone** — the typed result is what guards them now, so do not restore the try/catch or drop the 503 mapping.
+- Both controllers map a failure to **503** with `{"message": "Service temporarily unavailable"}`. The typed result is the primary guard; the controllers still keep a `try/catch (\Throwable)` backstop that maps to the same 503 — do not remove either layer or the 503 mapping.
 - `tests/Unit/ZabbixAdapterTest.php` proves every classification (timeout, connection refused, HTTP error status, invalid JSON, unexpected throw) against a **stub client, with no Zabbix server**.
 - **Connection test (issue #713):** `ZabbixService::testApiConnection()` calls the real `apiinfo.version` RPC and throws unless the response carries a string `result`; `testConnection()` checks API reachability before item existence and surfaces the reported version.
 - **Per-page batching:** `/it/networks` and `/it/wireless` each issue **one batched poll**, not one request per gauge/widget.

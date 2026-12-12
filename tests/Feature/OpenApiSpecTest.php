@@ -336,6 +336,44 @@ class OpenApiSpecTest extends TestCase
         $this->assertArrayHasKey('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', $export);
     }
 
+    public function test_zabbix_endpoints_document_the_503_error_envelope(): void
+    {
+        $paths = $this->paths();
+
+        // Only the two Zabbix-backed endpoints map an upstream failure to a
+        // 503; no unrelated operation may grow one by accident.
+        $withServiceUnavailable = [];
+        foreach ($this->operations() as [$method, $path, $operation]) {
+            if (isset($operation['responses']['503'])) {
+                $withServiceUnavailable[] = strtoupper($method).' '.$path;
+            }
+        }
+        sort($withServiceUnavailable);
+
+        $this->assertSame(
+            ['GET /zabbix/multi-latest', 'GET /zabbix/traffic'],
+            $withServiceUnavailable,
+            'Only the Zabbix availability endpoints document a 503.',
+        );
+
+        foreach (['/zabbix/traffic', '/zabbix/multi-latest'] as $path) {
+            $this->assertSame(
+                '#/components/responses/ServiceUnavailable',
+                $paths[$path]['get']['responses']['503']['$ref'] ?? null,
+                "{$path} must document its 503 response.",
+            );
+        }
+
+        $component = $this->spec()['components']['responses']['ServiceUnavailable'] ?? null;
+        $this->assertIsArray($component);
+        $this->assertNotSame('', $component['description'] ?? '', 'The 503 component needs a description.');
+        $this->assertSame(
+            '#/components/schemas/ErrorResponse',
+            $component['content']['application/json']['schema']['$ref'] ?? null,
+            'The 503 body uses the `message` envelope.',
+        );
+    }
+
     public function test_notification_unread_count_documents_the_bodyless_304_response(): void
     {
         $paths = $this->paths();

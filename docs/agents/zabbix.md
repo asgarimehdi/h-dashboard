@@ -12,7 +12,7 @@
 
 - `ZabbixResult::success($data)` / `::fail($failure, $message)`; read with `isOk()`, `failed()`, `data()`, `failure()`, `message()`.
 - Failure kinds: `timeout`, `connection`, `invalid_response`, `error`.
-- `TrafficController` and `MultiLatestValueController` now **branch on the result** and keep the **unchanged 503** contract. Transport failures become a `ZabbixResult` inside `ServiceZabbixClient`, so no `catch (\Throwable)` is needed there; the controllers still wrap their actions in `try/catch (\Throwable)` as a backstop and map that to 503 as well — do not remove either layer or the 503 mapping.
+- `TrafficController` and `MultiLatestValueController` now **branch on the result** and keep the **503** contract (status 503 with `{"message": "Service temporarily unavailable"}` — the body uses the shared `message` envelope, T2/#2211). Transport failures become a `ZabbixResult` inside `ServiceZabbixClient`, so no `catch (\Throwable)` is needed there; the controllers still wrap their actions in `try/catch (\Throwable)` as a backstop and map that to 503 as well — do not remove either layer or the 503 mapping.
 - The point is testability: `tests/Unit/ZabbixAdapterTest.php` proves each classification (timeout, connection refused, HTTP error status, invalid JSON, unexpected) with a **stub client and no Zabbix server**.
 
 > **Do not call `ZabbixService` directly from a controller, queued job or console command.** Depend on `ZabbixClient`; that is the boundary that keeps failures as values.

@@ -38,6 +38,9 @@ the same PR that changes an endpoint.
   - `Unauthorized` (401), `Forbidden` (403), `NotFound` (404) and
     `ValidationError` (422) response components, wired onto every operation that
     can produce them;
+  - `ServiceUnavailable` (503) — the same `message` envelope — wired onto the
+    two Zabbix availability endpoints (`/zabbix/traffic`,
+    `/zabbix/multi-latest`) that map an upstream failure to 503;
   - the two binary download responses (`/tickets/{ticket}/attachments/{attachment}`,
     `/hardware/{hardware}/audits/export`);
   - a relative `/api` server so the committed file is host-independent.
@@ -53,6 +56,12 @@ The documented 401/403/404/422 bodies are what the controllers **already**
 return; no exception renderer was changed (owner decision on #2142). The Flutter
 client depends on the current codes and on `errors.<field>` for 422, so a
 behavioural unification of the envelope is a separate, breaking change.
+
+The two 503 responses (the Zabbix availability endpoints) have since been
+normalized to the same envelope: they now return `{"message": "Service
+temporarily unavailable"}` instead of `{"error": …}` (T2, #2211). Status and
+text are unchanged; clients that read the old `error` key must switch to
+`message`.
 
 `ErrorResponse` is the one envelope to model:
 
@@ -108,8 +117,9 @@ exposes only the JSON document route (`/docs/api.json`, local env or the
 - OpenAPI 3.1.2, relative server, no example values;
 - every `/api/*` route (all methods) has an operation — the 13 route groups are
   checked explicitly;
-- `ErrorResponse` / `ValidationError` components and 401/403/404/422 wiring on
-  every applicable operation;
+- `ErrorResponse` / `ValidationError` / `ServiceUnavailable` components and
+  401/403/404/422 wiring on every applicable operation, plus 503 on exactly the
+  two Zabbix availability endpoints;
 - bearer security scheme, unique route-derived operationIds, and the
   `x-required-*` access metadata for representative routes;
 - binary download responses.

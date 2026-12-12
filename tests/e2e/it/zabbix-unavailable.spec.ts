@@ -5,7 +5,7 @@ import { test, expect, login } from '../shared/fixtures';
  * say «دسترسی به سرور مقدور نمی باشد» instead of showing a raw HTTP code or
  * a silently blank chart.
  *
- * The API layer already returns 503 (`{'error': 'Service temporarily
+ * The API layer already returns 503 (`{'message': 'Service temporarily
  * unavailable'}`) from TrafficController and MultiLatestValueController. This
  * spec stubs those routes at the network layer, so it exercises the exact
  * client-side mapping the user asked for.
@@ -24,14 +24,14 @@ async function stubZabbixDown(page: import('@playwright/test').Page) {
     route.fulfill({
       status: 503,
       contentType: 'application/json',
-      body: JSON.stringify({ error: 'Service temporarily unavailable' }),
+      body: JSON.stringify({ message: 'Service temporarily unavailable' }),
     }),
   );
   await page.route('**/api/zabbix/multi-latest*', (route) =>
     route.fulfill({
       status: 503,
       contentType: 'application/json',
-      body: JSON.stringify({ error: 'Service temporarily unavailable' }),
+      body: JSON.stringify({ message: 'Service temporarily unavailable' }),
     }),
   );
 }
