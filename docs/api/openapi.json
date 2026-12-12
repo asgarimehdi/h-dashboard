@@ -11545,7 +11545,7 @@
                 }
             },
             "ServiceUnavailable": {
-                "description": "Service unavailable \u2014 the upstream Zabbix server is unreachable or returned an unexpected reply. Retry later.",
+                "description": "Service unavailable \u2014 the upstream Zabbix server or its cache did not answer, or returned an unexpected reply. Retry later.",
                 "content": {
                     "application/json": {
                         "schema": {

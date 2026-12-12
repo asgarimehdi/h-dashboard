@@ -37,6 +37,17 @@ use Dedoc\Scramble\Support\Generator\Types\StringType;
 final class ApiContractTransformer implements DocumentTransformer
 {
     /**
+     * The two endpoints backed by Zabbix: their item-id query parameter names,
+     * and the set that can answer a failed upstream with the 503 envelope.
+     *
+     * @var array<string, list<string>>
+     */
+    private const ZABBIX_ENDPOINTS = [
+        'zabbix/traffic' => ['out_item_id', 'in_item_id'],
+        'zabbix/multi-latest' => ['item_ids', 'item_ids[]'],
+    ];
+
+    /**
      * The query parameters each GIS endpoint actually applies.
      *
      * Every GIS action type-hints the same `GisRequest`, so Scramble emits the
@@ -119,7 +130,7 @@ final class ApiContractTransformer implements DocumentTransformer
             ->setContent('application/json', $validationRef);
 
         $components->responses['ServiceUnavailable'] = Response::make(503)
-            ->setDescription('Service unavailable — the upstream Zabbix server is unreachable or returned an unexpected reply. Retry later.')
+            ->setDescription('Service unavailable — the upstream Zabbix server or its cache did not answer, or returned an unexpected reply. Retry later.')
             ->setContent('application/json', $errorRef);
     }
 
@@ -176,7 +187,7 @@ final class ApiContractTransformer implements DocumentTransformer
         // catch block, which Scramble cannot infer; only these two operations
         // can produce it.
         if ($operation->method === 'get'
-            && in_array(ltrim($path, '/'), ['zabbix/traffic', 'zabbix/multi-latest'], true)) {
+            && isset(self::ZABBIX_ENDPOINTS[ltrim($path, '/')])) {
             $responses['503'] = new Reference('responses', 'ServiceUnavailable', $components);
         }
 
@@ -247,11 +258,7 @@ final class ApiContractTransformer implements DocumentTransformer
             return;
         }
 
-        $names = match (ltrim($path, '/')) {
-            'zabbix/multi-latest' => ['item_ids', 'item_ids[]'],
-            'zabbix/traffic' => ['out_item_id', 'in_item_id'],
-            default => [],
-        };
+        $names = self::ZABBIX_ENDPOINTS[ltrim($path, '/')] ?? [];
 
         if ($names === []) {
             return;

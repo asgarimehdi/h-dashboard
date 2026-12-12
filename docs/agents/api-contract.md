@@ -57,10 +57,11 @@ return; no exception renderer was changed (owner decision on #2142). The Flutter
 client depends on the current codes and on `errors.<field>` for 422, so a
 behavioural unification of the envelope is a separate, breaking change.
 
-One 503 body has since been normalized to the same envelope: the two Zabbix
-availability endpoints now return `{"message": "Service temporarily
-unavailable"}` instead of `{"error": …}` (T2, #2211). Status and text are
-unchanged; clients that read the old `error` key must switch to `message`.
+The two 503 responses (the Zabbix availability endpoints) have since been
+normalized to the same envelope: they now return `{"message": "Service
+temporarily unavailable"}` instead of `{"error": …}` (T2, #2211). Status and
+text are unchanged; clients that read the old `error` key must switch to
+`message`.
 
 `ErrorResponse` is the one envelope to model:
 

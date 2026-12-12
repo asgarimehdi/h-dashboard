@@ -215,7 +215,7 @@ class MultiLatestValueControllerTest extends TestCase
             ->assertJsonValidationErrors(['item_ids.0']);
     }
 
-    public function test_returns_500_when_zabbix_fails(): void
+    public function test_returns_503_when_zabbix_fails(): void
     {
         $this->mock(ZabbixService::class, function ($mock) {
             $mock->shouldReceive('getLatestValues')
@@ -229,7 +229,7 @@ class MultiLatestValueControllerTest extends TestCase
         );
 
         $response->assertStatus(503)
-            ->assertJsonPath('message', 'Service temporarily unavailable')
+            ->assertExactJson(['message' => 'Service temporarily unavailable'])
             ->assertJsonMissingPath('error');
     }
 
@@ -244,7 +244,7 @@ class MultiLatestValueControllerTest extends TestCase
         $response = $this->apiGet('/api/zabbix/multi-latest?item_ids[]=123', $this->authUser());
 
         $response->assertStatus(503)
-            ->assertJsonPath('message', 'Service temporarily unavailable')
+            ->assertExactJson(['message' => 'Service temporarily unavailable'])
             ->assertJsonMissingPath('error');
         $this->assertNull(Cache::get('multi_latest_123'));
     }

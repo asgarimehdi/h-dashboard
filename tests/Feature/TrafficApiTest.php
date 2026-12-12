@@ -271,7 +271,7 @@ class TrafficApiTest extends TestCase
 
         $this->apiGet($url, $token)
             ->assertStatus(503)
-            ->assertJsonPath('message', 'Service temporarily unavailable')
+            ->assertExactJson(['message' => 'Service temporarily unavailable'])
             ->assertJsonMissingPath('error');
 
         $this->assertNull(
@@ -348,7 +348,7 @@ class TrafficApiTest extends TestCase
         $response = $this->apiGet('/api/zabbix/traffic?out_item_id=100&in_item_id=200', $token);
 
         $response->assertStatus(503)
-            ->assertJsonPath('message', 'Service temporarily unavailable')
+            ->assertExactJson(['message' => 'Service temporarily unavailable'])
             ->assertJsonMissingPath('error');
     }
 
@@ -371,7 +371,7 @@ class TrafficApiTest extends TestCase
 
         $this->apiGet('/api/zabbix/traffic?out_item_id=100&in_item_id=200', $token)
             ->assertStatus(503)
-            ->assertJsonPath('message', 'Service temporarily unavailable')
+            ->assertExactJson(['message' => 'Service temporarily unavailable'])
             ->assertJsonMissingPath('error');
     }
 
@@ -503,7 +503,7 @@ class TrafficApiTest extends TestCase
 
         $this->apiGet('/api/zabbix/traffic?out_item_id=100&in_item_id=200', $token)
             ->assertStatus(503)
-            ->assertJsonPath('message', 'Service temporarily unavailable')
+            ->assertExactJson(['message' => 'Service temporarily unavailable'])
             ->assertJsonMissingPath('error');
 
         $this->assertNull(
