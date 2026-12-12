@@ -10,6 +10,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Session;
 use Laravel\Sanctum\Sanctum;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\Support\Concerns\InteractsWithTestSetup;
 use Tests\TestCase;
 
@@ -292,6 +293,73 @@ class NotificationApiTest extends TestCase
         $response->assertJsonPath('meta.current_page', 1);
     }
 
+    public function test_expired_since_resync_links_drop_the_stale_cursor(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit();
+
+        $base = now()->subDays(10)->startOfSecond();
+        for ($i = 0; $i < 5; $i++) {
+            $this->makeNotification($user, $base->copy()->addMinutes($i), "n{$i}");
+        }
+
+        $response = $this->actingAs($user)->getJson(
+            '/api/notifications?since='.urlencode(now()->subDays(8)->toISOString()).'&per_page=2'
+        );
+
+        $response->assertOk()->assertJsonCount(2, 'data');
+        $response->assertJsonPath('meta.resync', true);
+        $response->assertJsonPath('meta.current_page', 1);
+        $response->assertJsonPath('meta.per_page', 2);
+        $response->assertJsonStructure([
+            'data',
+            'links' => ['first', 'last', 'prev', 'next'],
+            'meta' => ['current_page', 'last_page', 'per_page', 'total', 'resync'],
+        ]);
+
+        $next = $response->json('links.next');
+        $this->assertNotNull($next);
+
+        parse_str((string) parse_url($next, PHP_URL_QUERY), $nextQuery);
+        $this->assertArrayNotHasKey('since', $nextQuery);
+        $this->assertSame('2', (string) $nextQuery['per_page']);
+        $this->assertSame('2', (string) $nextQuery['page']);
+
+        $firstIds = collect($response->json('data'))->pluck('id')->all();
+
+        // Following the link must leave the resync branch and advance the page.
+        $nextUri = parse_url($next, PHP_URL_PATH).'?'.parse_url($next, PHP_URL_QUERY);
+        $second = $this->actingAs($user)->getJson($nextUri);
+        $second->assertOk()->assertJsonCount(2, 'data');
+        $second->assertJsonPath('meta.current_page', 2);
+        $second->assertJsonMissingPath('meta.resync');
+
+        $secondIds = collect($second->json('data'))->pluck('id')->all();
+        $this->assertNotSame($firstIds, $secondIds);
+        $this->assertEmpty(array_intersect($firstIds, $secondIds));
+    }
+
+    public function test_normal_since_cursor_keeps_its_own_contract(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit();
+
+        $base = now()->subMinutes(10)->startOfSecond();
+        $notifications = [];
+        for ($i = 0; $i < 4; $i++) {
+            $notifications[] = $this->makeNotification($user, $base->copy()->addSeconds($i), "n{$i}");
+        }
+
+        $response = $this->actingAs($user)->getJson(
+            '/api/notifications?since='.urlencode($base->toISOString()).'&per_page=2'
+        );
+
+        $response->assertOk()->assertJsonCount(2, 'data');
+        $response->assertJsonPath('meta.has_more', true);
+        $response->assertJsonStructure(['data', 'meta' => ['next_since', 'has_more']]);
+        $response->assertJsonMissingPath('meta.resync');
+        $response->assertJsonMissingPath('links');
+        $this->assertSame($notifications[0]->id, $response->json('data.0.id'));
+    }
+
     // ── unread-count ETag (issue #2141) ──────────────────────────────────
 
     public function test_unread_count_returns_private_etag_and_304_on_match(): void
@@ -375,6 +443,153 @@ class NotificationApiTest extends TestCase
         // Identical count and timestamp, different owner: no cross-user 304.
         $other->assertOk()->assertJson(['count' => 1]);
         $this->assertNotSame($firstEtag, $other->headers->get('ETag'));
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function invalidPerPageProvider(): array
+    {
+        return [
+            'boolean true' => ['true'],
+            'float' => ['1.5'],
+            'quoted decimal' => ['"1.5"'],
+            'zero' => ['0'],
+            'negative' => ['-1'],
+            'malformed string' => ['abc'],
+            'scientific notation' => ['1e2'],
+        ];
+    }
+
+    public function test_per_page_default_custom_and_max_are_applied(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit();
+
+        $base = now()->subHour()->startOfSecond();
+        for ($i = 0; $i < 25; $i++) {
+            $this->makeNotification($user, $base->copy()->addSeconds($i), "n{$i}");
+        }
+
+        $default = $this->actingAs($user)->getJson('/api/notifications')->assertOk();
+        $default->assertJsonStructure(['data', 'links', 'meta']);
+        $this->assertCount(20, $default->json('data'));
+        $this->assertSame(20, $default->json('meta.per_page'));
+        $this->assertSame(25, $default->json('meta.total'));
+        $this->assertSame('n24', $default->json('data.0.title'));
+
+        $custom = $this->actingAs($user)->getJson('/api/notifications?per_page=5')->assertOk();
+        $this->assertCount(5, $custom->json('data'));
+        $this->assertSame(5, $custom->json('meta.per_page'));
+        $this->assertSame(5, $custom->json('meta.last_page'));
+        $this->assertSame(25, $custom->json('meta.total'));
+        $this->assertSame(2, (int) $this->queryValue($custom->json('links.next'), 'page'));
+        $this->assertSame('5', $this->queryValue($custom->json('links.next'), 'per_page'));
+
+        $max = $this->actingAs($user)->getJson('/api/notifications?per_page=100')->assertOk();
+        $this->assertSame(100, $max->json('meta.per_page'));
+        $this->assertCount(25, $max->json('data'));
+
+        $this->actingAs($user)
+            ->getJson('/api/notifications?per_page=101')
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['per_page']);
+        $this->assertSame(25, Notification::where('user_id', $user->id)->count());
+    }
+
+    #[DataProvider('invalidPerPageProvider')]
+    public function test_list_rejects_invalid_per_page_without_mutating_data(string $value): void
+    {
+        ['user' => $user] = $this->createUserWithUnit();
+
+        $base = now()->subMinutes(10)->startOfSecond();
+        $this->makeNotification($user, $base, 'one');
+        $this->makeNotification($user, $base->copy()->addMinute(), 'two')->markAsRead();
+
+        $totalBefore = Notification::where('user_id', $user->id)->count();
+        $unreadBefore = $this->actingAs($user)
+            ->getJson('/api/notifications/unread-count')
+            ->json('count');
+
+        $this->actingAs($user)
+            ->getJson('/api/notifications?per_page='.urlencode($value))
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['per_page']);
+
+        $this->assertSame($totalBefore, Notification::where('user_id', $user->id)->count());
+        $this->assertSame(
+            $unreadBefore,
+            $this->actingAs($user)->getJson('/api/notifications/unread-count')->json('count'),
+        );
+    }
+
+    public function test_list_rejects_an_array_per_page(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit();
+        $this->makeNotification($user, now()->subMinute(), 'one');
+
+        $this->actingAs($user)
+            ->getJson('/api/notifications?per_page[]=1')
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['per_page']);
+    }
+
+    public function test_per_page_keeps_newest_first_ordering_and_unread_state(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit();
+
+        $base = now()->subMinutes(10)->startOfSecond();
+        $oldest = $this->makeNotification($user, $base, 'oldest');
+        $middle = $this->makeNotification($user, $base->copy()->addMinute(), 'middle');
+        $newest = $this->makeNotification($user, $base->copy()->addMinutes(2), 'newest');
+        $middle->markAsRead();
+
+        $first = $this->actingAs($user)->getJson('/api/notifications?per_page=2')->assertOk();
+        $this->assertSame($newest->id, $first->json('data.0.id'));
+        $this->assertSame($middle->id, $first->json('data.1.id'));
+        $this->assertFalse($first->json('data.0.is_read'));
+        $this->assertTrue($first->json('data.1.is_read'));
+        $this->assertSame(1, $first->json('meta.current_page'));
+
+        $second = $this->actingAs($user)->getJson('/api/notifications?per_page=2&page=2')->assertOk();
+        $this->assertCount(1, $second->json('data'));
+        $this->assertSame($oldest->id, $second->json('data.0.id'));
+        $this->assertSame(2, $second->json('meta.current_page'));
+    }
+
+    public function test_since_cursor_honours_per_page(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit();
+
+        $base = now()->subHour()->startOfSecond();
+        $notifications = [];
+        for ($i = 0; $i < 7; $i++) {
+            $notifications[] = $this->makeNotification($user, $base->copy()->addSeconds($i), "n{$i}");
+        }
+
+        $response = $this->actingAs($user)->getJson(
+            '/api/notifications?since='.urlencode($base->toISOString()).'&per_page=3'
+        );
+
+        $response->assertOk()->assertJsonCount(3, 'data');
+        $response->assertJsonPath('meta.has_more', true);
+        $this->assertSame(
+            $notifications[2]->created_at->toISOString(),
+            $response->json('meta.next_since'),
+        );
+    }
+
+    /**
+     * Read the value of one query-string key from a pagination URL.
+     */
+    private function queryValue(?string $url, string $key): ?string
+    {
+        if ($url === null) {
+            return null;
+        }
+
+        parse_str((string) parse_url($url, PHP_URL_QUERY), $query);
+
+        return isset($query[$key]) ? (string) $query[$key] : null;
     }
 
     private function makeNotification(User $user, Carbon $createdAt, string $title = 'Test'): Notification

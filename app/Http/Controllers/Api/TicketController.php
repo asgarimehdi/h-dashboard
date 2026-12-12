@@ -11,6 +11,8 @@ use App\Models\Attachment;
 use App\Models\Ticket;
 use App\Models\Unit;
 use App\Models\User;
+use App\Rules\PerPage;
+use App\Rules\StrictInteger;
 use App\Rules\TicketTargetUnit;
 use App\Services\ActivityLogService;
 use App\Services\TicketTransitionFailure;
@@ -18,6 +20,7 @@ use App\Services\TicketTransitionService;
 use App\Support\ActorLabel;
 use App\Traits\TicketsQueryScopes;
 use Closure;
+use Dedoc\Scramble\Attributes\QueryParameter;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -169,6 +172,7 @@ class TicketController extends Controller
         return $options;
     }
 
+    #[QueryParameter('per_page', type: 'integer', description: 'Number of results per page (1-100). Defaults to 20.', default: 20, infer: false)]
     public function index(UnitScopedRequest $request): AnonymousResourceCollection
     {
         // #2145: `assigned_to_me` is validated as a boolean so `?assigned_to_me=0`
@@ -182,6 +186,10 @@ class TicketController extends Controller
             'search' => ['sometimes', 'nullable', 'string', 'max:100'],
             'unit_id' => ['sometimes', 'nullable', 'integer'],
             'assigned_to_me' => ['sometimes', 'nullable', 'boolean'],
+            // T4 (#2211): strict positive integer, capped at 100. `StrictInteger`
+            // rejects booleans/floats/decimal strings; `PerPage` owns the
+            // 1..100 bound (422 rather than a silent clamp).
+            'per_page' => ['sometimes', new StrictInteger, new PerPage(100)],
         ]);
 
         $user = $request->user();
@@ -224,7 +232,8 @@ class TicketController extends Controller
             $query->where('current_assignee_id', $user->id);
         }
 
-        $tickets = $query->latest()->paginate(20);
+        $perPage = min($request->integer('per_page', 20), 100);
+        $tickets = $query->latest()->paginate($perPage)->withQueryString();
 
         return TicketResource::collection($tickets);
     }

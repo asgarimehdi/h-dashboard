@@ -1584,6 +1584,173 @@ class TicketApiTest extends TestCase
         }
     }
 
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function invalidPerPageProvider(): array
+    {
+        return [
+            'boolean true' => ['true'],
+            'float' => ['1.5'],
+            'quoted decimal' => ['"1.5"'],
+            'zero' => ['0'],
+            'negative' => ['-1'],
+            'malformed string' => ['abc'],
+            'scientific notation' => ['1e2'],
+        ];
+    }
+
+    public function test_per_page_default_custom_and_max_are_applied(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+        $this->createListTickets($unit, $user, 25);
+        $token = $this->createApiToken($user, ['tickets:read']);
+
+        $default = $this->apiGet('/api/tickets', $token)->assertOk();
+        $default->assertJsonStructure(['data', 'links', 'meta']);
+        $this->assertCount(20, $default->json('data'));
+        $this->assertSame(20, $default->json('meta.per_page'));
+        $this->assertSame(25, $default->json('meta.total'));
+
+        $custom = $this->apiGet('/api/tickets?per_page=5', $token)->assertOk();
+        $this->assertCount(5, $custom->json('data'));
+        $this->assertSame(5, $custom->json('meta.per_page'));
+        $this->assertSame(5, $custom->json('meta.last_page'));
+        $this->assertSame(25, $custom->json('meta.total'));
+        $this->assertSame(2, (int) $this->queryValue($custom->json('links.next'), 'page'));
+        $this->assertSame('5', $this->queryValue($custom->json('links.next'), 'per_page'));
+
+        $max = $this->apiGet('/api/tickets?per_page=100', $token)->assertOk();
+        $this->assertSame(100, $max->json('meta.per_page'));
+        $this->assertCount(25, $max->json('data'));
+
+        $this->apiGet('/api/tickets?per_page=101', $token)
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['per_page']);
+        $this->assertSame(25, Ticket::count());
+    }
+
+    #[DataProvider('invalidPerPageProvider')]
+    public function test_index_rejects_invalid_per_page_without_mutating_data(string $value): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+        $this->createListTickets($unit, $user, 2);
+        $token = $this->createApiToken($user, ['tickets:read']);
+        $countBefore = Ticket::count();
+
+        $this->apiGet('/api/tickets?per_page='.urlencode($value), $token)
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['per_page']);
+
+        $this->assertSame($countBefore, Ticket::count());
+    }
+
+    public function test_index_rejects_an_array_per_page(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+        $this->createListTickets($unit, $user, 1);
+        $token = $this->createApiToken($user, ['tickets:read']);
+
+        $this->apiGet('/api/tickets?per_page[]=1', $token)
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['per_page']);
+    }
+
+    public function test_per_page_keeps_filters_authorization_and_scope(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+
+        $accessibleIds = [];
+        for ($i = 0; $i < 3; $i++) {
+            $accessibleIds[] = Ticket::create([
+                'ticket_code' => "T-PAGE-CREATED-{$i}",
+                'user_id' => $user->id,
+                'unit_id' => $unit->id,
+                'subject' => "Created {$i}",
+                'content' => 'Body',
+                'priority' => 'normal',
+                'status' => 'created',
+            ])->id;
+        }
+
+        for ($i = 0; $i < 2; $i++) {
+            Ticket::create([
+                'ticket_code' => "T-PAGE-FORWARDED-{$i}",
+                'user_id' => $user->id,
+                'unit_id' => $unit->id,
+                'subject' => "Forwarded {$i}",
+                'content' => 'Body',
+                'priority' => 'normal',
+                'status' => 'forwarded',
+            ]);
+        }
+
+        $otherUnit = Unit::factory()->create();
+        for ($i = 0; $i < 4; $i++) {
+            Ticket::create([
+                'ticket_code' => "T-PAGE-HIDDEN-{$i}",
+                'user_id' => $user->id,
+                'unit_id' => $otherUnit->id,
+                'subject' => "Hidden {$i}",
+                'content' => 'Body',
+                'priority' => 'normal',
+                'status' => 'created',
+            ]);
+        }
+
+        $token = $this->createApiToken($user, ['tickets:read']);
+
+        $page = $this->apiGet('/api/tickets?status=created&per_page=2&page=1', $token)->assertOk();
+        $this->assertCount(2, $page->json('data'));
+        $this->assertSame(3, $page->json('meta.total'));
+        $this->assertSame(2, (int) $this->queryValue($page->json('links.next'), 'page'));
+        $this->assertSame('2', $this->queryValue($page->json('links.next'), 'per_page'));
+
+        foreach ($page->json('data') as $ticket) {
+            $this->assertSame('created', $ticket['status']);
+            $this->assertContains($ticket['id'], $accessibleIds);
+        }
+
+        $withoutAbility = $this->createApiToken($user, ['tickets:write']);
+        $this->apiGet('/api/tickets?per_page=2&page=1', $withoutAbility)->assertForbidden();
+    }
+
+    /**
+     * @return list<Ticket>
+     */
+    private function createListTickets(Unit $unit, User $user, int $count): array
+    {
+        $tickets = [];
+
+        for ($i = 0; $i < $count; $i++) {
+            $tickets[] = Ticket::create([
+                'ticket_code' => "T-LIST-PAGE-{$i}",
+                'user_id' => $user->id,
+                'unit_id' => $unit->id,
+                'subject' => "Page {$i}",
+                'content' => 'Body',
+                'priority' => 'normal',
+                'status' => 'created',
+            ]);
+        }
+
+        return $tickets;
+    }
+
+    /**
+     * Read the value of one query-string key from a pagination URL.
+     */
+    private function queryValue(?string $url, string $key): ?string
+    {
+        if ($url === null) {
+            return null;
+        }
+
+        parse_str((string) parse_url($url, PHP_URL_QUERY), $query);
+
+        return isset($query[$key]) ? (string) $query[$key] : null;
+    }
+
     public function test_ticket_resource_exposes_expected_fields(): void
     {
         ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
