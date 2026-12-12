@@ -2,6 +2,7 @@
 
 namespace App\Http\Requests;
 
+use App\Rules\StrictInteger;
 use App\Support\JalaliDateRange;
 use Carbon\Carbon;
 use Illuminate\Validation\Rule;
@@ -27,7 +28,10 @@ class DiseasePeriodRequest extends UnitScopedRequest
     public function rules(): array
     {
         return [
-            'disease' => ['required', 'integer', Rule::exists('diseases', 'id')],
+            // #2219: the shared rule (introduced in #2218) rejects non-integer
+            // types without breaking numeric query strings such as "12", which
+            // Laravel's `integer:strict` would.
+            'disease' => ['required', 'bail', new StrictInteger, Rule::exists('diseases', 'id')],
             'from' => ['nullable', 'string', 'regex:/^\d{4}\/\d{2}\/\d{2}$/'],
             'to' => ['nullable', 'string', 'regex:/^\d{4}\/\d{2}\/\d{2}$/'],
         ];
