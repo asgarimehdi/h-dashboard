@@ -56,7 +56,7 @@ Each line is the whole rule; the link holds the detail and the evidence.
 - **Sanctum refresh tokens carry lineage** — `personal_access_tokens.family_id` is one UUID per login; rotation soft-revokes (`rotated_at`/`revoked_at`) instead of deleting, a replayed rotated token revokes only that family with a generic 401, and revoked rows never count toward `SANCTUM_MAX_TOKENS_PER_USER`. Never log a token, its hash or the Authorization header. → [api-auth](docs/agents/api-auth.md)
 - **Controllers, queued jobs and console commands depend on `ZabbixClient`, never `ZabbixService`.** Controllers map a failed `ZabbixResult` to **503**; `SyncZabbixJob` records a failure row; `zabbix:sync` exits 1. → [zabbix](docs/agents/zabbix.md)
 - **The Leaflet instance is owned by `Alpine.store('map')`** — never `window.map`, never a "wait until a map exists" loop, never a Leaflet instance in Alpine reactive state. `maps/map.blade.php` is the only place allowed to call `L.map()`. → [maps](docs/agents/maps.md)
-- **`units.boundary_id` is `ON DELETE CASCADE`** — null it out (`$unit->update(['boundary_id' => null])`) **before** deleting the boundary row, or the unit and its subtree vanish (#702). `Boundary::geojson` is a **bare geometry** (no `Feature`, and MultiPolygon must be unwrapped) or `fitBounds` throws. → [maps](docs/agents/maps.md)
+- **`units.boundary_id` is `ON DELETE CASCADE`** — null it out (`$unit->update(['boundary_id' => null])`) **before** deleting the boundary row, or that unit row is deleted (#702). Child units do not vanish: `units_parent_fk` is `RESTRICT` and makes the cascade fail. `Boundary::geojson` is a **bare geometry** (no `Feature`, and MultiPolygon must be unwrapped) or `fitBounds` throws. → [maps](docs/agents/maps.md)
 - **The disease map layer is read-only and two-group** — it consumes `/api/gis/disease-map` GeoJSON plus the server's `class`/`meta.breaks`, and lives in `diseaseRegions`/`diseaseUnits` panes at `ZOOM_SWITCH=9`; never copy the `units/map` edit flow (`Boundary::geojson`, `_mapGeojson`, `saveMapBoundary`). → [maps](docs/agents/maps.md)
 - **`descendantIds` CTE uses `UNION`, not `UNION ALL`** — deliberate: `UNION` dedupes so a `parent_id` cycle terminates instead of hanging the connection. Do not "optimize" it back. → [features](docs/agents/features.md)
 - **`units.region_id` is an authorization boundary, checked by `RegionScope`** (one definition for `units.index::saveUnit` and `Api\UnitController`) — a non-null region is writable only when an accessible unit already sits in it, `[]` means "no region", `null` stays writable, org-wide scope (root in `accessibleUnitIds()`) is exempt, and re-submitting a stored region is exempt. Never guard it with `when()`/`! empty()`. → [access-control](docs/agents/access-control.md)
@@ -164,7 +164,7 @@ When code fails or tests break, follow this order:
 | E2E (Playwright setup, `.env.e2e`, helpers, failure table) | `docs/agents/e2e.md` |
 | Persian search & normalization (folding, ZWNJ, `LIKE`) | `docs/agents/search.md` |
 | Offline / external runtime dependencies (audit, tile host) | `docs/agents/offline.md` |
-| Data model detail | `references/data-model.md` |
+| Data model: every table, column, constraint, index, PostGIS geometry and the ERD | `references/data-model.md` |
 | API reference, scheduler details, deployment, performance | `references/api-endpoints.md` |
 
 ### Issue tracker
