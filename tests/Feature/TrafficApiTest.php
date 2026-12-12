@@ -271,7 +271,8 @@ class TrafficApiTest extends TestCase
 
         $this->apiGet($url, $token)
             ->assertStatus(503)
-            ->assertJsonPath('error', 'Service temporarily unavailable');
+            ->assertJsonPath('message', 'Service temporarily unavailable')
+            ->assertJsonMissingPath('error');
 
         $this->assertNull(
             Cache::get('traffic_100_200_3600'),
@@ -347,7 +348,8 @@ class TrafficApiTest extends TestCase
         $response = $this->apiGet('/api/zabbix/traffic?out_item_id=100&in_item_id=200', $token);
 
         $response->assertStatus(503)
-            ->assertJsonPath('error', 'Service temporarily unavailable');
+            ->assertJsonPath('message', 'Service temporarily unavailable')
+            ->assertJsonMissingPath('error');
     }
 
     public function test_a_failure_on_the_in_side_answers_503(): void
@@ -369,7 +371,8 @@ class TrafficApiTest extends TestCase
 
         $this->apiGet('/api/zabbix/traffic?out_item_id=100&in_item_id=200', $token)
             ->assertStatus(503)
-            ->assertJsonPath('error', 'Service temporarily unavailable');
+            ->assertJsonPath('message', 'Service temporarily unavailable')
+            ->assertJsonMissingPath('error');
     }
 
     public function test_a_failure_is_never_written_to_the_cache(): void
@@ -500,7 +503,8 @@ class TrafficApiTest extends TestCase
 
         $this->apiGet('/api/zabbix/traffic?out_item_id=100&in_item_id=200', $token)
             ->assertStatus(503)
-            ->assertJsonPath('error', 'Service temporarily unavailable');
+            ->assertJsonPath('message', 'Service temporarily unavailable')
+            ->assertJsonMissingPath('error');
 
         $this->assertNull(
             Cache::get('traffic_100_200_3600'),

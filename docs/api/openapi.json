@@ -4832,6 +4832,9 @@
                     },
                     "422": {
                         "$ref": "#/components/responses/ValidationError"
+                    },
+                    "503": {
+                        "$ref": "#/components/responses/ServiceUnavailable"
                     }
                 },
                 "x-required-abilities": [
@@ -9817,6 +9820,9 @@
                     },
                     "422": {
                         "$ref": "#/components/responses/ValidationError"
+                    },
+                    "503": {
+                        "$ref": "#/components/responses/ServiceUnavailable"
                     }
                 },
                 "x-required-abilities": [
@@ -11534,6 +11540,16 @@
                     "application/json": {
                         "schema": {
                             "$ref": "#/components/schemas/ValidationError"
+                        }
+                    }
+                }
+            },
+            "ServiceUnavailable": {
+                "description": "Service unavailable \u2014 the upstream Zabbix server is unreachable or returned an unexpected reply. Retry later.",
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "$ref": "#/components/schemas/ErrorResponse"
                         }
                     }
                 }

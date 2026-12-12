@@ -38,6 +38,9 @@ the same PR that changes an endpoint.
   - `Unauthorized` (401), `Forbidden` (403), `NotFound` (404) and
     `ValidationError` (422) response components, wired onto every operation that
     can produce them;
+  - `ServiceUnavailable` (503) — the same `message` envelope — wired onto the
+    two Zabbix availability endpoints (`/zabbix/traffic`,
+    `/zabbix/multi-latest`) that map an upstream failure to 503;
   - the two binary download responses (`/tickets/{ticket}/attachments/{attachment}`,
     `/hardware/{hardware}/audits/export`);
   - a relative `/api` server so the committed file is host-independent.

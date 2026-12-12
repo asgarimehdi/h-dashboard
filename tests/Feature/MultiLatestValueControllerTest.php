@@ -229,7 +229,8 @@ class MultiLatestValueControllerTest extends TestCase
         );
 
         $response->assertStatus(503)
-            ->assertJsonPath('error', 'Service temporarily unavailable');
+            ->assertJsonPath('message', 'Service temporarily unavailable')
+            ->assertJsonMissingPath('error');
     }
 
     public function test_a_malformed_upstream_reply_maps_to_503_and_is_not_cached(): void
@@ -243,7 +244,8 @@ class MultiLatestValueControllerTest extends TestCase
         $response = $this->apiGet('/api/zabbix/multi-latest?item_ids[]=123', $this->authUser());
 
         $response->assertStatus(503)
-            ->assertJsonPath('error', 'Service temporarily unavailable');
+            ->assertJsonPath('message', 'Service temporarily unavailable')
+            ->assertJsonMissingPath('error');
         $this->assertNull(Cache::get('multi_latest_123'));
     }
 

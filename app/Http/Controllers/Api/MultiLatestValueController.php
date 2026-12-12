@@ -68,7 +68,7 @@ class MultiLatestValueController extends Controller
         } catch (Throwable $e) {
             Log::error('Zabbix API error', ['exception' => $e]);
 
-            return response()->json(['error' => 'Service temporarily unavailable'], 503);
+            return response()->json(['message' => 'Service temporarily unavailable'], 503);
         }
     }
 }

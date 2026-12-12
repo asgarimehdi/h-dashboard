@@ -26,8 +26,10 @@ use Dedoc\Scramble\Support\Generator\Types\StringType;
  * current 401/403/422 bodies.
  *
  * - `ErrorResponse` / `ValidationError` schemas and the `Unauthorized`,
- *   `Forbidden`, `NotFound`, `ValidationError` response components.
- * - 401/403/404/422 wired onto every operation that can produce them.
+ *   `Forbidden`, `NotFound`, `ServiceUnavailable`, `ValidationError` response
+ *   components.
+ * - 401/403/404/422 wired onto every operation that can produce them, and 503
+ *   onto the two Zabbix availability endpoints.
  * - Binary download responses for the two file endpoints Scramble cannot see
  *   through (`Excel::download`, streamed attachments).
  * - A relative `/api` server so the committed file is host-independent.
@@ -115,6 +117,10 @@ final class ApiContractTransformer implements DocumentTransformer
         $components->responses['ValidationError'] = Response::make(422)
             ->setDescription('Validation failed. Inspect `errors.<field>`; the `message` text is not a stable contract.')
             ->setContent('application/json', $validationRef);
+
+        $components->responses['ServiceUnavailable'] = Response::make(503)
+            ->setDescription('Service unavailable — the upstream Zabbix server is unreachable or returned an unexpected reply. Retry later.')
+            ->setContent('application/json', $errorRef);
     }
 
     private function registerDocumentTags(OpenApi $document): void
@@ -163,6 +169,15 @@ final class ApiContractTransformer implements DocumentTransformer
 
         if ($this->acceptsInput($operation)) {
             $responses['422'] = new Reference('responses', 'ValidationError', $components);
+        }
+
+        // Both Zabbix-backed endpoints map any upstream failure to a 503 with
+        // the `message` envelope. The response is built in the controller's
+        // catch block, which Scramble cannot infer; only these two operations
+        // can produce it.
+        if ($operation->method === 'get'
+            && in_array(ltrim($path, '/'), ['zabbix/traffic', 'zabbix/multi-latest'], true)) {
+            $responses['503'] = new Reference('responses', 'ServiceUnavailable', $components);
         }
 
         // `GET /notifications/unread-count` answers a matching `If-None-Match`
