@@ -674,6 +674,119 @@ class UnitApiTest extends TestCase
         $this->assertCount(20, $ok->json('data'));
     }
 
+    public function test_pagination_adds_links_without_changing_data_and_meta(): void
+    {
+        ['unit' => $unit] = $this->createUserWithUnit(['organization']);
+
+        for ($i = 0; $i < 30; $i++) {
+            Unit::create(['name' => "Child {$i}", 'parent_id' => $unit->id]);
+        }
+
+        $user = User::first();
+        $token = $this->createApiToken($user, ['units:read']);
+
+        $response = $this->apiGet('/api/units?per_page=15&page=1', $token)->assertOk();
+
+        $response->assertJsonStructure([
+            'data',
+            'links' => ['first', 'last', 'prev', 'next'],
+            'meta' => ['current_page', 'last_page', 'per_page', 'total'],
+        ]);
+
+        $this->assertCount(15, $response->json('data'));
+        $this->assertSame(1, $response->json('meta.current_page'));
+        $this->assertSame(3, $response->json('meta.last_page'));
+        $this->assertSame(15, $response->json('meta.per_page'));
+        $this->assertSame(31, $response->json('meta.total'));
+
+        $links = $response->json('links');
+        $this->assertNull($links['prev']);
+        $this->assertSame(1, (int) $this->queryValue($links['first'], 'page'));
+        $this->assertSame(2, (int) $this->queryValue($links['next'], 'page'));
+        $this->assertSame(3, (int) $this->queryValue($links['last'], 'page'));
+        // Links keep the caller's window/filters so following one is safe.
+        $this->assertSame('15', $this->queryValue($links['next'], 'per_page'));
+    }
+
+    public function test_pagination_links_are_correct_on_the_middle_and_last_pages(): void
+    {
+        ['unit' => $unit] = $this->createUserWithUnit(['organization']);
+
+        for ($i = 0; $i < 30; $i++) {
+            Unit::create(['name' => "Child {$i}", 'parent_id' => $unit->id]);
+        }
+
+        $user = User::first();
+        $token = $this->createApiToken($user, ['units:read']);
+
+        $middle = $this->apiGet('/api/units?per_page=15&page=2', $token)->assertOk();
+        $middle->assertJsonPath('meta.current_page', 2);
+        $this->assertCount(15, $middle->json('data'));
+
+        $middleLinks = $middle->json('links');
+        $this->assertSame(1, (int) $this->queryValue($middleLinks['first'], 'page'));
+        $this->assertSame(3, (int) $this->queryValue($middleLinks['last'], 'page'));
+        $this->assertSame(1, (int) $this->queryValue($middleLinks['prev'], 'page'));
+        $this->assertSame(3, (int) $this->queryValue($middleLinks['next'], 'page'));
+
+        $last = $this->apiGet('/api/units?per_page=15&page=3', $token)->assertOk();
+        $last->assertJsonPath('meta.current_page', 3);
+        $this->assertCount(1, $last->json('data'));
+
+        $lastLinks = $last->json('links');
+        $this->assertSame(1, (int) $this->queryValue($lastLinks['first'], 'page'));
+        $this->assertSame(3, (int) $this->queryValue($lastLinks['last'], 'page'));
+        $this->assertSame(2, (int) $this->queryValue($lastLinks['prev'], 'page'));
+        $this->assertNull($lastLinks['next']);
+    }
+
+    public function test_pagination_default_and_scope_are_unchanged(): void
+    {
+        ['unit' => $unit] = $this->createUserWithUnit(['organization']);
+
+        for ($i = 0; $i < 15; $i++) {
+            Unit::create(['name' => "Visible {$i}", 'parent_id' => $unit->id]);
+        }
+
+        for ($i = 0; $i < 5; $i++) {
+            Unit::create(['name' => "Hidden {$i}"]);
+        }
+
+        $user = User::first();
+        $token = $this->createApiToken($user, ['units:read']);
+
+        $default = $this->apiGet('/api/units', $token)->assertOk();
+        $this->assertSame(15, $default->json('meta.per_page'));
+        $this->assertSame(16, $default->json('meta.total'));
+        $this->assertCount(15, $default->json('data'));
+
+        // Pagination never widens the fail-closed unit scope.
+        $pageTwo = $this->apiGet('/api/units?per_page=15&page=2', $token)->assertOk();
+        $this->assertCount(1, $pageTwo->json('data'));
+
+        $this->apiGet('/api/units?per_page=100', $token)
+            ->assertOk()
+            ->assertJsonPath('meta.per_page', 100);
+
+        $this->apiGet('/api/units?per_page=101', $token)
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['per_page']);
+    }
+
+    /**
+     * Read the value of one query-string key from a pagination URL.
+     */
+    private function queryValue(?string $url, string $key): ?string
+    {
+        if ($url === null) {
+            return null;
+        }
+
+        parse_str((string) parse_url($url, PHP_URL_QUERY), $query);
+
+        return isset($query[$key]) ? (string) $query[$key] : null;
+    }
+
     /**
      * #1658: `description` had no upper bound on either API write path. The cap
      * is 20000 characters (mirrors ticket content, #1652) — Laravel counts

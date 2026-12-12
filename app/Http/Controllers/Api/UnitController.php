@@ -42,6 +42,9 @@ class UnitController extends Controller
         'is_active', 'can_receive_tickets', 'created_at', 'updated_at',
     ];
 
+    /**
+     * @response array{data: list<Unit>, links: array{first: string, last: string, prev: string|null, next: string|null}, meta: array{current_page: int, last_page: int, per_page: int, total: int}}
+     */
     public function index(UnitScopedRequest $request): array
     {
         $ids = $request->accessibleIds();
@@ -57,10 +60,18 @@ class UnitController extends Controller
             ->select(self::UNIT_COLUMNS)
             ->whereIn('id', $ids)
             ->with('unitType:id,name')
-            ->paginate($perPage);
+            ->paginate($perPage)
+            // Additive T4 (#2211): links keep the caller's filters and window.
+            ->withQueryString();
 
         return [
             'data' => $units->items(),
+            'links' => [
+                'first' => $units->url(1),
+                'last' => $units->url($units->lastPage()),
+                'prev' => $units->previousPageUrl(),
+                'next' => $units->nextPageUrl(),
+            ],
             'meta' => [
                 'current_page' => $units->currentPage(),
                 'last_page' => $units->lastPage(),

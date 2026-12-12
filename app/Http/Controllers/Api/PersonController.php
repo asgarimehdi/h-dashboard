@@ -40,6 +40,9 @@ class PersonController extends Controller
         'created_at', 'updated_at',
     ];
 
+    /**
+     * @response array{data: list<Person>, links: array{first: string, last: string, prev: string|null, next: string|null}, meta: array{current_page: int, last_page: int, per_page: int, total: int}}
+     */
     public function index(UnitScopedRequest $request): JsonResponse
     {
         // Issue #1777: `search[]=x` used to blow up inside foldedTerm()
@@ -103,10 +106,18 @@ class PersonController extends Controller
         // clamp; `min()` kept as defence in depth.
         $request->validate(['per_page' => ['sometimes', new PerPage(100)]]);
         $perPage = min((int) $request->get('per_page', 20), 100);
-        $persons = $query->paginate($perPage);
+        $persons = $query->paginate($perPage)
+            // Additive T4 (#2211): links keep the caller's filters and window.
+            ->withQueryString();
 
         return response()->json([
             'data' => $persons->items(),
+            'links' => [
+                'first' => $persons->url(1),
+                'last' => $persons->url($persons->lastPage()),
+                'prev' => $persons->previousPageUrl(),
+                'next' => $persons->nextPageUrl(),
+            ],
             'meta' => [
                 'current_page' => $persons->currentPage(),
                 'last_page' => $persons->lastPage(),

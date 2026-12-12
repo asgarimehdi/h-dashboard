@@ -716,4 +716,99 @@ class PersonApiTest extends TestCase
 
         $this->assertEqualsCanonicalizing($expected, PersonController::PERSON_COLUMNS);
     }
+
+    public function test_pagination_adds_links_without_changing_data_meta_or_scope(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['manage_personnel']);
+
+        for ($i = 0; $i < 24; $i++) {
+            Person::factory()->create(['u_id' => $unit->id]);
+        }
+
+        $otherUnit = Unit::factory()->create();
+        $outsiders = Person::factory()->count(5)->create(['u_id' => $otherUnit->id]);
+        $outsiderIds = $outsiders->pluck('id')->all();
+
+        $token = $this->createApiToken($user, ['persons:read']);
+
+        $first = $this->apiGet('/api/persons?per_page=10&page=1', $token)->assertOk();
+        $first->assertJsonStructure([
+            'data',
+            'links' => ['first', 'last', 'prev', 'next'],
+            'meta' => ['current_page', 'last_page', 'per_page', 'total'],
+        ]);
+
+        $this->assertCount(10, $first->json('data'));
+        $this->assertSame(1, $first->json('meta.current_page'));
+        $this->assertSame(3, $first->json('meta.last_page'));
+        $this->assertSame(10, $first->json('meta.per_page'));
+        $this->assertSame(25, $first->json('meta.total'));
+
+        $firstLinks = $first->json('links');
+        $this->assertNull($firstLinks['prev']);
+        $this->assertSame(1, (int) $this->queryValue($firstLinks['first'], 'page'));
+        $this->assertSame(2, (int) $this->queryValue($firstLinks['next'], 'page'));
+        $this->assertSame(3, (int) $this->queryValue($firstLinks['last'], 'page'));
+        $this->assertSame('10', $this->queryValue($firstLinks['next'], 'per_page'));
+
+        $middle = $this->apiGet('/api/persons?per_page=10&page=2', $token)->assertOk();
+        $middle->assertJsonPath('meta.current_page', 2);
+        $this->assertCount(10, $middle->json('data'));
+
+        $middleIds = collect($middle->json('data'))->pluck('id')->all();
+        $this->assertEmpty(array_intersect($middleIds, $outsiderIds));
+
+        $middleLinks = $middle->json('links');
+        $this->assertSame(1, (int) $this->queryValue($middleLinks['prev'], 'page'));
+        $this->assertSame(3, (int) $this->queryValue($middleLinks['next'], 'page'));
+
+        $last = $this->apiGet('/api/persons?per_page=10&page=3', $token)->assertOk();
+        $last->assertJsonPath('meta.current_page', 3);
+        $this->assertCount(5, $last->json('data'));
+        $this->assertNull($last->json('links.next'));
+        $this->assertSame(2, (int) $this->queryValue($last->json('links.prev'), 'page'));
+    }
+
+    public function test_pagination_default_size_max_and_authorization_are_unchanged(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['manage_personnel']);
+
+        for ($i = 0; $i < 24; $i++) {
+            Person::factory()->create(['u_id' => $unit->id]);
+        }
+
+        $token = $this->createApiToken($user, ['persons:read']);
+
+        $default = $this->apiGet('/api/persons', $token)->assertOk();
+        $this->assertSame(20, $default->json('meta.per_page'));
+        $this->assertSame(25, $default->json('meta.total'));
+        $this->assertCount(20, $default->json('data'));
+
+        $this->apiGet('/api/persons?per_page=100', $token)
+            ->assertOk()
+            ->assertJsonPath('meta.per_page', 100);
+
+        $this->apiGet('/api/persons?per_page=101', $token)
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['per_page']);
+
+        // Pagination is still behind the persons:read ability.
+        $withoutAbility = $this->createApiToken($user, ['tickets:read']);
+        $this->apiGet('/api/persons?per_page=10&page=2', $withoutAbility)
+            ->assertForbidden();
+    }
+
+    /**
+     * Read the value of one query-string key from a pagination URL.
+     */
+    private function queryValue(?string $url, string $key): ?string
+    {
+        if ($url === null) {
+            return null;
+        }
+
+        parse_str((string) parse_url($url, PHP_URL_QUERY), $query);
+
+        return isset($query[$key]) ? (string) $query[$key] : null;
+    }
 }

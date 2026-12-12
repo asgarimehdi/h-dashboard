@@ -72,6 +72,34 @@ text are unchanged; clients that read the old `error` key must switch to
 `errors` is present only on 422. Clients must branch on the status code and
 `errors` keys, never on the `message` text.
 
+## Pagination and response envelopes (T4, #2211)
+
+Additive pagination convention, owner-approved in #2211 (F03):
+
+- Paginated list endpoints return `data` + `links` + `meta`. `links` is the
+  Laravel Resource shape — `first`, `last`, `prev`, `next` — and its URLs keep
+  the caller's filters/window (`withQueryString()`), so following one cannot
+  silently reset the page size.
+- `GET /api/units` (default 15) and `GET /api/persons` (default 20) previously
+  returned `{data, meta}` only. They now add `links`; both existing keys are
+  unchanged and the 100-row cap is unchanged.
+- `GET /api/tickets` and `GET /api/notifications` accept `?per_page=` (default
+  20, maximum 100). The value must be a strict positive integer: booleans,
+  floats, decimal/exponent strings, `0`, negatives, arrays and malformed
+  strings are a 422 on `per_page`, not a silent clamp. Both remain
+  `Resource::collection($paginator)` envelopes.
+- Notifications' `since` cursor mode is not a page sequence: it keeps
+  `{data, meta: {next_since, has_more}}` (no `links`), and `per_page` sets the
+  cursor window size.
+
+Intentional exceptions — do **not** wrap these in `data`:
+
+- Report aggregates (`GET /api/reports/*`) stay bare objects.
+- GIS GeoJSON endpoints (`GET /api/gis/*`, disease map) stay bare
+  `FeatureCollection`s.
+- `GET /api/notifications/unread-count` stays a bare `{count}` and keeps its
+  304/ETag behavior.
+
 ## Schema quality
 
 Most routes are typed through their Resource or model. Endpoints that build

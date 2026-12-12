@@ -5,6 +5,9 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\NotificationResource;
 use App\Models\Notification;
+use App\Rules\PerPage;
+use App\Rules\StrictInteger;
+use Dedoc\Scramble\Attributes\QueryParameter;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -21,10 +24,12 @@ class NotificationController extends Controller
     private const RETENTION_DAYS = 7;
 
     /**
-     * Rows returned per poll. Fixed, exactly like the unpaged default.
+     * Default rows returned per poll; `?per_page=` may lower or raise it up to
+     * the API-wide cap of 100 (T4, #2211).
      */
     private const POLL_LIMIT = 20;
 
+    #[QueryParameter('per_page', type: 'integer', description: 'Number of results per page (1-100). Defaults to 20.', default: 20, infer: false)]
     public function index(Request $request): AnonymousResourceCollection
     {
         $userId = Auth::id();
@@ -33,7 +38,11 @@ class NotificationController extends Controller
             // ISO8601 (or any strtotime-parseable) timestamp. Rejecting the
             // future keeps a clock-skewed cursor from pinning the window open.
             'since' => ['nullable', 'date', 'before_or_equal:now'],
+            // T4 (#2211): strict positive integer, capped at 100.
+            'per_page' => ['sometimes', new StrictInteger, new PerPage(100)],
         ]);
+
+        $perPage = min($request->integer('per_page', self::POLL_LIMIT), 100);
 
         $since = isset($validated['since'])
             ? Carbon::parse($validated['since'])->setTimezone(config('app.timezone'))
@@ -45,7 +54,8 @@ class NotificationController extends Controller
         if ($since !== null && $since->lt(now()->subDays(self::RETENTION_DAYS))) {
             $notifications = Notification::where('user_id', $userId)
                 ->orderByDesc('created_at')
-                ->paginate(self::POLL_LIMIT);
+                ->paginate($perPage)
+                ->withQueryString();
 
             return NotificationResource::collection($notifications)
                 ->additional(['meta' => ['resync' => true]]);
@@ -56,7 +66,8 @@ class NotificationController extends Controller
         if ($since === null) {
             $notifications = Notification::where('user_id', $userId)
                 ->orderByDesc('created_at')
-                ->paginate(self::POLL_LIMIT);
+                ->paginate($perPage)
+                ->withQueryString();
 
             return NotificationResource::collection($notifications);
         }
@@ -69,11 +80,11 @@ class NotificationController extends Controller
             ->where('created_at', '>=', $since)
             ->orderBy('created_at')
             ->orderBy('id')
-            ->limit(self::POLL_LIMIT + 1)
+            ->limit($perPage + 1)
             ->get();
 
-        $hasMore = $rows->count() > self::POLL_LIMIT;
-        $rows = $rows->take(self::POLL_LIMIT)->values();
+        $hasMore = $rows->count() > $perPage;
+        $rows = $rows->take($perPage)->values();
 
         $nextSince = $rows->last()->created_at ?? $since;
 

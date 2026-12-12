@@ -4865,6 +4865,15 @@
                             ],
                             "format": "date-time"
                         }
+                    },
+                    {
+                        "name": "per_page",
+                        "in": "query",
+                        "description": "Number of results per page (1-100). Defaults to 20.",
+                        "schema": {
+                            "type": "integer",
+                            "default": 20
+                        }
                     }
                 ],
                 "responses": {
@@ -5815,6 +5824,35 @@
                                                 "$ref": "#/components/schemas/Person"
                                             }
                                         },
+                                        "links": {
+                                            "type": "object",
+                                            "properties": {
+                                                "first": {
+                                                    "type": "string"
+                                                },
+                                                "last": {
+                                                    "type": "string"
+                                                },
+                                                "prev": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "next": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                }
+                                            },
+                                            "required": [
+                                                "first",
+                                                "last",
+                                                "prev",
+                                                "next"
+                                            ]
+                                        },
                                         "meta": {
                                             "type": "object",
                                             "properties": {
@@ -5841,6 +5879,7 @@
                                     },
                                     "required": [
                                         "data",
+                                        "links",
                                         "meta"
                                     ]
                                 }
@@ -6936,6 +6975,15 @@
                                 "boolean",
                                 "null"
                             ]
+                        }
+                    },
+                    {
+                        "name": "per_page",
+                        "in": "query",
+                        "description": "Number of results per page (1-100). Defaults to 20.",
+                        "schema": {
+                            "type": "integer",
+                            "default": 20
                         }
                     }
                 ],
@@ -9864,6 +9912,35 @@
                                                 "$ref": "#/components/schemas/Unit"
                                             }
                                         },
+                                        "links": {
+                                            "type": "object",
+                                            "properties": {
+                                                "first": {
+                                                    "type": "string"
+                                                },
+                                                "last": {
+                                                    "type": "string"
+                                                },
+                                                "prev": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "next": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                }
+                                            },
+                                            "required": [
+                                                "first",
+                                                "last",
+                                                "prev",
+                                                "next"
+                                            ]
+                                        },
                                         "meta": {
                                             "type": "object",
                                             "properties": {
@@ -9890,6 +9967,7 @@
                                     },
                                     "required": [
                                         "data",
+                                        "links",
                                         "meta"
                                     ]
                                 }
