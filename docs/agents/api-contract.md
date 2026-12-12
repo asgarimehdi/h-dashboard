@@ -57,6 +57,11 @@ return; no exception renderer was changed (owner decision on #2142). The Flutter
 client depends on the current codes and on `errors.<field>` for 422, so a
 behavioural unification of the envelope is a separate, breaking change.
 
+One 503 body has since been normalized to the same envelope: the two Zabbix
+availability endpoints now return `{"message": "Service temporarily
+unavailable"}` instead of `{"error": …}` (T2, #2211). Status and text are
+unchanged; clients that read the old `error` key must switch to `message`.
+
 `ErrorResponse` is the one envelope to model:
 
 ```json
@@ -111,8 +116,9 @@ exposes only the JSON document route (`/docs/api.json`, local env or the
 - OpenAPI 3.1.2, relative server, no example values;
 - every `/api/*` route (all methods) has an operation — the 13 route groups are
   checked explicitly;
-- `ErrorResponse` / `ValidationError` components and 401/403/404/422 wiring on
-  every applicable operation;
+- `ErrorResponse` / `ValidationError` / `ServiceUnavailable` components and
+  401/403/404/422 wiring on every applicable operation, plus 503 on exactly the
+  two Zabbix availability endpoints;
 - bearer security scheme, unique route-derived operationIds, and the
   `x-required-*` access metadata for representative routes;
 - binary download responses.
