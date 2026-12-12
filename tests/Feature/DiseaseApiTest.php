@@ -143,6 +143,30 @@ class DiseaseApiTest extends TestCase
             ->assertJsonValidationErrors('disease');
     }
 
+    public function test_disease_stats_accepts_a_numeric_string_disease_id(): void
+    {
+        $disease = Disease::factory()->create();
+
+        // Query-string values are always strings: `"12"` must stay valid.
+        $this->apiGet("/api/gis/disease-stats?disease={$disease->id}", $this->tokenFor())
+            ->assertOk()
+            ->assertJsonStructure(['cases', 'population', 'rate']);
+    }
+
+    public function test_disease_stats_rejects_a_non_numeric_disease(): void
+    {
+        $this->apiGet('/api/gis/disease-stats?disease=abc', $this->tokenFor())
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('disease');
+    }
+
+    public function test_disease_stats_rejects_a_decimal_disease(): void
+    {
+        $this->apiGet('/api/gis/disease-stats?disease=12.5', $this->tokenFor())
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('disease');
+    }
+
     public function test_disease_stats_accepts_an_inactive_disease(): void
     {
         ['unit' => $unit] = $this->createUserWithUnit(['map']);
