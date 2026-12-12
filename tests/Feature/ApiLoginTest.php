@@ -51,8 +51,14 @@ class ApiLoginTest extends TestCase
         ]);
 
         $response->assertOk()
-            ->assertJsonPath('expires_at', now()->addMinutes(1440)->toIso8601ZuluString())
+            ->assertJsonPath('expires_at', now()->addMinutes(1440)->toISOString())
             ->assertJsonPath('expires_in', 86400);
+
+        // F07: the canonical wire format is UTC (`Z`) with microseconds.
+        $this->assertMatchesRegularExpression(
+            '/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/',
+            (string) $response->json('expires_at'),
+        );
 
         $token = $user->tokens()->latest('id')->first();
 
