@@ -29,7 +29,18 @@ class NotificationController extends Controller
      */
     private const POLL_LIMIT = 20;
 
+    /**
+     * Cursor-mode reads ignore rows whose `created_at` is younger than this.
+     * `seq` is handed out before commit, so a transaction that inserted with
+     * seq=10 can commit after one that inserted seq=11; a poll in between
+     * would otherwise store next_cursor=11 and never return seq=10. Waiting a
+     * couple of seconds for inserts to settle removes that race for this
+     * single-statement write path (issue #2232).
+     */
+    private const CURSOR_SAFETY_SECONDS = 2;
+
     #[QueryParameter('per_page', type: 'integer', description: 'Number of results per page (1-100). Defaults to 20.', default: 20, infer: false)]
+    #[QueryParameter('cursor', type: 'integer', description: 'Forward cursor from meta.next_cursor (the notification seq). Wins over since when present. Only rows older than the 2-second safety window are returned.', infer: false)]
     public function index(Request $request): AnonymousResourceCollection
     {
         $userId = Auth::id();
@@ -38,6 +49,11 @@ class NotificationController extends Controller
             // ISO8601 (or any strtotime-parseable) timestamp. Rejecting the
             // future keeps a clock-skewed cursor from pinning the window open.
             'since' => ['nullable', 'date', 'before_or_equal:now'],
+            // #2232: strict positive integer, same 422 contract as per_page.
+            // `numeric` is load-bearing: `min` only compares numerically when
+            // a numeric/integer rule is present, otherwise "-1" passes as a
+            // two-character string.
+            'cursor' => ['nullable', new StrictInteger, 'numeric', 'min:1'],
             // T4 (#2211): strict positive integer, capped at 100.
             'per_page' => ['sometimes', new StrictInteger, new PerPage(100)],
         ]);
@@ -48,10 +64,22 @@ class NotificationController extends Controller
             ? Carbon::parse($validated['since'])->setTimezone(config('app.timezone'))
             : null;
 
-        // A cursor older than the retention window points at rows the sweep may
-        // already have deleted. Answer with a full resync (newest-first page 1)
-        // and flag it, so the client resets instead of silently missing rows.
-        if ($since !== null && $since->lt(now()->subDays(self::RETENTION_DAYS))) {
+        $cursor = isset($validated['cursor']) ? (int) $validated['cursor'] : null;
+
+        // A `since` older than the retention window points at rows the sweep
+        // may already have deleted. A cursor whose row is gone for this user
+        // (swept, or never theirs) cannot be replayed incrementally either.
+        // Both answer with a full resync (newest-first page 1) and a flag, so
+        // the client resets instead of silently missing rows.
+        $resync = $since !== null && $since->lt(now()->subDays(self::RETENTION_DAYS));
+
+        if (! $resync && $cursor !== null) {
+            $resync = ! Notification::where('user_id', $userId)
+                ->where('seq', $cursor)
+                ->exists();
+        }
+
+        if ($resync) {
             $notifications = Notification::where('user_id', $userId)
                 ->orderByDesc('created_at')
                 ->paginate($perPage)
@@ -59,15 +87,15 @@ class NotificationController extends Controller
                 // along on the generated page links: following `next` would
                 // re-enter this branch and replay page 1 forever. Everything
                 // else (notably `per_page`) is preserved.
-                ->appends($request->except('since'));
+                ->appends($request->except(['since', 'cursor']));
 
             return NotificationResource::collection($notifications)
                 ->additional(['meta' => ['resync' => true]]);
         }
 
-        // Without `since` keep the historical contract untouched: newest first,
-        // paginated, so old clients and the existing docs stay valid.
-        if ($since === null) {
+        // Without either cursor keep the historical contract untouched: newest
+        // first, paginated, so old clients and the existing docs stay valid.
+        if ($since === null && $cursor === null) {
             $notifications = Notification::where('user_id', $userId)
                 ->orderByDesc('created_at')
                 ->paginate($perPage)
@@ -76,26 +104,43 @@ class NotificationController extends Controller
             return NotificationResource::collection($notifications);
         }
 
-        // `since` mode: ascending so a client walking the cursor forward never
-        // skips rows that were older than the first page. `>=` is inclusive;
-        // created_at has second precision, so the client dedupes same-second
-        // rows by `id` (contract in references/api-endpoints.md).
-        $rows = Notification::where('user_id', $userId)
-            ->where('created_at', '>=', $since)
-            ->orderBy('created_at')
-            ->orderBy('id')
-            ->limit($perPage + 1)
-            ->get();
+        // Cursor mode: `seq` is the monotonic insertion order, so advancing on
+        // it cannot get stuck on a same-second burst the way `created_at` alone
+        // could (#2232). `cursor` wins over `since`, which then only fed the
+        // retention guard above. The safety window keeps an insert that got a
+        // seq but has not committed yet from being skipped forever.
+        $query = Notification::where('user_id', $userId);
+
+        if ($cursor !== null) {
+            $query->where('seq', '>', $cursor)
+                ->where('created_at', '<=', now()->subSeconds(self::CURSOR_SAFETY_SECONDS))
+                ->orderBy('seq');
+        } else {
+            // Legacy `since` mode: ascending so a client walking the cursor
+            // forward never skips rows older than the first page. `>=` stays
+            // inclusive and same-second rows tie-break on `seq` (insertion
+            // order), which is what makes next_cursor able to reach the rest
+            // of a same-second page. The client still dedupes by `id`.
+            $query->where('created_at', '>=', $since)
+                ->orderBy('created_at')
+                ->orderBy('seq');
+        }
+
+        $rows = $query->limit($perPage + 1)->get();
 
         $hasMore = $rows->count() > $perPage;
         $rows = $rows->take($perPage)->values();
 
-        $nextSince = $rows->last()->created_at ?? $since;
+        $nextSince = $rows->isNotEmpty() ? $rows->last()->created_at : $since;
+        // An empty cursor page keeps the caller where it was; an empty legacy
+        // page has nothing to advance to. Both guarantee `has_more = false`.
+        $nextCursor = $rows->isNotEmpty() ? (int) $rows->last()->seq : $cursor;
 
         return NotificationResource::collection($rows)
             ->additional([
                 'meta' => [
-                    'next_since' => $nextSince->toISOString(),
+                    'next_since' => $nextSince?->toISOString(),
+                    'next_cursor' => $nextCursor,
                     'has_more' => $hasMore,
                 ],
             ]);

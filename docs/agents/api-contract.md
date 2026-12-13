@@ -92,13 +92,17 @@ Additive pagination convention, owner-approved in #2211 (F03):
   remain `Resource::collection($paginator)` envelopes; Unit/Person keep their
   `{data, links, meta}` shape.
 - Notifications' `since` cursor mode is not a page sequence: it keeps
-  `{data, meta: {next_since, has_more}}` (no `links`), and `per_page` sets the
-  cursor window size.
+  `{data, meta: {next_since, next_cursor, has_more}}` (no `links`), and
+  `per_page` sets the cursor window size. `meta.next_cursor` (the notification
+  `seq`) is the progress guarantee: re-send it as `?cursor=` to advance, even
+  when more than `per_page` rows share one second. `cursor` wins over `since`,
+  which then only feeds the retention guard; cursor mode waits 2 seconds
+  before exposing a row, so an in-flight insert is never skipped.
 - Expired-cursor resync (`meta.resync = true`) is the one page sequence that
-  **drops** a query parameter from its links: the offending `since` is removed
-  (`appends($request->except('since'))`) while everything else, notably
-  `per_page`, is preserved. Re-sending the expired cursor would re-enter the
-  resync branch and replay page 1 forever.
+  **drops** query parameters from its links: the offending `since`/`cursor` are
+  removed (`appends($request->except(['since', 'cursor']))`) while everything
+  else, notably `per_page`, is preserved. Re-sending the expired cursor would
+  re-enter the resync branch and replay page 1 forever.
 
 Intentional exceptions — do **not** wrap these in `data`:
 

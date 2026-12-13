@@ -370,7 +370,7 @@ two mutations ride their own `abilities:notifications:write` group.
 
 | Method | URL | Description |
 |---|---|---|
-| GET | `/api/notifications` | `?per_page=` accepts a strict positive integer, default **20**, maximum **100**; `0`, negatives, floats/decimals, exponent strings, booleans, arrays and malformed strings are **422** (`StrictInteger` + `PerPage(100)`, not a silent clamp). Without `since`: the caller's notifications, newest first (`created_at DESC`), paginated (`data` + `links` + `meta`), with `?page=N` / `?per_page=N`; `withQueryString()` keeps both in the links. With `?since=<ISO8601>`: only rows with `created_at >= since`, **ascending** (`created_at`, then `id`), **at most `per_page` rows per poll** (default 20, max 100), response `data[]` + `meta.next_since` / `meta.has_more` (no `links`). Laravel resource collection, so nothing calls `JsonResource::withoutWrapping()`. |
+| GET | `/api/notifications` | `?per_page=` accepts a strict positive integer, default **20**, maximum **100**; `0`, negatives, floats/decimals, exponent strings, booleans, arrays and malformed strings are **422** (`StrictInteger` + `PerPage(100)`, not a silent clamp). Without `since`/`cursor`: the caller's notifications, newest first (`created_at DESC`), paginated (`data` + `links` + `meta`), with `?page=N` / `?per_page=N`; `withQueryString()` keeps both in the links. With `?since=<ISO8601>`: only rows with `created_at >= since`, **ascending** (`created_at`, then `seq`), **at most `per_page` rows per poll** (default 20, max 100), response `data[]` + `meta.next_since` / `meta.next_cursor` / `meta.has_more` (no `links`). `?cursor=<positive int>` continues from `meta.next_cursor`; it wins over `since` and only returns rows with `seq > cursor` created at least 2 seconds ago. Laravel resource collection, so nothing calls `JsonResource::withoutWrapping()`. |
 | GET | `/api/notifications/unread-count` | `{"count": n}` — the caller's `is_read = false` rows, no envelope. Carries a strong `ETag` derived from the caller id + unread `count` + `MAX(created_at)`; a matching `If-None-Match` returns **304** with `Vary: Authorization`. The controller sets `Cache-Control: private, must-revalidate`, but the API-wide `NoStoreApiResponses` middleware applies after it, so the final header is `Cache-Control: private, no-store, max-age=0` for both the 200 and the 304. |
 | POST | `/api/notifications/{id}/read` | Marks one row read and stamps `read_at` → `{"success": true}`. Idempotent. An unknown id **or another user's id** → **404** (`where('user_id', …)->firstOrFail()`, not a 403). |
 | POST | `/api/notifications/read-all` | Marks every unread row of the caller read (`Notification::markAllAsRead()`, itself bound to `Auth::user()`) → `{"success": true}`. |
@@ -399,20 +399,37 @@ List item shape (`NotificationResource`, 11 keys — `id` is a UUID string, `bod
 }
 ```
 
-`since` cursor (issue #2141):
+`since` / `cursor` pagination (issues #2141, #2232):
 
 - **Format:** ISO8601 timestamp (any `strtotime`-parseable date), converted to the app timezone.
-  Invalid or future values → **422**.
+  Invalid or future values → **422**. `cursor` is a strict positive integer (booleans, floats,
+  decimals, exponent strings, arrays and malformed strings → **422** on `cursor`).
 - **Inclusive `>=`:** `created_at` is second-precise, so rows sharing the boundary second are
-  returned again and the client dedupes by `id`.
+  returned again and the client dedupes by `id`. Same-second rows are ordered by `seq` (insertion
+  order), which is what lets `next_cursor` reach the rest of a same-second page.
 - **`meta.next_since`** is the newest `created_at` returned (or the request's `since` when nothing
   matched); **`meta.has_more`** is true when a `per_page + 1`th row exists (the 21st at the default
   page size). Advance the cursor only after the page is persisted.
+- **`meta.next_cursor` is the progress guarantee.** It is the `seq` of the last returned row — the
+  monotonic insertion order, not the random UUID and not a same-second timestamp. Send it back as
+  `?cursor=<next_cursor>` (alone, or with `since`) until `meta.has_more` is false. With 21 rows in
+  one second at the default page size this takes exactly two polls instead of looping on page 1.
+  An empty cursor page echoes the input cursor; an empty legacy page without a cursor returns
+  `null`.
+- **`cursor` wins over `since`:** when present, the filter is `seq > cursor` (ascending by `seq`)
+  and `since` no longer filters rows; it is kept only for the retention guard below. Cursor mode
+  also hides rows whose `created_at` is younger than **2 seconds**, so a transaction that took a
+  `seq` but has not committed yet cannot be overtaken by a later committed row. The residual
+  assumption is that a write transaction stays open for less than 2 seconds — true for this
+  codebase's single-statement notification inserts.
 - **Retention resync:** a `since` older than the **7-day retention** (`CleanNotificationsJob`) may
-  point at swept rows, so the endpoint answers with a full resync — the normal newest-first page 1
-  plus **`meta.resync: true`** — and the client resets its local copy.
+  point at swept rows, and a `cursor` whose row no longer exists for the caller (swept, or never
+  theirs) cannot be replayed incrementally. Either case answers with a full resync — the normal
+  newest-first page 1 plus **`meta.resync: true`** — and the client resets its local copy. The
+  resync links drop both `since` and `cursor`.
 - **Backward compatible:** the parameters are optional, so a client that sends neither keeps the
-  pre-#2141 contract unchanged.
+  pre-#2141 contract unchanged; a client that sends only `since` keeps the inclusive timestamp
+  path and ignores `next_cursor` if it wants.
 - **ETag does not free the rate-limit budget.** `throttle:api-user` (60/min per user) runs before
   the controller, so a 304 spends a request exactly like a 200. Phase 1 is a payload optimisation
   only; push (phase 2) is a separate issue.
@@ -420,8 +437,8 @@ List item shape (`NotificationResource`, 11 keys — `id` is a UUID string, `bod
 Errors: **401** without a token; **403** without the ability — including a **pre-split token**,
 which holds only `notifications:read` and gets 403 on both POST routes until it re-logs-in /
 re-mints (no migration code, by design); **404** from `{id}/read` for an unknown or foreign id;
-**422** for an invalid/future `since` or an invalid `per_page` (see the list row above). No request
-body is validated on any of the four.
+**422** for an invalid/future `since`, an invalid `cursor` or an invalid `per_page` (see the list
+row above). No request body is validated on any of the four.
 
 ### GIS Map Layers (`/api/gis/*`, issues #690, #895, #1743)
 
