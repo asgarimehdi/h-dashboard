@@ -12,6 +12,10 @@
     ],
     "tags": [
         {
+            "name": "Auth",
+            "description": "Authentication and self-scoped session endpoints."
+        },
+        {
             "name": "DiseaseMap"
         },
         {
@@ -72,6 +76,9 @@
         "/login": {
             "post": {
                 "operationId": "login",
+                "tags": [
+                    "Auth"
+                ],
                 "requestBody": {
                     "required": true,
                     "content": {
@@ -165,6 +172,9 @@
         "/user": {
             "get": {
                 "operationId": "user",
+                "tags": [
+                    "Auth"
+                ],
                 "responses": {
                     "200": {
                         "description": "`User`",
@@ -207,6 +217,9 @@
         "/me": {
             "get": {
                 "operationId": "me",
+                "tags": [
+                    "Auth"
+                ],
                 "responses": {
                     "200": {
                         "description": "",
@@ -297,6 +310,9 @@
         "/logout": {
             "post": {
                 "operationId": "logout",
+                "tags": [
+                    "Auth"
+                ],
                 "responses": {
                     "204": {
                         "description": "No content"
@@ -332,6 +348,9 @@
         "/token/refresh": {
             "post": {
                 "operationId": "token.refresh",
+                "tags": [
+                    "Auth"
+                ],
                 "responses": {
                     "200": {
                         "description": "",
@@ -1763,6 +1782,15 @@
                             "type": "string",
                             "default": "id"
                         }
+                    },
+                    {
+                        "name": "per_page",
+                        "in": "query",
+                        "description": "Number of results per page (1-100). Defaults to 10.",
+                        "schema": {
+                            "type": "integer",
+                            "default": 10
+                        }
                     }
                 ],
                 "responses": {
@@ -2961,6 +2989,339 @@
                     "manage_hardware"
                 ]
             },
+            "patch": {
+                "operationId": "hardware.update.patch",
+                "description": "Token abilities: `hardware:read`, `hardware:write`. Required permission: `manage_hardware`.\n\nPATCH is accepted with the same body and semantics as PUT.",
+                "tags": [
+                    "Hardware"
+                ],
+                "parameters": [
+                    {
+                        "name": "hardware",
+                        "in": "path",
+                        "required": true,
+                        "description": "The hardware ID",
+                        "schema": {
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "n_code": {
+                                        "type": "string"
+                                    },
+                                    "pc_name": {
+                                        "type": "string",
+                                        "maxLength": 255
+                                    },
+                                    "type": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 50
+                                    },
+                                    "os": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 100
+                                    },
+                                    "ip_valid": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 45
+                                    },
+                                    "ip_local": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 45
+                                    },
+                                    "mac": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 17
+                                    },
+                                    "net_type": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 50
+                                    },
+                                    "switch": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 100
+                                    },
+                                    "port": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 50
+                                    },
+                                    "vlan": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 50
+                                    },
+                                    "motherboard": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 100
+                                    },
+                                    "cpu": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 100
+                                    },
+                                    "ram": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 50
+                                    },
+                                    "hdd": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 100
+                                    },
+                                    "comments": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 20000
+                                    },
+                                    "mark": {
+                                        "type": "boolean"
+                                    },
+                                    "clean_at": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "format": "date-time"
+                                    },
+                                    "shutdown": {
+                                        "type": "boolean"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "type": "object",
+                                            "properties": {
+                                                "id": {
+                                                    "type": "integer"
+                                                },
+                                                "n_code": {
+                                                    "type": "string"
+                                                },
+                                                "pc_name": {
+                                                    "type": "string"
+                                                },
+                                                "type": {
+                                                    "type": "string"
+                                                },
+                                                "os": {
+                                                    "type": "string"
+                                                },
+                                                "ip_valid": {
+                                                    "type": "string"
+                                                },
+                                                "ip_local": {
+                                                    "type": "string"
+                                                },
+                                                "mac": {
+                                                    "type": "string"
+                                                },
+                                                "net_type": {
+                                                    "type": "string"
+                                                },
+                                                "switch": {
+                                                    "type": "string"
+                                                },
+                                                "port": {
+                                                    "type": "string"
+                                                },
+                                                "shutdown": {
+                                                    "type": "boolean"
+                                                },
+                                                "vlan": {
+                                                    "type": "string"
+                                                },
+                                                "motherboard": {
+                                                    "type": "string"
+                                                },
+                                                "cpu": {
+                                                    "type": "string"
+                                                },
+                                                "ram": {
+                                                    "type": "string"
+                                                },
+                                                "hdd": {
+                                                    "type": "string"
+                                                },
+                                                "comments": {
+                                                    "type": "string"
+                                                },
+                                                "mark": {
+                                                    "type": "boolean"
+                                                },
+                                                "clean_at": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "created_at": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "updated_at": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "person": {
+                                                    "type": [
+                                                        "object",
+                                                        "null"
+                                                    ],
+                                                    "properties": {
+                                                        "n_code": {
+                                                            "type": "string"
+                                                        },
+                                                        "name": {
+                                                            "type": "string"
+                                                        },
+                                                        "unit": {
+                                                            "type": "string"
+                                                        }
+                                                    },
+                                                    "required": [
+                                                        "n_code",
+                                                        "name",
+                                                        "unit"
+                                                    ]
+                                                }
+                                            },
+                                            "required": [
+                                                "id",
+                                                "n_code",
+                                                "pc_name",
+                                                "type",
+                                                "os",
+                                                "ip_valid",
+                                                "ip_local",
+                                                "mac",
+                                                "net_type",
+                                                "switch",
+                                                "port",
+                                                "shutdown",
+                                                "vlan",
+                                                "motherboard",
+                                                "cpu",
+                                                "ram",
+                                                "hdd",
+                                                "comments",
+                                                "mark",
+                                                "clean_at",
+                                                "created_at",
+                                                "updated_at",
+                                                "person"
+                                            ]
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "$ref": "#/components/responses/Forbidden"
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/Unauthorized"
+                    },
+                    "404": {
+                        "$ref": "#/components/responses/NotFound"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationError"
+                    }
+                },
+                "x-required-abilities": [
+                    "hardware:read",
+                    "hardware:write"
+                ],
+                "x-required-permissions": [
+                    "manage_hardware"
+                ]
+            },
             "delete": {
                 "operationId": "hardware.destroy",
                 "description": "Token abilities: `hardware:read`, `hardware:write`. Required permission: `manage_hardware`.",
@@ -3308,6 +3669,15 @@
                                 "string",
                                 "null"
                             ]
+                        }
+                    },
+                    {
+                        "name": "per_page",
+                        "in": "query",
+                        "description": "Number of results per page (1-50). Defaults to 20.",
+                        "schema": {
+                            "type": "integer",
+                            "default": 20
                         }
                     }
                 ],
@@ -4098,6 +4468,17 @@
                 "tags": [
                     "HrAnalytics"
                 ],
+                "parameters": [
+                    {
+                        "name": "months",
+                        "in": "query",
+                        "description": "Number of monthly buckets, oldest first (1-24). Defaults to 12.",
+                        "schema": {
+                            "type": "integer",
+                            "default": 12
+                        }
+                    }
+                ],
                 "responses": {
                     "200": {
                         "description": "",
@@ -4173,6 +4554,17 @@
                 "summary": "GET /api/hr/analytics/vacancy-trend \u2014 monthly vacancy count (units with zero personnel)",
                 "tags": [
                     "HrAnalytics"
+                ],
+                "parameters": [
+                    {
+                        "name": "months",
+                        "in": "query",
+                        "description": "Number of monthly buckets, oldest first (1-24). Defaults to 12.",
+                        "schema": {
+                            "type": "integer",
+                            "default": 12
+                        }
+                    }
                 ],
                 "responses": {
                     "200": {
@@ -4603,6 +4995,15 @@
                                 "retired",
                                 null
                             ]
+                        }
+                    },
+                    {
+                        "name": "per_page",
+                        "in": "query",
+                        "description": "Number of results per page (1-100). Defaults to 20.",
+                        "schema": {
+                            "type": "integer",
+                            "default": 20
                         }
                     }
                 ],
@@ -6447,6 +6848,17 @@
                 "tags": [
                     "Report"
                 ],
+                "parameters": [
+                    {
+                        "name": "days",
+                        "in": "query",
+                        "description": "Length of the by-day window in days (1-365). Defaults to 30.",
+                        "schema": {
+                            "type": "integer",
+                            "default": 30
+                        }
+                    }
+                ],
                 "responses": {
                     "200": {
                         "description": "",
@@ -6540,6 +6952,17 @@
                 "description": "Token ability: `reports:read`. Required permission: `manage_personnel`.",
                 "tags": [
                     "Report"
+                ],
+                "parameters": [
+                    {
+                        "name": "days",
+                        "in": "query",
+                        "description": "Length of the by-day window in days (1-365). Defaults to 30.",
+                        "schema": {
+                            "type": "integer",
+                            "default": 30
+                        }
+                    }
                 ],
                 "responses": {
                     "200": {
@@ -8466,6 +8889,125 @@
             "put": {
                 "operationId": "ticketComment.update",
                 "description": "Token ability: `tickets:write`. Required permission: `manage_unit_tickets`.",
+                "summary": "Update a comment (author only, within 15 minutes)",
+                "tags": [
+                    "TicketComment"
+                ],
+                "parameters": [
+                    {
+                        "name": "ticket",
+                        "in": "path",
+                        "required": true,
+                        "description": "The ticket ID",
+                        "schema": {
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "name": "comment",
+                        "in": "path",
+                        "required": true,
+                        "description": "The comment ID",
+                        "schema": {
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "body": {
+                                        "type": "string",
+                                        "maxLength": 10000
+                                    }
+                                },
+                                "required": [
+                                    "body"
+                                ]
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "allOf": [
+                                                {
+                                                    "$ref": "#/components/schemas/TicketCommentResource"
+                                                },
+                                                {
+                                                    "type": "object",
+                                                    "required": [
+                                                        "user",
+                                                        "reactions"
+                                                    ]
+                                                }
+                                            ]
+                                        }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "$ref": "#/components/responses/Forbidden"
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/Unauthorized"
+                    },
+                    "404": {
+                        "$ref": "#/components/responses/NotFound"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationError"
+                    }
+                },
+                "x-required-abilities": [
+                    "tickets:write"
+                ],
+                "x-required-permissions": [
+                    "manage_unit_tickets"
+                ]
+            },
+            "patch": {
+                "operationId": "ticketComment.update.patch",
+                "description": "Token ability: `tickets:write`. Required permission: `manage_unit_tickets`.\n\nPATCH is accepted with the same body and semantics as PUT.",
                 "summary": "Update a comment (author only, within 15 minutes)",
                 "tags": [
                     "TicketComment"
