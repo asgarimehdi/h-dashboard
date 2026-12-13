@@ -52,7 +52,7 @@ class HardwareBulkAuditWriter
         /** @var User|null $user */
         $user = $explicit ? null : Auth::user();
         $request = $explicit ? null : request(); // actual request, not Request::capture()
-        $resolvedUserAgent = $explicit ? $userAgent : $request?->userAgent();
+        $resolvedUserAgent = $explicit ? $userAgent : $request->userAgent();
 
         $rows = $hardwares->map(function ($hardware) use ($action, $staticChanges, $changesPerItem, $user, $request, $explicit, $userId, $source, $ip, $resolvedUserAgent) {
             $changes = HardwareAuditChange::toDiffList(
@@ -83,7 +83,7 @@ class HardwareBulkAuditWriter
                 'action' => $action,
                 'changes' => $changes ? json_encode($changes, JSON_UNESCAPED_UNICODE) : null,
                 'source' => $source ?? 'bulk',
-                'ip_address' => $explicit ? $ip : $request?->ip(),
+                'ip_address' => $explicit ? $ip : $request->ip(),
                 // #886 (CWE-1236): user_agent is attacker-controlled. The
                 // observer escapes it; this writer is now another entry point
                 // for the import path, so it must escape it too.
