@@ -13,9 +13,9 @@ use Spatie\Permission\Models\Role;
 
 return new class extends Component
 {
-    use ClampsPageSize;
     // #2075: the shared step-up gate from #2047 (never a second mechanism).
     use \App\Traits\ConfirmsPassword;
+    use ClampsPageSize;
     use PersianNormalizer;
     use Toast;
     use WithPagination;
@@ -106,6 +106,12 @@ return new class extends Component
             $holderIds = $role->users()->pluck('users.id')->all();
 
             \Illuminate\Support\Facades\DB::transaction(function () use ($role, $holderIds): void {
+                // #2238: lock the holders FIRST, in id order, before the role
+                // delete cascades the pivot rows. Login locks the same users
+                // row, so every path now acquires locks in the same
+                // `users → pivot → tokens` order and cannot deadlock with
+                // `users.index::updateUser` (user row, then its pivots).
+                $this->lockHolderIds($holderIds);
                 $role->delete();
                 $this->revokeTokensForUserIds($holderIds);
             });
@@ -222,6 +228,10 @@ return new class extends Component
         $holderIds = $role->users()->pluck('users.id')->all();
 
         \Illuminate\Support\Facades\DB::transaction(function () use ($role, $permissionsBefore, $holderIds): void {
+            // #2238: lock every holder before `syncPermissions()` (and even on
+            // a permission-neutral edit), so the lock order is uniformly
+            // `users → pivot → tokens`. See `lockHolderIds()`.
+            $this->lockHolderIds($holderIds);
             $role->update(['name' => $this->name, 'label' => $this->label]);
             $role->syncPermissions($this->permissions);
 
@@ -272,6 +282,30 @@ return new class extends Component
         }
 
         return false;
+    }
+
+    /**
+     * #2238 — lock the holder rows at the START of a revocation transaction.
+     *
+     * Login takes the same `users` row lock (#2224/#2238); locking the
+     * holders here, in `id` order, before any role/pivot mutation makes the
+     * global order `users → pivot → tokens` on every path. Without this a
+     * role/permission delete could cascade the pivots first and then wait for
+     * a user row, deadlocking against `users.index::updateUser`.
+     *
+     * @param  array<int, int|string>  $userIds
+     */
+    private function lockHolderIds(array $userIds): void
+    {
+        if ($userIds === []) {
+            return;
+        }
+
+        User::withTrashed()
+            ->whereIn('id', $userIds)
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->pluck('id');
     }
 
     /**

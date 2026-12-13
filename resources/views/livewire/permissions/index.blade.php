@@ -10,9 +10,9 @@ use Spatie\Permission\Models\Permission;
 
 return new class extends Component
 {
-    use ClampsPageSize;
     // #2075: the shared step-up gate from #2047 (never a second mechanism).
     use \App\Traits\ConfirmsPassword;
+    use ClampsPageSize;
     use PersianNormalizer;
     use Toast;
     use WithPagination;
@@ -83,6 +83,9 @@ return new class extends Component
             $holderIds = $this->permissionHolderIds($permission);
 
             \Illuminate\Support\Facades\DB::transaction(function () use ($permission, $holderIds): void {
+                // #2238: holders first, in id order, before the permission
+                // delete cascades the pivot rows (`users → pivot → tokens`).
+                $this->lockHolderIds($holderIds);
                 $permission->delete();
                 $this->revokeTokensForUserIds($holderIds);
             });
@@ -201,6 +204,9 @@ return new class extends Component
 
         try {
             \Illuminate\Support\Facades\DB::transaction(function () use ($permission, $holderIds): void {
+                // #2238: lock the holders before the rename/delete-all, even
+                // when the set is empty for a label-only edit.
+                $this->lockHolderIds($holderIds);
                 $permission->update(['name' => $this->name, 'label' => $this->label]);
                 $this->revokeTokensForUserIds($holderIds);
             });
@@ -242,6 +248,30 @@ return new class extends Component
             })
             ->pluck('users.id')
             ->all();
+    }
+
+    /**
+     * #2238 — lock the holder rows at the START of a revocation transaction.
+     *
+     * Login takes the same `users` row lock (#2224/#2238); locking the
+     * holders here, in `id` order, before any permission/pivot mutation makes
+     * the global order `users → pivot → tokens` on every path. Without this a
+     * permission delete could cascade the pivots first and then wait for a
+     * user row, deadlocking against `users.index::updateUser`.
+     *
+     * @param  array<int, int|string>  $userIds
+     */
+    private function lockHolderIds(array $userIds): void
+    {
+        if ($userIds === []) {
+            return;
+        }
+
+        \App\Models\User::withTrashed()
+            ->whereIn('id', $userIds)
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->pluck('id');
     }
 
     /**
