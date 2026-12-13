@@ -1327,12 +1327,6 @@ parameters:
 			path: app/Traits/HardwareIndexHelpers.php
 
 		-
-			message: '#^Call to an undefined method Illuminate\\Database\\Schema\\ColumnDefinition\:\:srid\(\)\.$#'
-			identifier: method.notFound
-			count: 1
-			path: database/migrations/2025_03_20_000009_create_boundaries_table.php
-
-		-
 			message: '#^Method Database\\Seeders\\HardwareHistorySeeder\:\:actorNcodes\(\) has parameter \$records with no value type specified in iterable type array\.$#'
 			identifier: missingType.iterableValue
 			count: 1

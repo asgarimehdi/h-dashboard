@@ -784,12 +784,6 @@ trait HardwareIndexHelpers
             return;
         }
 
-        if (empty($restoreData)) {
-            $this->error('داده‌ای برای بازگردانی وجود ندارد (n_code یافت نشد).', position: 'toast-bottom');
-
-            return;
-        }
-
         // The record must be recreated inside the caller's own scope — the
         // audit's n_code and the snapshot's n_code are not always the same.
         if (! $this->nCodeInScope((string) $nCode)) {
