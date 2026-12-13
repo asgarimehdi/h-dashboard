@@ -44,24 +44,25 @@ The machine-readable contract for every route below is the committed OpenAPI 3.1
 
 All `/api/*` routes require `auth:sanctum` (Bearer token) **and a token ability** (issue #690) and filter by the user's organizational scope — **except five intentional exemptions**: `POST /api/login` is public (it mints the token; no `auth:sanctum`, no ability), and `GET /api/user`, `GET /api/me`, `POST /api/logout` plus `POST /api/token/refresh` require `auth:sanctum` but **no ability** because they are self-scoped (logout by #1071, following the pre-existing `/api/user` precedent; `/me` by #2137; refresh by #2138). Token route: `POST /api/login` (`n_code` + `password`, throttled 5/min per account **and** per IP — separate from the 60/min authenticated-API budget in `docs/agents/api-auth.md`) returns `token`, `abilities` (additive, for mobile module gating), `expires_at` (ISO-8601 UTC) and `expires_in` (seconds; both `null` when `SANCTUM_TOKEN_EXPIRATION=0`). Capabilities route: `GET /api/me` returns `{id, name, n_code, abilities, units[]}` — `abilities` mirrors the current token (rebuilt from `getApiTokenAbilities()` for a session-cookie `TransientToken`), `n_code` is masked by the same `User::maskedNCode()` helper on **both `/api/user` and `/api/me`** (first 3 + last 2 visible, middle replaced with `*`; codes of 5 characters or fewer fully masked), and `units` lists every `user_units` row with `id`/`name`/`role`/`is_primary`. Session route: `POST /api/logout` returns `204`, requires `auth:sanctum` but **no ability** (like `/api/user` — a self-scoped action, #1071), and revokes **only the caller's current token** — other devices stay signed in, and reusing the revoked token is `401`. Refresh route: `POST /api/token/refresh` (#2138) rotates **only** the caller's current token — mint new (abilities rebuilt from `getApiTokenAbilities()`), inherit the old row's `family_id`, then soft-revoke the old row (`rotated_at` + `revoked_at`) in one transaction — and is allowed only in the last 60 minutes of the token's 24h life (earlier → `400`; expired/revoked → `401`; no expiry configured → `400`). Rotation locks the caller's row (`SELECT … FOR UPDATE`) and re-checks it before minting, so a concurrent refresh of the same token loses with a plain `401` and the live count never grows (#2168); it logs `api.token.rotated` (old token id + user id) after commit. Presenting a rotated row again is reuse (#2176): the guard revokes every active token in that one family, returns the generic `401 {"message":"Unauthenticated."}` and logs one family-scoped `api.token.reuse_detected` (token id, user id, family id, timestamp only) — there is no grace window, and other login families stay valid. It returns the same `token`/`expires_at`/`expires_in` shape as login.
 
-**Abilities:** read groups use `ability:*` (Sanctum: ANY of the listed abilities), write groups use `abilities:*` (ALL) — `units:read|write`, `traffic:read`, `hardware:read|write`, `tickets:read|write`, `reports:read`, `persons:read|write`, `todos:read|todos:write`, `hr:read`, `notifications:read`, `notifications:write`, `gis:read`. Several write groups *also* require a Spatie `role_or_permission` (`organization`, `manage_hardware`, `manage_personnel`, `calendar`, `view_hr_dashboard`, `map`) — both must pass. The full per-route table lives in **`docs/agents/api-auth.md` → "API Token Abilities"**; tokens are scoped and revoked on password change (#678), and API tests mint real Bearer tokens (`tests/Feature/ApiAbilityTest.php`).
+**Abilities:** read groups use `ability:*` (Sanctum: ANY of the listed abilities), write groups use `abilities:*` (ALL) — `units:read|write`, `traffic:read`, `hardware:read|write`, `tickets:read|write`, `reports:read`, `persons:read|write`, `todos:read|todos:write`, `hr:read`, `notifications:read`, `notifications:write`, `gis:read`. Several write groups *also* require a Spatie `role_or_permission` (`organization`, `manage_hardware`, `manage_personnel`, `calendar`, `view_hr_dashboard`, `map`) — both must pass. Hardware writes are nested inside the hardware read group, so they need **both** `hardware:read` and `hardware:write` (nested middleware is AND). The full per-route table lives in **`docs/agents/api-auth.md` → "API Token Abilities"**; tokens are scoped and revoked on password change (#678), and API tests mint real Bearer tokens (`tests/Feature/ApiAbilityTest.php`).
 
 ### Hardware CRUD (`/api/hardware`)
 
 | Method | URL | Description |
 |---|---|---|
-| GET | `/api/hardware` | List with filters: `search`, `type`, `os`, `cpu`, `ram`, `hdd`, `shutdown`, `net_type`, `mark`, `person`, `unit`, `semat` |
+| GET | `/api/hardware` | Paginated list with filters: `search`, `type`, `os`, `cpu`, `ram`, `hdd`, `shutdown`, `net_type`, `mark`, `person`, `unit`, `semat`; `?per_page=` 1–100, default **10** |
 | POST | `/api/hardware` | Create (requires `n_code`, `pc_name`) |
 | GET | `/api/hardware/stats` | Aggregate stats (total, by type, shutdown count) — cached 10 min per org scope, invalidated on hardware writes |
-| GET | `/api/hardware/{id}` | Show details |
-| PUT/PATCH | `/api/hardware/{id}` | Update (partial updates allowed — only sends changed fields) |
-| DELETE | `/api/hardware/{id}` | Delete |
+| GET | `/api/hardware/{hardware}` | Show details |
+| PUT/PATCH | `/api/hardware/{hardware}` | Update (partial updates allowed — only sends changed fields) |
+| DELETE | `/api/hardware/{hardware}` | Delete |
 | POST | `/api/hardware/bulk-mark` | `{ids: [...], mark: true/false}` — at most 500 ids; more → 422 (#1778) |
 | POST | `/api/hardware/bulk-delete` | `{ids: [...]}` — at most 500 ids; more → 422 (#1778) |
-| GET | `/api/hardware/{hardware}/audits` | Paginated audit trail — filters: `field`, `user_id`, `date_from`, `date_to`, `action`, `source`, `per_page` (max 50) |
+| GET | `/api/hardware/{hardware}/audits` | Paginated audit trail — filters: `field`, `user_id`, `date_from`, `date_to`, `action`, `source`; `per_page` 1–50, default 20 |
 | GET | `/api/hardware/{hardware}/audits/export` | Export audit trail as Excel/CSV (compliance report, Jalali dates, **without operator IP/user-agent**) |
 | GET | `/api/hardware/{hardware}/audits/{audit}` | Single audit record with full field diff + Persian labels |
 | POST | `/api/hardware/{hardware}/audits/{audit}/rollback` | `{field: ...}` — restore a field to its previous value; creates a new `rollback` audit entry |
+| POST | `/api/hardware/audits/{audit}/restore-record` | Recreate a hard-deleted hardware row from its `created` audit (`hardware:read` **and** `hardware:write` + `manage_hardware`; no body) |
 
 ### Hardware Audit Trail (`/api/hardware/{hardware}/audits`)
 
@@ -80,7 +81,7 @@ Unified field-level audit trail (merged with the old `/history` system; `hardwar
 **Source tracking:** `web`, `api` (Sanctum/mobile), `import` (Excel import), `bulk` (bulk operations). Auto-detected by `HardwareAuditObserver`.
 
 **Query Parameters (index):**
-- `per_page` (max 50), `page`
+- `per_page` (1–50, default 20), `page`
 - `field` (filter by changed field), `user_id`, `date_from`, `date_to`
 - `date_from` / `date_to` are ISO/Gregorian dates (`Y-m-d`, or any value the `date` rule accepts). `date_to` is **day-granular**: `date_to=2026-02-08` includes the whole of 8 Feb — its upper bound is the start of 9 Feb, not that day's midnight (#2054).
 - `action` (created/updated/deleted/bulk_mark/bulk_delete/rollback), `source` (web/api/import/bulk)
@@ -88,6 +89,12 @@ Unified field-level audit trail (merged with the old `/history` system; `hardwar
 **Response:** Paginated audits with user info (n_code, name), source, ISO + Jalali timestamps, and field-level changes.
 
 **Privacy (#1925):** Operator `ip_address`/`user_agent` are never returned by any `/api/*` endpoint. They remain visible only in the hardware audit modal on the web (`manage_hardware`) and the activity-log page (`manage_users`).
+
+**Record restore (issue #888, #1698):** `POST /api/hardware/audits/{audit}/restore-record` is the record-level counterpart to per-field `rollback`. It takes **no request body** and requires **both** `hardware:read` and `hardware:write` plus `manage_hardware` (the write routes sit inside the hardware read group). Only a `created` audit can be restored, and only while the hardware row is still absent:
+
+- **200** `{"success": true, "message": "سخت‌افزار با موفقیت بازگردانده شد.", "data": {"hardware_id": n}}` — the row is recreated with its original id, the Postgres sequence is advanced past it, and one `rollback` audit records the restore.
+- **422** when the audit is not `created`, the hardware still exists (`use rollback instead`), the audit has no snapshot, or the row was restored concurrently.
+- **403** when the audit's unit cannot be resolved or is outside the caller's scope (fail-closed); **404** for a missing or non-numeric audit id.
 
 **Scope:** Respects organizational scope — users only see audits for hardware in their accessible units (403 otherwise).
 
@@ -97,11 +104,11 @@ Unified field-level audit trail (merged with the old `/history` system; `hardwar
 
 | Method | URL | Description |
 |---|---|---|
-| GET | `/api/units` | List all units (tree structure with `parent_id`) |
+| GET | `/api/units` | Paginated flat list of accessible units (each row carries `parent_id`; no nested tree); `?per_page=` 1–100, default 15 |
 | POST | `/api/units` | Create unit |
-| GET | `/api/units/{unit}` | Show unit with children |
+| GET | `/api/units/{unit}` | Show one unit with its unit type, region and direct parent |
 | PUT | `/api/units/{unit}` | Update |
-| DELETE | `/api/units/{unit}` | Delete (cascades if children exist) |
+| DELETE | `/api/units/{unit}` | Delete; **422** `{message, blockers}` when the unit has children or any dependent row (`UnitDeletionService` is shared with the web page) |
 
 ### Units Export (`/units/export`, issue #701)
 
@@ -159,6 +166,7 @@ Unified field-level audit trail (merged with the old `/history` system; `hardwar
 | PUT | `/api/tickets/{ticket}` | Update subject/content/priority/deadline. **422** if the ticket is closed (`completed`/`rejected`/archived). |
 | DELETE | `/api/tickets/{ticket}` | Delete. **422** if the ticket is closed (`completed`/`rejected`/archived) — `Closed tickets cannot be deleted.`; **422** `Ticket no longer exists.` if the row vanished between binding and the lock. A successful delete writes a `deleted` row to `activity_logs` (subject = the ticket) before the row, its comments and its attachments go away. |
 | POST | `/api/tickets/{ticket}/attachments` | Multipart `file` upload. **201** with the `AttachmentResource` payload (`url` is the authenticated download route). **422** for a closed ticket (`Closed tickets cannot be edited.`), a sixth attachment (`max 5 per ticket`), or an invalid type/size. Every upload writes its own `attachment_added` TaskActivity (#2140). |
+| GET | `/api/tickets/{ticket}/attachments/{attachment}` | Stream one attachment (`ability:tickets:read` + `view_assigned_tickets\|view_all_tickets`). The attachment must belong to the ticket and pass the download-time unit-scope check — both failures are **404** (never 403). `jpg`/`jpeg`/`png`/`pdf` are served inline, everything else as an attachment download; `Content-Type` comes from the stored bytes and `Content-Disposition` uses the normalised filename. Headers: `Cache-Control: private, no-store, max-age=0`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`. A missing row or missing file is **404**. |
 | GET | `/api/tickets/{ticket}/assignees` | Assignable users in the caller's scope, `user_units`-only (#1830), as `{id, name}` from `persons.f_name/l_name`. `permission:manage_unit_tickets` (#2139). |
 | POST | `/api/tickets/{ticket}/assign` | Assign to user (assignee must hold a `user_units` row in the caller's scope) |
 | POST | `/api/tickets/{ticket}/accept` | Accept assigned ticket |
@@ -178,14 +186,14 @@ List filters (#2145; the old row above claimed `assignee_id`, which never existe
 
 | Method | URL | Description |
 |---|---|---|
-| GET | `.../comments` | List root comments (`?threaded=true` includes children, paginated) |
-| POST | `.../comments` | Create comment (`body` required, `parent_id` for replies, max depth 3) |
-| GET | `.../comments/{comment}` | Show comment with children + reactions |
-| PUT/PATCH | `.../comments/{comment}` | Update (author only, within 15 min) |
-| DELETE | `.../comments/{comment}` | Soft delete (author or admin/`manage_unit_tickets`); replies are soft-deleted with the parent |
-| POST | `.../comments/{comment}/react` | Add reaction (`+1,-1,heart,tada,rocket,eyes`; idempotent) |
-| DELETE | `.../comments/{comment}/react` | Remove reaction |
-| GET | `.../comments/{comment}/reactions` | List reactions grouped with counts + users |
+| GET | `/api/tickets/{ticket}/comments` | List root comments (`?threaded=true` includes children, paginated) |
+| POST | `/api/tickets/{ticket}/comments` | Create comment (`body` required, `parent_id` for replies, max depth 3) |
+| GET | `/api/tickets/{ticket}/comments/{comment}` | Show comment with children + reactions |
+| PUT/PATCH | `/api/tickets/{ticket}/comments/{comment}` | Update (author only, within 15 min) |
+| DELETE | `/api/tickets/{ticket}/comments/{comment}` | Soft delete (author or admin/`manage_unit_tickets`); replies are soft-deleted with the parent |
+| POST | `/api/tickets/{ticket}/comments/{comment}/react` | Add reaction (`+1,-1,heart,tada,rocket,eyes`; idempotent) |
+| DELETE | `/api/tickets/{ticket}/comments/{comment}/react` | Remove reaction |
+| GET | `/api/tickets/{ticket}/comments/{comment}/reactions` | List reactions grouped with counts + users |
 
 Web UI: `TicketComments` Livewire modal on the tickets inbox page (add/reply/edit/delete/reactions).
 **Actor payload (#2144):** the root author, every reply author, and `reactions[].users` all use the same flat `{id, n_code, name, is_active}` shape as the ticket actor payload above. Root and replies are resolved by the same `ActorLabel::eagerLoadActor()` eager load.
@@ -252,13 +260,25 @@ filters on `completed_at IS NOT NULL`, and without it those queries full-scan.
 
 | Method | URL | Description |
 |---|---|---|
-| GET | `/api/hr/org-chart` | Full org tree with personnel counts per unit (nested JSON) |
+| GET | `/api/hr/org-chart` | Full scoped tree with personnel counts per unit (nested `children`) |
+| GET | `/api/hr/org-chart/expandable` | First page of the lazily expanding chart — `?initial_limit=` (1–100, default 20) scope-root units ordered by name, each `{id, name, parent_id, unit_type, personnel_count, has_children, level: 1}`; `meta.initial_limit` echoes the applied cap |
+| GET | `/api/hr/org-chart/subtree/{unitId}` | Children of `unitId` (the requested unit itself is **not** in `data`), each with `unit_type`, `personnel_count`, `has_children` and nested `children`; **404** when `unitId` is outside the caller's scope |
 | GET | `/api/hr/stats` | Aggregated HR stats (total, by unit/semat/tahsil/estekhdam/radif) |
 | GET | `/api/hr/vacancies` | Units with zero personnel — at most 100 rows, ordered by name then id; `meta.total` is the full count and may exceed `count(data)` |
-| GET | `/api/hr/personnel` | Paginated personnel list; filters: `search`, `unit_id`, `semat_id`, `tahsil_id`, `estekhdam_id`, `radif_id`, `status` |
+| GET | `/api/hr/personnel` | Paginated personnel list; `?per_page=` 1–100 (default 20); filters: `search`, `unit_id`, `semat_id`, `tahsil_id`, `estekhdam_id`, `radif_id`, `status` |
 | GET | `/api/hr/personnel/{n_code}` | Personnel detail (403 if out of scope); `phone`/`birth_date`/`hire_date` only for `kargozini\|manage_personnel` callers |
+| GET | `/api/hr/analytics/headcount-trend` | Cumulative headcount per month, oldest first — `?months=` 1–24 (default 12) |
+| GET | `/api/hr/analytics/vacancy-trend` | Units with zero personnel per month, oldest first — same `?months=` window |
+| GET | `/api/hr/analytics/staffing-ratio` | Personnel counts grouped by unit type and by semat; no parameters |
 
-All scoped via `AccessService::accessibleUnitIds()`. Web pages: `/hr-dashboard` + `/hr/org-chart` (permission `view_hr_dashboard`).
+- **Org-chart modes:** `/org-chart` returns the complete scoped tree in one response. `/org-chart/expandable` + `/org-chart/subtree/{unitId}` are the lazy pair for large trees: the first call lists scope roots only, and each expansion fetches the next level by unit id. Both honour the same scope-root predicate (a root whose parent is outside scope still counts as a root). A `parent_id` cycle is silently cut at `UnitAncestry::MAX_DEPTH`; no marker is emitted.
+- **Analytics windows (`months`):** validated by `ReportMonths` — missing/non-numeric falls back to 12, `0`/negatives/`>24` are **422**. Each month is a bucket, and empty months are present with `count: 0` (a `generate_series` window, same pattern as `DailySeries`). The series is oldest first; `months=12` yields exactly 12 buckets.
+- **Analytics shape:** `headcount-trend` and `vacancy-trend` return `{"data": [{"month": "YYYY-MM", "count": n}, …]}` (Gregorian `YYYY-MM`). `staffing-ratio` returns `{"data": {"by_unit_type": {label: n}, "by_semat": {label: n}}}`; a null label is bucketed as `نامشخص`, and rows without `s_id` are omitted from `by_semat`.
+- **Stock, not flow (#952):** headcount counts every in-scope person created on or before the end of the bucket; vacancy counts a unit as staffed from its first staffed month onward. Both use `persons.created_at` because `hire_date` is unpopulated.
+- **Authorization:** reads need `hr:read`; the dashboard-only surfaces (stats, personnel, vacancies, analytics) also need `view_hr_dashboard`, while the three org-chart reads accept `manage_org_chart|view_hr_dashboard` (ANY).
+- **Cache:** analytics 5 minutes, org chart 10 minutes, both in the `hr_stats` namespace and keyed by the caller's scope hash (plus `months`/`initial_limit`/`subtree`). All scoped via `AccessService::accessibleUnitIds()`.
+
+Web pages: `/hr-dashboard` + `/hr/org-chart` (permission `view_hr_dashboard`).
 
 ### Zabbix (`/api/zabbix`)
 

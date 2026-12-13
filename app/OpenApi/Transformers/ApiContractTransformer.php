@@ -14,8 +14,10 @@ use Dedoc\Scramble\Support\Generator\Schema;
 use Dedoc\Scramble\Support\Generator\Server;
 use Dedoc\Scramble\Support\Generator\Tag;
 use Dedoc\Scramble\Support\Generator\Types\ArrayType;
+use Dedoc\Scramble\Support\Generator\Types\IntegerType;
 use Dedoc\Scramble\Support\Generator\Types\ObjectType;
 use Dedoc\Scramble\Support\Generator\Types\StringType;
+use Illuminate\Routing\Route;
 
 /**
  * Adds the parts of the API contract Scramble cannot infer from the code (#2142).
@@ -68,12 +70,60 @@ final class ApiContractTransformer implements DocumentTransformer
         'gis/clusters' => ['bbox', 'zoom'],
     ];
 
+    /**
+     * Paginated/windowed query parameters Scramble cannot infer because the
+     * controller validates them in a second `validate()` call or a private
+     * helper (`months()`, `days()`), not in the action's first validation
+     * block. The defaults and caps below are copied from the controllers
+     * (`HardwareController::index`, `HardwareAuditController::index`,
+     * `HrStatsController::personnel`, `HrAnalyticsController`, `ReportController`).
+     *
+     * @var array<string, list<array{name: string, description: string, default: int}>>
+     */
+    private const DOCUMENTED_QUERY_PARAMETERS = [
+        'hardware' => [
+            ['name' => 'per_page', 'description' => 'Number of results per page (1-100). Defaults to 10.', 'default' => 10],
+        ],
+        'hardware/{hardware}/audits' => [
+            ['name' => 'per_page', 'description' => 'Number of results per page (1-50). Defaults to 20.', 'default' => 20],
+        ],
+        'hr/personnel' => [
+            ['name' => 'per_page', 'description' => 'Number of results per page (1-100). Defaults to 20.', 'default' => 20],
+        ],
+        'hr/analytics/headcount-trend' => [
+            ['name' => 'months', 'description' => 'Number of monthly buckets, oldest first (1-24). Defaults to 12.', 'default' => 12],
+        ],
+        'hr/analytics/vacancy-trend' => [
+            ['name' => 'months', 'description' => 'Number of monthly buckets, oldest first (1-24). Defaults to 12.', 'default' => 12],
+        ],
+        'reports/todos' => [
+            ['name' => 'days', 'description' => 'Length of the by-day window in days (1-365). Defaults to 30.', 'default' => 30],
+        ],
+        'reports/tickets' => [
+            ['name' => 'days', 'description' => 'Length of the by-day window in days (1-365). Defaults to 30.', 'default' => 30],
+        ],
+    ];
+
+    /**
+     * Operations whose route is a closure rather than a controller action, so
+     * Scramble has no controller class to derive a tag from and leaves them
+     * untagged. They form the authentication surface of the API.
+     *
+     * @var list<string>
+     */
+    private const AUTH_OPERATIONS = [
+        'post login',
+        'get user',
+        'get me',
+        'post logout',
+        'post token/refresh',
+    ];
+
     public function handle(OpenApi $document, OpenApiContext $context): void
     {
         $components = $document->components;
 
         $this->registerComponents($components);
-        $this->registerDocumentTags($document);
 
         // The server URL must not bake a developer's APP_URL into the committed
         // file: the drift check in CI would then fail on every machine.
@@ -84,6 +134,15 @@ final class ApiContractTransformer implements DocumentTransformer
                 $this->decorateOperation($operation, $path->path, $components);
             }
         }
+
+        // `Route::match(['put', 'patch'], …)` produces one Scramble operation
+        // (PUT). Both verbs are real routes with the same body and semantics,
+        // so the contract must expose both.
+        $this->documentPatchOperations($document);
+
+        // After the loops above: they may add operation tags (the auth
+        // surface), which the document-level tag list has to include.
+        $this->registerDocumentTags($document);
     }
 
     private function registerComponents(Components $components): void
@@ -139,6 +198,11 @@ final class ApiContractTransformer implements DocumentTransformer
         $existing = [];
         foreach ($document->tags as $tag) {
             $existing[$tag->name] = true;
+        }
+
+        if (! isset($existing['Auth'])) {
+            $document->tags[] = new Tag('Auth', 'Authentication and self-scoped session endpoints.');
+            $existing['Auth'] = true;
         }
 
         foreach ($document->paths as $path) {
@@ -203,9 +267,106 @@ final class ApiContractTransformer implements DocumentTransformer
         $operation->responses = array_values($responses);
 
         $this->restrictGisQueryParameters($operation, $path);
+        $this->documentQueryParameters($operation, $path);
         $this->documentBinaryDownloads($operation, $path);
         $this->pinZabbixItemIdSchemas($operation, $path);
         $this->pinLoginAbilitiesSchema($operation, $path);
+        $this->tagAuthenticationOperation($operation, $path);
+    }
+
+    /**
+     * Add the pagination/window parameters the controller validates outside
+     * the action's first validation block (see DOCUMENTED_QUERY_PARAMETERS).
+     * Never overwrites a parameter Scramble or another transformer already
+     * documented.
+     */
+    private function documentQueryParameters(Operation $operation, string $path): void
+    {
+        if ($operation->method !== 'get') {
+            return;
+        }
+
+        $definitions = self::DOCUMENTED_QUERY_PARAMETERS[ltrim($path, '/')] ?? [];
+
+        if ($definitions === []) {
+            return;
+        }
+
+        $documented = [];
+        foreach ($operation->parameters as $parameter) {
+            if ($parameter instanceof Parameter && $parameter->in === 'query') {
+                $documented[$parameter->name] = true;
+            }
+        }
+
+        foreach ($definitions as $definition) {
+            if (isset($documented[$definition['name']])) {
+                continue;
+            }
+
+            $type = new IntegerType;
+            $type->default($definition['default']);
+
+            $operation->addParameters([
+                Parameter::make($definition['name'], 'query')
+                    ->description($definition['description'])
+                    ->setSchema(Schema::fromType($type)),
+            ]);
+        }
+    }
+
+    /**
+     * `Route::match(['put', 'patch'], …)` routes are real PATCH endpoints.
+     * Scramble emits only the PUT operation for them, so clone it for PATCH
+     * (same request body, parameters and responses) with a unique operationId.
+     * The clone happens after decoration, so it inherits the error/access
+     * contract.
+     */
+    private function documentPatchOperations(OpenApi $document): void
+    {
+        $routes = app('router')->getRoutes();
+
+        foreach ($document->paths as $path) {
+            if (isset($path->operations['patch'])) {
+                continue;
+            }
+
+            $put = $path->operations['put'] ?? null;
+
+            if (! $put instanceof Operation) {
+                continue;
+            }
+
+            $uri = 'api/'.ltrim($path->path, '/');
+            $route = collect($routes->getRoutes())->first(
+                fn (Route $route): bool => $route->uri() === $uri
+                    && in_array('PATCH', array_map('strtoupper', $route->methods()), true),
+            );
+
+            if ($route === null) {
+                continue;
+            }
+
+            $patch = clone $put;
+            $patch->setMethod('patch');
+            $patch->setOperationId(($put->operationId ?? 'operation').'.patch');
+            $patch->description = trim($patch->description."\n\nPATCH is accepted with the same body and semantics as PUT.");
+
+            $path->addOperation($patch);
+        }
+    }
+
+    /**
+     * Closure-backed auth routes carry no controller, so Scramble leaves their
+     * `tags` empty. Group them under the document's `Auth` tag.
+     */
+    private function tagAuthenticationOperation(Operation $operation, string $path): void
+    {
+        $key = $operation->method.' '.ltrim($path, '/');
+
+        if (in_array($key, self::AUTH_OPERATIONS, true)) {
+            $operation->setTags(['Auth']);
+        }
     }
 
     /**

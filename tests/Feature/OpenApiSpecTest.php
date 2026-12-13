@@ -173,12 +173,6 @@ class OpenApiSpecTest extends TestCase
                     continue;
                 }
 
-                // `Route::match(['put', 'patch'], …)` is documented once as PUT;
-                // Scramble does not duplicate the operation for PATCH.
-                if ($method === 'patch' && isset($documented[$path]['put'])) {
-                    continue;
-                }
-
                 $missing[] = strtoupper($method).' /api'.$path;
             }
         }
@@ -334,6 +328,84 @@ class OpenApiSpecTest extends TestCase
         $export = $paths['/hardware/{hardware}/audits/export']['get']['responses']['200']['content'] ?? [];
         $this->assertArrayHasKey('text/csv', $export);
         $this->assertArrayHasKey('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', $export);
+    }
+
+    public function test_patch_routes_are_documented_next_to_put(): void
+    {
+        $paths = $this->paths();
+
+        foreach (['/hardware/{hardware}', '/tickets/{ticket}/comments/{comment}'] as $path) {
+            $this->assertArrayHasKey('patch', $paths[$path] ?? [], "{$path} accepts PATCH at runtime and must document it.");
+
+            $put = $paths[$path]['put'];
+            $patch = $paths[$path]['patch'];
+
+            $this->assertNotSame(
+                $put['operationId'] ?? null,
+                $patch['operationId'] ?? null,
+                "{$path} PATCH needs its own operationId.",
+            );
+            $this->assertSame($put['requestBody'] ?? null, $patch['requestBody'] ?? null);
+            $this->assertSame($put['tags'] ?? null, $patch['tags'] ?? null);
+            $this->assertSame(
+                '#/components/responses/ValidationError',
+                $patch['responses']['422']['$ref'] ?? null,
+                "{$path} PATCH must keep the 422 validation envelope.",
+            );
+        }
+    }
+
+    public function test_pagination_and_window_parameters_are_documented(): void
+    {
+        $expected = [
+            '/hardware' => ['per_page', 10],
+            '/hardware/{hardware}/audits' => ['per_page', 20],
+            '/hr/personnel' => ['per_page', 20],
+            '/hr/analytics/headcount-trend' => ['months', 12],
+            '/hr/analytics/vacancy-trend' => ['months', 12],
+            '/reports/todos' => ['days', 30],
+            '/reports/tickets' => ['days', 30],
+        ];
+
+        foreach ($expected as $path => [$name, $default]) {
+            $parameters = $this->paths()[$path]['get']['parameters'] ?? [];
+            $parameter = null;
+
+            foreach ($parameters as $candidate) {
+                if (is_array($candidate) && ($candidate['in'] ?? null) === 'query' && ($candidate['name'] ?? null) === $name) {
+                    $parameter = $candidate;
+                    break;
+                }
+            }
+
+            $this->assertNotNull($parameter, "{$path} must document its `{$name}` query parameter.");
+            $this->assertSame('integer', $parameter['schema']['type'] ?? null, "{$path} `{$name}` must be an integer.");
+            $this->assertSame($default, $parameter['schema']['default'] ?? null, "{$path} `{$name}` must document its default.");
+        }
+    }
+
+    public function test_authentication_operations_are_tagged(): void
+    {
+        $paths = $this->paths();
+
+        $operations = [
+            ['post', '/login'],
+            ['get', '/user'],
+            ['get', '/me'],
+            ['post', '/logout'],
+            ['post', '/token/refresh'],
+        ];
+
+        foreach ($operations as [$method, $path]) {
+            $this->assertSame(
+                ['Auth'],
+                $paths[$path][$method]['tags'] ?? null,
+                "{$method} {$path} must be tagged `Auth`.",
+            );
+        }
+
+        $tags = array_column($this->spec()['tags'] ?? [], 'name');
+        $this->assertContains('Auth', $tags, 'The document-level tag list must declare `Auth`.');
     }
 
     public function test_zabbix_endpoints_document_the_503_error_envelope(): void

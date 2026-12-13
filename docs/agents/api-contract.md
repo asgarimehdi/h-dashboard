@@ -43,6 +43,16 @@ the same PR that changes an endpoint.
     `/zabbix/multi-latest`) that map an upstream failure to 503;
   - the two binary download responses (`/tickets/{ticket}/attachments/{attachment}`,
     `/hardware/{hardware}/audits/export`);
+  - the `Auth` tag on the five closure-backed authentication operations
+    (`/login`, `/user`, `/me`, `/logout`, `/token/refresh`), which otherwise
+    have no controller class to derive a tag from;
+  - a `PATCH` operation mirroring the `PUT` one for the two
+    `Route::match(['put', 'patch'], …)` routes (hardware update, ticket-comment
+    update) — Scramble emits only PUT;
+  - the pagination/window query parameters validated outside the action's
+    inferred validation block (`per_page` on hardware, hardware audits and HR
+    personnel; `months` on the two HR trends; `days` on the two report
+    aggregates);
   - a relative `/api` server so the committed file is host-independent.
 - **`App\OpenApi\Transformers\ApiAccessMetadataTransformer`:** copies the route's
   `ability:` / `abilities:` / `role_or_permission:` / `permission:` middleware
