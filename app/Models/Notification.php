@@ -25,6 +25,7 @@ use Illuminate\Support\Str;
  * @property string|null $dedupe_key
  * @property bool $is_read
  * @property Carbon|null $read_at
+ * @property int $seq
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
  *
@@ -83,6 +84,7 @@ class Notification extends Model
         'data' => 'array',
         'is_read' => 'boolean',
         'read_at' => 'datetime',
+        'seq' => 'integer',
     ];
 
     public function user(): BelongsTo

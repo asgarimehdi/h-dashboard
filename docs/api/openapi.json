@@ -5275,6 +5275,14 @@
                             "type": "integer",
                             "default": 20
                         }
+                    },
+                    {
+                        "name": "cursor",
+                        "in": "query",
+                        "description": "Forward cursor from meta.next_cursor (the notification seq). Wins over since when present. Only rows older than the 2-second safety window are returned.",
+                        "schema": {
+                            "type": "integer"
+                        }
                     }
                 ],
                 "responses": {
@@ -5302,12 +5310,19 @@
                                                                 "null"
                                                             ]
                                                         },
+                                                        "next_cursor": {
+                                                            "type": [
+                                                                "integer",
+                                                                "null"
+                                                            ]
+                                                        },
                                                         "has_more": {
                                                             "type": "boolean"
                                                         }
                                                     },
                                                     "required": [
                                                         "next_since",
+                                                        "next_cursor",
                                                         "has_more"
                                                     ]
                                                 }

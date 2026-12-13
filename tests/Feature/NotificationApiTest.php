@@ -360,6 +360,229 @@ class NotificationApiTest extends TestCase
         $this->assertSame($notifications[0]->id, $response->json('data.0.id'));
     }
 
+    // ── cursor pagination (issue #2232) ──────────────────────────────────
+
+    public function test_same_second_burst_beyond_one_page_walks_the_cursor_to_every_row(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit();
+
+        // 21 rows in one second against the default page size of 20: the
+        // combination that used to pin `next_since` at the same second forever.
+        $base = now()->subMinutes(10)->startOfSecond();
+        $notifications = [];
+        for ($i = 0; $i < 21; $i++) {
+            $notifications[] = $this->makeNotification($user, $base, "n{$i}");
+        }
+
+        $first = $this->actingAs($user)->getJson(
+            '/api/notifications?since='.urlencode($base->copy()->subSecond()->toISOString())
+        )->assertOk();
+
+        $first->assertJsonCount(20, 'data');
+        $first->assertJsonPath('meta.has_more', true);
+        $this->assertSame($base->toISOString(), $first->json('meta.next_since'));
+
+        $cursor = $first->json('meta.next_cursor');
+        $this->assertIsInt($cursor);
+        // The cursor must be the seq of the last row handed out, not a
+        // timestamp: same-second rows share created_at, so only seq advances.
+        $this->assertSame($notifications[19]->seq, $cursor);
+
+        $seen = collect($first->json('data'))->pluck('id')->all();
+
+        $second = $this->actingAs($user)->getJson('/api/notifications?cursor='.$cursor)->assertOk();
+        $second->assertJsonCount(1, 'data');
+        $second->assertJsonPath('meta.has_more', false);
+        $seen = array_merge($seen, collect($second->json('data'))->pluck('id')->all());
+
+        $expected = collect($notifications)->pluck('id')->all();
+        sort($expected);
+        sort($seen);
+
+        $this->assertSame($expected, $seen);
+        $this->assertSame(count($expected), count(array_unique($seen)));
+    }
+
+    public function test_cursor_mode_returns_a_same_second_row_inserted_between_polls(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit();
+
+        $base = now()->subMinutes(10)->startOfSecond();
+        for ($i = 0; $i < 20; $i++) {
+            $this->makeNotification($user, $base, "n{$i}");
+        }
+
+        $first = $this->actingAs($user)->getJson(
+            '/api/notifications?since='.urlencode($base->copy()->subSecond()->toISOString())
+        )->assertOk();
+        $first->assertJsonCount(20, 'data');
+        $cursor = $first->json('meta.next_cursor');
+
+        // New row in the SAME boundary second, inserted after the client
+        // polled. Its UUID is random; only the higher seq can find it.
+        $late = $this->makeNotification($user, $base, 'late-insert');
+
+        $second = $this->actingAs($user)->getJson('/api/notifications?cursor='.$cursor)->assertOk();
+
+        $second->assertJsonCount(1, 'data');
+        $second->assertJsonPath('meta.has_more', false);
+        $this->assertSame($late->id, $second->json('data.0.id'));
+    }
+
+    public function test_cursor_mode_holds_back_rows_inside_the_two_second_safety_window(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit();
+
+        $old = $this->makeNotification($user, now()->subMinutes(5), 'old');
+        $cursor = $old->seq;
+        $fresh = $this->makeNotification($user, now(), 'fresh');
+
+        // The fresh row already has a seq but is younger than the safety
+        // window, so returning it could let next_cursor overtake a row whose
+        // transaction commits later.
+        $held = $this->actingAs($user)->getJson('/api/notifications?cursor='.$cursor)->assertOk();
+        $held->assertJsonCount(0, 'data');
+        $held->assertJsonPath('meta.has_more', false);
+        $this->assertSame($cursor, $held->json('meta.next_cursor'));
+
+        $this->travel(3)->seconds();
+
+        $released = $this->actingAs($user)->getJson('/api/notifications?cursor='.$cursor)->assertOk();
+        $released->assertJsonCount(1, 'data');
+        $this->assertSame($fresh->id, $released->json('data.0.id'));
+    }
+
+    public function test_cursor_wins_over_since_when_both_are_sent(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit();
+
+        $base = now()->subMinutes(10)->startOfSecond();
+        $notifications = [];
+        for ($i = 0; $i < 3; $i++) {
+            $notifications[] = $this->makeNotification($user, $base->copy()->addSeconds($i), "n{$i}");
+        }
+
+        $first = $this->actingAs($user)->getJson(
+            '/api/notifications?since='.urlencode($base->toISOString()).'&per_page=2'
+        )->assertOk();
+        $first->assertJsonCount(2, 'data');
+        $cursor = $first->json('meta.next_cursor');
+
+        // `since` is NEWER than every stored row, so it would filter out all
+        // of them; the cursor must win and still return the third row.
+        $second = $this->actingAs($user)->getJson(
+            '/api/notifications?since='.urlencode(now()->toISOString()).'&cursor='.$cursor
+        )->assertOk();
+
+        $second->assertJsonCount(1, 'data');
+        $this->assertSame($notifications[2]->id, $second->json('data.0.id'));
+    }
+
+    public function test_cursor_whose_row_was_swept_triggers_resync(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit();
+
+        $base = now()->subMinutes(10)->startOfSecond();
+        $remaining = $this->makeNotification($user, $base, 'one');
+        $kept = $this->makeNotification($user, $base->copy()->addMinute(), 'two');
+
+        $cursor = $kept->seq;
+        Notification::where('seq', $cursor)->delete();
+
+        $response = $this->actingAs($user)
+            ->getJson('/api/notifications?cursor='.$cursor)
+            ->assertOk();
+
+        $response->assertJsonPath('meta.resync', true);
+        $ids = collect($response->json('data'))->pluck('id')->all();
+        $this->assertContains($remaining->id, $ids);
+        $this->assertNotContains($kept->id, $ids);
+    }
+
+    public function test_cursor_cannot_reach_another_users_notifications(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit();
+        ['user' => $otherUser] = $this->createUserWithUnit();
+
+        $base = now()->subMinutes(10)->startOfSecond();
+        $mine = $this->makeNotification($user, $base, 'mine');
+        $theirs = $this->makeNotification($otherUser, $base, 'theirs');
+
+        // `mine.seq` does not exist for the other user, so the request falls
+        // into the resync branch; the user_id predicate still owns the rows.
+        $response = $this->actingAs($otherUser)
+            ->getJson('/api/notifications?cursor='.$mine->seq)
+            ->assertOk();
+
+        $response->assertJsonPath('meta.resync', true);
+        $ids = collect($response->json('data'))->pluck('id')->all();
+        $this->assertContains($theirs->id, $ids);
+        $this->assertNotContains($mine->id, $ids);
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function invalidCursorProvider(): array
+    {
+        return [
+            'boolean true' => ['true'],
+            'float' => ['1.5'],
+            'quoted decimal' => ['"1.5"'],
+            'zero' => ['0'],
+            'negative' => ['-1'],
+            'malformed string' => ['abc'],
+            'scientific notation' => ['1e2'],
+        ];
+    }
+
+    #[DataProvider('invalidCursorProvider')]
+    public function test_list_rejects_an_invalid_cursor(string $value): void
+    {
+        ['user' => $user] = $this->createUserWithUnit();
+        $this->makeNotification($user, now()->subMinute(), 'one');
+
+        $this->actingAs($user)
+            ->getJson('/api/notifications?cursor='.urlencode($value))
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['cursor']);
+    }
+
+    public function test_list_rejects_an_array_cursor(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit();
+        $this->makeNotification($user, now()->subMinute(), 'one');
+
+        $this->actingAs($user)
+            ->getJson('/api/notifications?cursor[]=1')
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['cursor']);
+    }
+
+    public function test_empty_cursor_page_keeps_the_input_cursor(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit();
+        $row = $this->makeNotification($user, now()->subMinutes(5), 'only');
+
+        $response = $this->actingAs($user)
+            ->getJson('/api/notifications?cursor='.$row->seq)
+            ->assertOk();
+
+        $response->assertJsonCount(0, 'data');
+        $response->assertJsonPath('meta.has_more', false);
+        $this->assertSame($row->seq, $response->json('meta.next_cursor'));
+    }
+
+    public function test_consecutive_inserts_get_an_increasing_seq(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit();
+
+        $first = $this->makeNotification($user, now()->subMinutes(5), 'first');
+        $second = $this->makeNotification($user, now()->subMinutes(5), 'second');
+
+        $this->assertGreaterThan($first->seq, $second->seq);
+    }
+
     // ── unread-count ETag (issue #2141) ──────────────────────────────────
 
     public function test_unread_count_returns_private_etag_and_304_on_match(): void
