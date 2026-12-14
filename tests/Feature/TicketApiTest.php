@@ -14,7 +14,9 @@ use App\Models\User;
 use Database\Seeders\PermissionSeeder;
 use Illuminate\Database\DatabaseManager;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Spatie\Permission\PermissionRegistrar;
 use Tests\Support\Concerns\InteractsWithApiTokens;
@@ -750,6 +752,151 @@ class TicketApiTest extends TestCase
             ->assertJsonPath('data.content', 'Description');
 
         $this->assertDatabaseHas('tickets', ['subject' => 'New Ticket']);
+    }
+
+    /**
+     * #2242: the API create path is the silent one — it must mirror the web
+     * form's side effects inside the transaction: a `created` task activity,
+     * an `activity_logs` row and a `ticket_created` notification for the
+     * destination unit, even when no file is attached.
+     */
+    public function test_create_ticket_notifies_the_destination_unit_and_records_created_activity(): void
+    {
+        ['user' => $user] = $this->createUserWithReceivingUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+        $target = $this->createReceivingUnit();
+        $recipient = $this->createSecondUserInUnit($target);
+
+        $token = $this->createApiToken($user, ['tickets:read', 'tickets:write']);
+        $response = $this->apiPost('/api/tickets', [
+            'subject' => 'New Ticket',
+            'content' => 'Description',
+            'priority' => 'normal',
+            'unit_id' => $target->id,
+        ], $token);
+
+        $response->assertStatus(201);
+
+        $ticket = Ticket::where('subject', 'New Ticket')->firstOrFail();
+
+        $this->assertDatabaseHas('notifications', [
+            'user_id' => $recipient->id,
+            'type' => 'ticket_created',
+            'title' => 'تیکت جدید دریافت شد',
+            'url' => '/tickets/inbox',
+        ]);
+
+        $this->assertDatabaseHas('task_activities', [
+            'ticket_id' => $ticket->id,
+            'user_id' => $user->id,
+            'action' => 'created',
+            'to_unit_id' => $target->id,
+        ]);
+
+        $this->assertDatabaseHas('activity_logs', [
+            'type' => 'created',
+            'subject_type' => Ticket::class,
+            'subject_id' => $ticket->id,
+            'user_id' => $user->id,
+        ]);
+    }
+
+    /**
+     * #2242: the file branch must not duplicate the side effects it now shares
+     * with the no-file branch — exactly one `created` activity, with the
+     * attachment riding on that same `activity_id` (#2140).
+     */
+    public function test_create_ticket_with_files_sends_one_notification_and_one_created_activity(): void
+    {
+        Storage::fake('local');
+
+        ['user' => $user] = $this->createUserWithReceivingUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+        $target = $this->createReceivingUnit();
+        $recipient = $this->createSecondUserInUnit($target);
+
+        $token = $this->createApiToken($user, ['tickets:read', 'tickets:write']);
+        $this->forgetGuards();
+        $response = $this->withHeaders([
+            'Authorization' => 'Bearer '.$token,
+            'Accept' => 'application/json',
+        ])->post('/api/tickets', [
+            'subject' => 'New Ticket With File',
+            'content' => 'Description',
+            'priority' => 'normal',
+            'unit_id' => $target->id,
+            'files' => [UploadedFile::fake()->create('report.pdf', 10, 'application/pdf')],
+        ]);
+
+        $response->assertStatus(201);
+
+        $ticket = Ticket::where('subject', 'New Ticket With File')->firstOrFail();
+
+        $this->assertDatabaseHas('notifications', [
+            'user_id' => $recipient->id,
+            'type' => 'ticket_created',
+        ]);
+        $this->assertSame(1, DB::table('notifications')->where('user_id', $recipient->id)->count());
+
+        $createdActivities = DB::table('task_activities')
+            ->where('ticket_id', $ticket->id)
+            ->where('action', 'created')
+            ->get();
+
+        $this->assertCount(1, $createdActivities);
+        $this->assertSame(1, $ticket->attachments()->count());
+        $this->assertDatabaseHas('attachments', [
+            'ticket_id' => $ticket->id,
+            'activity_id' => $createdActivities->first()->id,
+        ]);
+    }
+
+    /**
+     * #2242: validation runs before the transaction, so a rejected create
+     * leaves no notification, task activity or audit row behind.
+     */
+    public function test_failed_ticket_creation_creates_no_notification_or_activity(): void
+    {
+        ['user' => $user] = $this->createUserWithReceivingUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+
+        $token = $this->createApiToken($user, ['tickets:read', 'tickets:write']);
+        $response = $this->apiPost('/api/tickets', [
+            'subject' => 'Invalid',
+            'content' => 'Description',
+            'priority' => 'normal',
+            'unit_id' => 999999,
+        ], $token);
+
+        $response->assertStatus(422);
+
+        $this->assertSame(0, DB::table('notifications')->count());
+        $this->assertSame(0, DB::table('task_activities')->count());
+        $this->assertSame(0, DB::table('activity_logs')->count());
+    }
+
+    /**
+     * #2242 decision 1: the web path notifies every member of the destination
+     * unit, including a creator who belongs to it through `user_units` while
+     * their `person.u_id` points elsewhere. The API mirrors that — no exclude.
+     */
+    public function test_multi_unit_creator_also_receives_the_notification_like_the_web_path(): void
+    {
+        ['user' => $user] = $this->createUserWithReceivingUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+        $target = $this->createReceivingUnit();
+        $user->units()->attach($target->id, ['role' => 'staff', 'is_primary' => false]);
+
+        $token = $this->createApiToken($user, ['tickets:read', 'tickets:write']);
+        $response = $this->apiPost('/api/tickets', [
+            'subject' => 'New Ticket From Multi Unit User',
+            'content' => 'Description',
+            'priority' => 'normal',
+            'unit_id' => $target->id,
+        ], $token);
+
+        $response->assertStatus(201);
+
+        $this->assertDatabaseHas('notifications', [
+            'user_id' => $user->id,
+            'type' => 'ticket_created',
+        ]);
     }
 
     public function test_user_can_create_ticket_with_medium_priority(): void
