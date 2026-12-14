@@ -213,6 +213,7 @@ final class FixtureValidator
                     }
                 }
             }
+            $this->validateDateRange($item, $path);
         }
     }
 
