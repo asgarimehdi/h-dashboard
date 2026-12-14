@@ -1,10 +1,10 @@
 <?php
 
-namespace App\\Console\\Commands;
+namespace App\Console\Commands;
 
-use App\\Support\\ContractFixtures\\EnvironmentGuard;
-use App\\Support\\Testing\\TestDatabaseResolver;
-use Illuminate\\Console\\Command;
+use App\Support\ContractFixtures\EnvironmentGuard;
+use App\Support\Testing\TestDatabaseResolver;
+use Illuminate\Console\Command;
 use RuntimeException;
 
 /**
