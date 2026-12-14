@@ -64,6 +64,7 @@ class RunRegistry
     public function recordResource(string $runId, string $type, string|int $id): void
     {
         $this->mutate($runId, function (array $manifest) use ($type, $id): array {
+            $this->assertPreparing($manifest);
             $this->assertIdentifier($type, 'resource type');
             $normalizedId = (string) $id;
 
@@ -86,6 +87,7 @@ class RunRegistry
     public function registerAlias(string $runId, string $alias, string $type, string|int $id): void
     {
         $this->mutate($runId, function (array $manifest) use ($alias, $type, $id): array {
+            $this->assertPreparing($manifest);
             $this->assertIdentifier($alias, 'alias');
             $this->assertIdentifier($type, 'alias type');
             $normalizedId = (string) $id;
@@ -142,14 +144,37 @@ class RunRegistry
         $this->changeStatus($runId, 'preparing', 'prepared');
     }
 
+    public function markCleaning(string $runId): void
+    {
+        $this->changeStatus($runId, 'prepared', 'cleaning');
+    }
+
     public function markCleanupFailed(string $runId): void
     {
-        $this->changeStatus($runId, 'prepared', 'cleanup_failed');
+        $this->changeStatus($runId, 'cleaning', 'cleanup_failed');
     }
 
     public function markCleaned(string $runId): void
     {
-        $this->changeStatus($runId, 'cleanup_failed', 'cleaned');
+        $this->mutate($runId, function (array $manifest): array {
+            if (! in_array($manifest['status'], ['cleaning', 'cleanup_failed'], true)) {
+                throw new RuntimeException("Invalid run status transition from [{$manifest['status']}] to [cleaned].");
+            }
+
+            $manifest['status'] = 'cleaned';
+
+            return $manifest;
+        });
+    }
+
+    /**
+     * @param array<string, mixed> $manifest
+     */
+    private function assertPreparing(array $manifest): void
+    {
+        if ($manifest['status'] !== 'preparing') {
+            throw new RuntimeException('Resources and aliases can only be changed while a run is preparing.');
+        }
     }
 
     private function changeStatus(string $runId, string $expected, string $next): void
