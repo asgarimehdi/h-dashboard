@@ -143,3 +143,24 @@ it('validates decoded JSON objects', function () {
 
     expect($result['valid'])->toBeTrue();
 });
+
+it('rejects an account that references another account membership', function () {
+    $fixture = validContractFixture();
+    $fixture['aliases']['accounts'][0]['memberships'] = ['M_OTHER'];
+    $fixture['aliases']['memberships'][] = [
+        'alias' => 'M_OTHER',
+        'account' => 'U_OTHER',
+        'unit' => 'UNIT_ROOT',
+        'primary' => true,
+    ];
+    $fixture['aliases']['accounts'][] = [
+        'alias' => 'U_OTHER',
+        'state' => 'active',
+        'memberships' => ['M_OTHER'],
+    ];
+
+    $result = (new FixtureValidator)->validate($fixture);
+
+    expect($result['valid'])->toBeFalse()
+        ->and(collect($result['errors'])->pluck('code'))->toContain('membership_owner_mismatch');
+});
