@@ -6,6 +6,7 @@
         "trailing_comma_in_multiline": true,
         "single_quote": true,
         "concat_space": { "spacing": "one" },
-        "unary_operator_spaces": { "only": ["++", "--", "~"] }
+        "unary_operator_spaces": false,
+        "not_operator_with_successor_space": false
     }
 }
