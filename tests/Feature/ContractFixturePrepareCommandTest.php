@@ -6,7 +6,7 @@ use Tests\TestCase;
 
 uses(TestCase::class);
 
-function bindContractFixtureResolver(
+function bindContractFixtureResolverForCommand(
     string $database = 'h_dashboard_test',
     string $driver = 'pgsql',
 ): void {
@@ -23,7 +23,82 @@ function bindContractFixtureResolver(
     ));
 }
 
-function contractFixtureRunDirectories(string $path): array
+function featureContractFixtureInputs(string $root, bool $unsupported = false, bool $invalidOverlay = false): array
+{
+    $inputDirectory = $root.'/inputs';
+    if (! is_dir($inputDirectory)) {
+        mkdir($inputDirectory, 0700, true);
+    }
+
+    $fixture = [
+        'schema_version' => '1.0.0',
+        'suite' => 'h-dashboard-contract-tests',
+        'fixture_set' => 'core-mvp',
+        'clock' => '2026-12-14T10:00:00Z',
+        'aliases' => [
+            'accounts' => [
+                ['alias' => 'U_A', 'state' => 'active', 'memberships' => ['M_A'], 'roles' => [], 'grants' => []],
+            ],
+            'units' => [
+                ['alias' => 'UNIT_ROOT', 'parent' => null, 'active' => true],
+            ],
+            'memberships' => [
+                ['alias' => 'M_A', 'account' => 'U_A', 'unit' => 'UNIT_ROOT', 'primary' => true,
+                    'valid_from' => null, 'valid_until' => null],
+            ],
+            'roles' => [],
+            'grants' => [],
+            'records' => [],
+            'workflow_definitions' => [],
+            'delegations' => [],
+        ],
+    ];
+
+    if ($unsupported) {
+        $fixture['aliases']['grants'][] = [
+            'alias' => 'G_A',
+            'account' => 'U_A',
+            'permission' => 'record.read',
+            'scope' => ['type' => 'global'],
+            'valid_from' => null,
+            'valid_until' => null,
+        ];
+    }
+
+    $overlay = [
+        'schema_version' => '1.0.0',
+        'adapter' => 'laravel-current-core',
+        'lookups' => [
+            'tahsils' => [['alias' => 'TAHSIL_TEST', 'name' => 'Contract Test Education']],
+            'estekhdams' => [['alias' => 'ESTEKHDAM_TEST', 'name' => 'Contract Test Employment']],
+            'radifs' => [['alias' => 'RADIF_TEST', 'name' => 'Contract Test Grade']],
+            'semats' => [['alias' => 'SEMAT_TEST', 'name' => 'Contract Test Position']],
+        ],
+        'accounts' => [[
+            'account' => 'U_A',
+            'n_code' => '9900000001',
+            'f_name' => 'Contract',
+            'l_name' => 'User A',
+            'tahsil' => $invalidOverlay ? 'MISSING' : 'TAHSIL_TEST',
+            'estekhdam' => 'ESTEKHDAM_TEST',
+            'radif' => 'RADIF_TEST',
+            'semat' => 'SEMAT_TEST',
+            'person_unit' => 'UNIT_ROOT',
+        ]],
+    ];
+
+    $fixturePath = $inputDirectory.'/fixture.json';
+    $overlayPath = $inputDirectory.'/laravel-overlay.json';
+    file_put_contents($fixturePath, json_encode($fixture, JSON_THROW_ON_ERROR));
+    file_put_contents($overlayPath, json_encode($overlay, JSON_THROW_ON_ERROR));
+
+    return [
+        '--fixture' => $fixturePath,
+        '--laravel-overlay' => $overlayPath,
+    ];
+}
+
+function contractFixtureRunDirectoriesForCommand(string $path): array
 {
     if (! is_dir($path)) {
         return [];
@@ -32,7 +107,7 @@ function contractFixtureRunDirectories(string $path): array
     return array_values(array_filter(glob($path.'/*') ?: [], 'is_dir'));
 }
 
-function removeContractFixtureTestDirectory(string $path): void
+function removeContractFixtureCommandDirectory(string $path): void
 {
     if (! is_dir($path)) {
         return;
@@ -52,82 +127,105 @@ function removeContractFixtureTestDirectory(string $path): void
 
 beforeEach(function () {
     $this->fixtureStorage = sys_get_temp_dir().'/contract-fixture-command-'.bin2hex(random_bytes(8));
+    $this->runStorage = $this->fixtureStorage.'/runs';
 
     config([
         'app.env' => 'testing',
         'verify.test_database' => 'h_dashboard_test',
-        'verify.contract_fixture_path' => $this->fixtureStorage,
+        'verify.contract_fixture_path' => $this->runStorage,
     ]);
 });
 
 afterEach(function () {
-    removeContractFixtureTestDirectory($this->fixtureStorage);
+    removeContractFixtureCommandDirectory($this->fixtureStorage);
 });
 
-it('creates a unique local run manifest only after explicit confirmation and safe database validation', function () {
-    bindContractFixtureResolver();
+it('creates a run only after fixture and Laravel overlay validation succeed', function () {
+    bindContractFixtureResolverForCommand();
+    $options = featureContractFixtureInputs($this->fixtureStorage);
 
-    $this->artisan('contract-fixtures:prepare', ['--confirm-test-environment' => true])
-        ->expectsOutput('Contract-fixture run created.')
+    $this->artisan('contract-fixtures:prepare', $options + ['--confirm-test-environment' => true])
+        ->expectsOutput('Contract-fixture inputs validated and run created.')
         ->expectsOutputToContain('Run ID:')
         ->expectsOutputToContain('Filesystem manifest only')
         ->assertExitCode(0);
 
-    $runs = contractFixtureRunDirectories($this->fixtureStorage);
-
+    $runs = contractFixtureRunDirectoriesForCommand($this->runStorage);
     expect($runs)->toHaveCount(1)
         ->and(is_file($runs[0].'/manifest.json'))->toBeTrue();
 
     $manifest = json_decode(file_get_contents($runs[0].'/manifest.json'), true);
-
     expect($manifest['status'])->toBe('preparing')
         ->and($manifest['resources'])->toBe([])
         ->and($manifest['aliases'])->toBe([]);
 });
 
 it('rejects a missing explicit confirmation without creating a run', function () {
-    bindContractFixtureResolver();
+    bindContractFixtureResolverForCommand();
 
     $this->artisan('contract-fixtures:prepare')
         ->expectsOutputToContain('Explicit --confirm-test-environment confirmation is required.')
         ->assertExitCode(1);
 
-    expect(contractFixtureRunDirectories($this->fixtureStorage))->toBe([]);
+    expect(contractFixtureRunDirectoriesForCommand($this->runStorage))->toBe([]);
 });
 
 it('rejects a non-testing application environment without creating a run', function () {
     config(['app.env' => 'local']);
-    bindContractFixtureResolver();
+    bindContractFixtureResolverForCommand();
 
     $this->artisan('contract-fixtures:prepare', ['--confirm-test-environment' => true])
         ->expectsOutputToContain('only allowed when APP_ENV is exactly testing')
         ->assertExitCode(1);
 
-    expect(contractFixtureRunDirectories($this->fixtureStorage))->toBe([]);
+    expect(contractFixtureRunDirectoriesForCommand($this->runStorage))->toBe([]);
 });
 
 it('rejects a non-PostgreSQL driver without creating a run', function () {
-    bindContractFixtureResolver(driver: 'sqlite');
+    bindContractFixtureResolverForCommand(driver: 'sqlite');
 
     $this->artisan('contract-fixtures:prepare', ['--confirm-test-environment' => true])
         ->expectsOutputToContain('require the pgsql test database driver')
         ->assertExitCode(1);
 
-    expect(contractFixtureRunDirectories($this->fixtureStorage))->toBe([]);
+    expect(contractFixtureRunDirectoriesForCommand($this->runStorage))->toBe([]);
 });
 
 it('rejects a database outside the configured test database allowlist without creating a run', function () {
-    bindContractFixtureResolver(database: 'h_dashboard');
+    bindContractFixtureResolverForCommand(database: 'h_dashboard');
 
     $this->artisan('contract-fixtures:prepare', ['--confirm-test-environment' => true])
         ->expectsOutputToContain('Unsafe database [h_dashboard]')
         ->assertExitCode(1);
 
-    expect(contractFixtureRunDirectories($this->fixtureStorage))->toBe([]);
+    expect(contractFixtureRunDirectoriesForCommand($this->runStorage))->toBe([]);
+});
+
+it('rejects unsupported fixture capabilities before creating a run', function () {
+    bindContractFixtureResolverForCommand();
+    $options = featureContractFixtureInputs($this->fixtureStorage, unsupported: true);
+
+    $this->artisan('contract-fixtures:prepare', $options + ['--confirm-test-environment' => true])
+        ->expectsOutputToContain('does not support every capability requested')
+        ->assertExitCode(1);
+
+    expect(contractFixtureRunDirectoriesForCommand($this->runStorage))->toBe([]);
+});
+
+it('rejects an invalid Laravel overlay before creating a run', function () {
+    bindContractFixtureResolverForCommand();
+    $options = featureContractFixtureInputs($this->fixtureStorage, invalidOverlay: true);
+
+    $this->artisan('contract-fixtures:prepare', $options + ['--confirm-test-environment' => true])
+        ->expectsOutputToContain('Laravel overlay validation failed')
+        ->assertExitCode(1);
+
+    expect(contractFixtureRunDirectoriesForCommand($this->runStorage))->toBe([]);
 });
 
 it('does not open a database connection or execute database mutations', function () {
-    bindContractFixtureResolver();
+    bindContractFixtureResolverForCommand();
+    $options = featureContractFixtureInputs($this->fixtureStorage);
 
     DB::shouldReceive('connection')->never();
     DB::shouldReceive('statement')->never();
@@ -135,8 +233,8 @@ it('does not open a database connection or execute database mutations', function
     DB::shouldReceive('update')->never();
     DB::shouldReceive('delete')->never();
 
-    $this->artisan('contract-fixtures:prepare', ['--confirm-test-environment' => true])
+    $this->artisan('contract-fixtures:prepare', $options + ['--confirm-test-environment' => true])
         ->assertExitCode(0);
 
-    expect(contractFixtureRunDirectories($this->fixtureStorage))->toHaveCount(1);
+    expect(contractFixtureRunDirectoriesForCommand($this->runStorage))->toHaveCount(1);
 });
