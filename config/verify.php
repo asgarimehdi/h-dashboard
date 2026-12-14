@@ -21,6 +21,9 @@ return [
 
     'test_database' => env('VERIFY_TEST_DATABASE', 'h_dashboard_test'),
 
+    // Private local manifests for contract-fixture runs; never expose via public storage.
+    'contract_fixture_path' => storage_path('framework/testing/contract-runs'),
+
     /*
     |--------------------------------------------------------------------------
     | Git hooks
