@@ -66,5 +66,3 @@ function validContractFixture(): array
         ],
     ];
 }
-
-
