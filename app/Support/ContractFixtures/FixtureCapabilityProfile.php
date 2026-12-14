@@ -173,7 +173,7 @@ final class FixtureCapabilityProfile
      * @param array<string, mixed> $profile
      * @param list<array{path: string, code: string, message: string}> $errors
      * @return list<string>
-    */
+     */
     private function stringList(array $profile, string $key, array &$errors): array
     {
         $value = $profile[$key] ?? null;
@@ -193,7 +193,7 @@ final class FixtureCapabilityProfile
      * @param array<string, mixed> $profile
      * @param list<array{path: string, code: string, message: string}> $errors
      * @return array<string, string>
-    */
+     */
     private function reasonMap(array $profile, string $key, array &$errors): array
     {
         $value = $profile[$key] ?? null;
@@ -217,7 +217,7 @@ final class FixtureCapabilityProfile
      * @param list<string> $included
      * @param array<string, string> $excluded
      * @param list<array{path: string, code: string, message: string}> $errors
-    */
+     */
     private function assertExactCoverage(array $items, array $included, array $excluded, string $path, array &$errors): void
     {
         $actual = [];
@@ -247,7 +247,7 @@ final class FixtureCapabilityProfile
 
     /**
      * @return array{path: string, code: string, message: string}
-    */
+     */
     private function issue(string $path, string $code, string $message): array
     {
         return compact('path', 'code', 'message');
@@ -256,7 +256,7 @@ final class FixtureCapabilityProfile
     /**
      * @param list<array{path: string, code: string, message: string}> $errors
      * @return array{valid: bool, errors: list<array{path: string, code: string, message: string}>, fixture: array<string, mixed>, overlay: array<string, mixed>, summary: array<string, mixed>}
-    */
+     */
     private function result(array $errors): array
     {
         return [
