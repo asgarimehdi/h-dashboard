@@ -120,3 +120,13 @@ it('rejects malformed ISO-8601 timestamps', function () {
     expect($result['valid'])->toBeFalse()
         ->and(collect($result['errors'])->pluck('code'))->toContain('datetime_format');
 });
+
+it('rejects a validity end earlier than its start', function () {
+    $fixture = validContractFixture();
+    $fixture['aliases']['memberships'][0]['valid_until'] = '2025-12-31T23:59:59Z';
+
+    $result = (new FixtureValidator)->validate($fixture);
+
+    expect($result['valid'])->toBeFalse()
+        ->and(collect($result['errors'])->pluck('code'))->toContain('invalid_date_range');
+});
