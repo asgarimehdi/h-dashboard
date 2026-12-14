@@ -178,3 +178,18 @@ it('reports malformed workflow transition collections without iterating invalid 
     expect($result['valid'])->toBeFalse()
         ->and(collect($result['errors'])->pluck('code'))->toContain('type');
 });
+
+it('rejects memberships omitted from their owning account reference list', function () {
+    $fixture = validContractFixture();
+    $fixture['aliases']['memberships'][] = [
+        'alias' => 'M_UNLISTED',
+        'account' => 'U_A',
+        'unit' => 'UNIT_ROOT',
+        'primary' => false,
+    ];
+
+    $result = (new FixtureValidator)->validate($fixture);
+
+    expect($result['valid'])->toBeFalse()
+        ->and(collect($result['errors'])->pluck('code'))->toContain('membership_not_listed');
+});
