@@ -53,16 +53,32 @@ it('requires exactly one Person profile for every fixture account', function () 
         ->and(collect($result['errors'])->pluck('code'))->toContain('missing_profile');
 });
 
-it('rejects duplicate or malformed synthetic national codes', function () {
+it('rejects malformed synthetic national codes', function () {
     $fixture = validContractFixture();
     $overlay = validLaravelOverlay($fixture);
     $overlay['accounts'][0]['n_code'] = '123';
-    $overlay['accounts'][] = $overlay['accounts'][0];
 
     $result = (new LaravelOverlayValidator)->validate($overlay, $fixture);
 
     expect($result['valid'])->toBeFalse()
-        ->and(collect($result['errors'])->pluck('code'))->toContain('n_code_format', 'duplicate_profile');
+        ->and(collect($result['errors'])->pluck('code'))->toContain('n_code_format');
+});
+
+it('rejects duplicate synthetic national codes across accounts', function () {
+    $fixture = validContractFixture();
+    $fixture['aliases']['accounts'][] = [
+        'alias' => 'U_B',
+        'state' => 'active',
+        'memberships' => [],
+        'roles' => [],
+    ];
+    $overlay = validLaravelOverlay($fixture);
+    $overlay['accounts'][1]['n_code'] = $overlay['accounts'][0]['n_code'];
+
+    $result = (new LaravelOverlayValidator)->validate($overlay, $fixture);
+
+    expect($result['valid'])->toBeFalse()
+        ->and(collect($result['errors'])->pluck('code'))->toContain('duplicate_n_code');
 });
 
 it('rejects lookup and Person unit references that do not resolve', function () {
