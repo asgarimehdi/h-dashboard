@@ -173,15 +173,25 @@ final class FixtureValidator
             }
         }
 
+        $accountMemberships = [];
         foreach ($this->items($fixture, 'accounts') as [$account, $path]) {
+            $accountAlias = $account['alias'] ?? null;
             foreach (($account['memberships'] ?? []) as $index => $membershipAlias) {
                 if (! is_string($membershipAlias) || ! isset($membershipOwners[$membershipAlias])) {
                     continue;
                 }
 
-                if ($membershipOwners[$membershipAlias] !== ($account['alias'] ?? null)) {
+                $accountMemberships[$membershipAlias] = true;
+                if ($membershipOwners[$membershipAlias] !== $accountAlias) {
                     $this->error($path.'/memberships/'.$index, 'membership_owner_mismatch', 'Membership belongs to a different account.');
                 }
+            }
+        }
+
+        foreach ($membershipOwners as $membershipAlias => $accountAlias) {
+            if (! isset($accountMemberships[$membershipAlias])) {
+                $membershipPath = $this->aliases['memberships'][$membershipAlias] ?? '/aliases/memberships';
+                $this->error($membershipPath.'/alias', 'membership_not_listed', 'Membership is not listed by its owning account.');
             }
         }
     }
