@@ -33,7 +33,7 @@ beforeEach(function () {
 it('passes only with explicit confirmation and the dedicated PostgreSQL test database', function () {
     bindContractFixtureResolver();
 
-    $this->artisan('contract-fixtures:prepare --confirm-test-environment')
+    $this->artisan('contract-fixtures:prepare', ['--confirm-test-environment' => true])
         ->expectsOutput('Environment is safe for contract-fixture preparation.')
         ->assertExitCode(0);
 });
@@ -50,7 +50,7 @@ it('rejects a non-testing application environment', function () {
     config(['app.env' => 'local']);
     bindContractFixtureResolver();
 
-    $this->artisan('contract-fixtures:prepare --confirm-test-environment')
+    $this->artisan('contract-fixtures:prepare', ['--confirm-test-environment' => true])
         ->expectsOutputToContain('only allowed when APP_ENV is exactly testing')
         ->assertExitCode(1);
 });
@@ -58,7 +58,7 @@ it('rejects a non-testing application environment', function () {
 it('rejects a non-PostgreSQL driver', function () {
     bindContractFixtureResolver(driver: 'sqlite');
 
-    $this->artisan('contract-fixtures:prepare --confirm-test-environment')
+    $this->artisan('contract-fixtures:prepare', ['--confirm-test-environment' => true])
         ->expectsOutputToContain('require the pgsql test database driver')
         ->assertExitCode(1);
 });
@@ -66,7 +66,7 @@ it('rejects a non-PostgreSQL driver', function () {
 it('rejects a database outside the configured test database allowlist', function () {
     bindContractFixtureResolver(database: 'h_dashboard');
 
-    $this->artisan('contract-fixtures:prepare --confirm-test-environment')
+    $this->artisan('contract-fixtures:prepare', ['--confirm-test-environment' => true])
         ->expectsOutputToContain('Unsafe database [h_dashboard]')
         ->assertExitCode(1);
 });
@@ -80,6 +80,6 @@ it('does not open a database connection or execute database mutations', function
     DB::shouldReceive('update')->never();
     DB::shouldReceive('delete')->never();
 
-    $this->artisan('contract-fixtures:prepare --confirm-test-environment')
+    $this->artisan('contract-fixtures:prepare', ['--confirm-test-environment' => true])
         ->assertExitCode(0);
 });
