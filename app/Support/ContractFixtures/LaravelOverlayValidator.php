@@ -30,7 +30,7 @@ final class LaravelOverlayValidator
             ]]);
         }
 
-        if (! is_array($overlay) || array_is_list($overlay)) {
+        if (is_array($overlay) === false || array_is_list($overlay)) {
             return $this->result([[
                 'path' => '/',
                 'code' => 'root_type',
@@ -75,20 +75,20 @@ final class LaravelOverlayValidator
         $lookupAliases = [];
         foreach (self::LOOKUPS as $lookup) {
             $entries = $overlay['lookups'][$lookup] ?? null;
-            if (! is_array($entries) || ! array_is_list($entries) || $entries === []) {
+            if (is_array($entries) === false || array_is_list($entries) === false || $entries === []) {
                 $errors[] = $this->issue('/lookups/'.$lookup, 'lookup_list', 'Expected a non-empty list of explicit lookup rows.');
                 continue;
             }
 
             foreach ($entries as $index => $entry) {
                 $path = '/lookups/'.$lookup.'/'.$index;
-                if (! is_array($entry)) {
+                if (is_array($entry) === false) {
                     $errors[] = $this->issue($path, 'type', 'Expected a lookup object.');
                     continue;
                 }
 
                 $alias = $entry['alias'] ?? null;
-                if (! is_string($alias) || preg_match('/\A[A-Za-z][A-Za-z0-9_.-]{0,63}\z/D', $alias) !== 1) {
+                if (is_string($alias) === false || preg_match('/\A[A-Za-z][A-Za-z0-9_.-]{0,63}\z/D', $alias) !== 1) {
                     $errors[] = $this->issue($path.'/alias', 'alias_format', 'Expected a valid lookup alias.');
                     continue;
                 }
@@ -99,14 +99,14 @@ final class LaravelOverlayValidator
                 }
                 $lookupAliases[$lookup][$alias] = true;
 
-                if (! is_string($entry['name'] ?? null) || trim($entry['name']) === '') {
+                if (is_string($entry['name'] ?? null) === false || trim($entry['name']) === '') {
                     $errors[] = $this->issue($path.'/name', 'required', 'Lookup name must be a non-empty string.');
                 }
             }
         }
 
         $profiles = $overlay['accounts'] ?? null;
-        if (! is_array($profiles) || ! array_is_list($profiles)) {
+        if (is_array($profiles) === false || array_is_list($profiles) === false) {
             $errors[] = $this->issue('/accounts', 'profile_list', 'Expected a list of Person profiles.');
             return $this->result($errors);
         }
@@ -116,13 +116,13 @@ final class LaravelOverlayValidator
 
         foreach ($profiles as $index => $profile) {
             $path = '/accounts/'.$index;
-            if (! is_array($profile)) {
+            if (is_array($profile) === false) {
                 $errors[] = $this->issue($path, 'type', 'Expected a Person profile object.');
                 continue;
             }
 
             $account = $profile['account'] ?? null;
-            if (! is_string($account) || ! isset($fixtureAccounts[$account])) {
+            if (is_string($account) === false || isset($fixtureAccounts[$account]) === false) {
                 $errors[] = $this->issue($path.'/account', 'unknown_account', 'Profile must reference an Account alias in the shared fixture.');
             } elseif (isset($profileAccounts[$account])) {
                 $errors[] = $this->issue($path.'/account', 'duplicate_profile', 'Each Account must have exactly one Person profile.');
@@ -131,7 +131,7 @@ final class LaravelOverlayValidator
             }
 
             $nCode = $profile['n_code'] ?? null;
-            if (! is_string($nCode) || preg_match('/\A\d{10}\z/D', $nCode) !== 1) {
+            if (is_string($nCode) === false || preg_match('/\A\d{10}\z/D', $nCode) !== 1) {
                 $errors[] = $this->issue($path.'/n_code', 'n_code_format', 'Expected a 10-digit synthetic national code.');
             } elseif (isset($nationalCodes[$nCode])) {
                 $errors[] = $this->issue($path.'/n_code', 'duplicate_n_code', 'Synthetic national codes must be unique within the overlay.');
@@ -140,7 +140,7 @@ final class LaravelOverlayValidator
             }
 
             foreach (['f_name', 'l_name'] as $field) {
-                if (! is_string($profile[$field] ?? null) || trim($profile[$field]) === '') {
+                if (is_string($profile[$field] ?? null) === false || trim($profile[$field]) === '') {
                     $errors[] = $this->issue($path.'/'.$field, 'required', 'Expected a non-empty synthetic name.');
                 }
             }
@@ -153,19 +153,19 @@ final class LaravelOverlayValidator
                     'semat' => 'semats',
                 };
                 $alias = $profile[$field] ?? null;
-                if (! is_string($alias) || ! isset($lookupAliases[$lookup][$alias])) {
+                if (is_string($alias) === false || isset($lookupAliases[$lookup][$alias]) === false) {
                     $errors[] = $this->issue($path.'/'.$field, 'unknown_lookup', 'Profile must reference a declared '.$lookup.' alias.');
                 }
             }
 
             $unit = $profile['person_unit'] ?? null;
-            if (! is_string($unit) || ! isset($fixtureUnits[$unit])) {
+            if (is_string($unit) === false || isset($fixtureUnits[$unit]) === false) {
                 $errors[] = $this->issue($path.'/person_unit', 'unknown_unit', 'Person unit must reference a Unit alias in the shared fixture.');
             }
         }
 
         foreach (array_keys($fixtureAccounts) as $account) {
-            if (! isset($profileAccounts[$account])) {
+            if (isset($profileAccounts[$account]) === false) {
                 $errors[] = $this->issue('/accounts', 'missing_profile', 'Missing Person profile for Account '.$account.'.');
             }
         }
