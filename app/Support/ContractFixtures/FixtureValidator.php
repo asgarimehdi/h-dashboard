@@ -29,7 +29,7 @@ final class FixtureValidator
             return $this->result();
         }
 
-        if (! is_array($fixture) || array_is_list($fixture)) {
+        if (is_array($fixture) === false || array_is_list($fixture)) {
             $this->errors = [];
             $this->unsupported = [];
             $this->aliases = [];
@@ -52,13 +52,13 @@ final class FixtureValidator
         $this->aliases = [];
 
         foreach (['schema_version', 'suite', 'fixture_set', 'clock', 'aliases'] as $key) {
-            if (! array_key_exists($key, $fixture)) {
+            if (array_key_exists($key, $fixture) === false) {
                 $this->error('/'.$key, 'required', 'This field is required.');
             }
         }
 
         foreach (['schema_version', 'suite', 'fixture_set'] as $key) {
-            if (isset($fixture[$key]) && ! is_string($fixture[$key])) {
+            if (isset($fixture[$key]) && is_string($fixture[$key]) === false) {
                 $this->error('/'.$key, 'type', 'Expected a string.');
             }
         }
@@ -72,7 +72,7 @@ final class FixtureValidator
             'grants', 'records', 'workflow_definitions', 'delegations',
         ];
 
-        if (! is_array($fixture['aliases'] ?? null)) {
+        if (is_array($fixture['aliases'] ?? null) === false) {
             $this->error('/aliases', 'type', 'Expected an object containing fixture collections.');
 
             return $this->result();
@@ -80,20 +80,20 @@ final class FixtureValidator
 
         foreach ($collections as $collection) {
             $items = $fixture['aliases'][$collection] ?? [];
-            if (! is_array($items) || ! array_is_list($items)) {
+            if (is_array($items) === false || array_is_list($items) === false) {
                 $this->error('/aliases/'.$collection, 'type', 'Expected an array.');
                 continue;
             }
 
             foreach ($items as $index => $item) {
                 $path = '/aliases/'.$collection.'/'.$index;
-                if (! is_array($item)) {
+                if (is_array($item) === false) {
                     $this->error($path, 'type', 'Expected an object.');
                     continue;
                 }
 
                 $alias = $item['alias'] ?? null;
-                if (! is_string($alias) || preg_match('/\A[A-Za-z][A-Za-z0-9_.-]{0,63}\z/D', $alias) !== 1) {
+                if (is_string($alias) === false || preg_match('/\A[A-Za-z][A-Za-z0-9_.-]{0,63}\z/D', $alias) !== 1) {
                     $this->error($path.'/alias', 'alias_format', 'Expected a valid non-empty alias.');
                     continue;
                 }
@@ -135,7 +135,7 @@ final class FixtureValidator
     private function validateAccounts(array $fixture): void
     {
         foreach ($this->items($fixture, 'accounts') as [$item, $path]) {
-            if (! in_array($item['state'] ?? null, ['active', 'disabled'], true)) {
+            if (in_array($item['state'] ?? null, ['active', 'disabled'], true) === false) {
                 $this->error($path.'/state', 'enum', 'Expected active or disabled.');
             }
 
@@ -144,13 +144,13 @@ final class FixtureValidator
             }
 
             foreach (['memberships', 'roles', 'direct_permissions', 'grants'] as $field) {
-                if (isset($item[$field]) && (! is_array($item[$field]) || ! array_is_list($item[$field]))) {
+                if (isset($item[$field]) && (is_array($item[$field]) === false || array_is_list($item[$field]) === false)) {
                     $this->error($path.'/'.$field, 'type', 'Expected a list of references.');
                     continue;
                 }
 
                 foreach (($item[$field] ?? []) as $i => $reference) {
-                    if (! is_string($reference)) {
+                    if (is_string($reference) === false) {
                         $this->error($path.'/'.$field.'/'.$i, 'type', 'Expected a string reference.');
                         continue;
                     }
@@ -187,7 +187,7 @@ final class FixtureValidator
         foreach ($this->items($fixture, 'accounts') as [$account, $path]) {
             $accountAlias = $account['alias'] ?? null;
             foreach (($account['memberships'] ?? []) as $index => $membershipAlias) {
-                if (! is_string($membershipAlias) || ! isset($membershipOwners[$membershipAlias])) {
+                if (is_string($membershipAlias) === false || isset($membershipOwners[$membershipAlias]) === false) {
                     continue;
                 }
 
@@ -199,7 +199,7 @@ final class FixtureValidator
         }
 
         foreach ($membershipOwners as $membershipAlias => $accountAlias) {
-            if (! isset($accountMemberships[$membershipAlias])) {
+            if (isset($accountMemberships[$membershipAlias]) === false) {
                 $membershipPath = $this->aliases['memberships'][$membershipAlias] ?? '/aliases/memberships';
                 $this->error($membershipPath.'/alias', 'membership_not_listed', 'Membership is not listed by its owning account.');
             }
@@ -213,11 +213,11 @@ final class FixtureValidator
     {
         $parents = [];
         foreach ($this->items($fixture, 'units') as [$item, $path]) {
-            if (! is_bool($item['active'] ?? null)) {
+            if (is_bool($item['active'] ?? null) === false) {
                 $this->error($path.'/active', 'type', 'Expected a boolean.');
             }
             $parent = $item['parent'] ?? null;
-            if ($parent !== null && ! is_string($parent)) {
+            if ($parent !== null && is_string($parent) === false) {
                 $this->error($path.'/parent', 'type', 'Expected a unit alias or null.');
             } elseif (is_string($parent)) {
                 $this->reference($parent, 'units', $path.'/parent');
@@ -260,7 +260,7 @@ final class FixtureValidator
                 $this->error($path.'/unit', 'required_reference', 'Expected a unit alias.');
             }
 
-            if (! is_bool($item['primary'] ?? null)) {
+            if (is_bool($item['primary'] ?? null) === false) {
                 $this->error($path.'/primary', 'type', 'Expected a boolean.');
             } elseif ($item['primary'] && is_string($account)) {
                 if (isset($primary[$account])) {
@@ -295,12 +295,12 @@ final class FixtureValidator
     private function validateRoles(array $fixture): void
     {
         foreach ($this->items($fixture, 'roles') as [$item, $path]) {
-            if (! is_array($item['permissions'] ?? null) || ! array_is_list($item['permissions'])) {
+            if (is_array($item['permissions'] ?? null) === false || array_is_list($item['permissions']) === false) {
                 $this->error($path.'/permissions', 'type', 'Expected an array of permission names.');
                 continue;
             }
             foreach ($item['permissions'] as $index => $permission) {
-                if (! is_string($permission) || $permission === '') {
+                if (is_string($permission) === false || $permission === '') {
                     $this->error($path.'/permissions/'.$index, 'type', 'Expected a non-empty permission name.');
                 }
             }
@@ -351,7 +351,7 @@ final class FixtureValidator
                     $this->error($path.'/'.$field, 'type', 'Expected an account alias or null.');
                 }
             }
-            if (! is_int($item['version'] ?? null) || $item['version'] < 1) {
+            if (is_int($item['version'] ?? null) === false || $item['version'] < 1) {
                 $this->error($path.'/version', 'positive_integer', 'Expected a positive integer version.');
             }
             $this->unsupported($path, 'record_model', 'Record persistence is outside the confirmed Laravel adapter slice.');
@@ -365,27 +365,27 @@ final class FixtureValidator
     {
         foreach ($this->items($fixture, 'workflow_definitions') as [$item, $path]) {
             $states = $item['states'] ?? null;
-            if (! is_array($states) || ! array_is_list($states) || $states === []) {
+            if (is_array($states) === false || array_is_list($states) === false || $states === []) {
                 $this->error($path.'/states', 'type', 'Expected a non-empty list of states.');
                 $states = [];
             }
             $transitions = $item['transitions'] ?? [];
-            if (! is_array($transitions) || ! array_is_list($transitions)) {
+            if (is_array($transitions) === false || array_is_list($transitions) === false) {
                 $this->error($path.'/transitions', 'type', 'Expected a list of transitions.');
                 $transitions = [];
             }
             foreach ($transitions as $index => $transition) {
                 $transitionPath = $path.'/transitions/'.$index;
-                if (! is_array($transition)) {
+                if (is_array($transition) === false) {
                     $this->error($transitionPath, 'type', 'Expected a transition object.');
                     continue;
                 }
                 foreach (['from', 'to'] as $field) {
-                    if (! in_array($transition[$field] ?? null, $states, true)) {
+                    if (in_array($transition[$field] ?? null, $states, true) === false) {
                         $this->error($transitionPath.'/'.$field, 'unknown_state', 'Transition state is not declared in workflow states.');
                     }
                 }
-                if (! is_string($transition['operation'] ?? null) || ! is_string($transition['permission'] ?? null)) {
+                if (is_string($transition['operation'] ?? null) === false || is_string($transition['permission'] ?? null) === false) {
                     $this->error($transitionPath, 'transition_fields', 'Transition requires operation and permission strings.');
                 }
             }
@@ -406,17 +406,17 @@ final class FixtureValidator
                     $this->error($path.'/'.$field, 'required_reference', 'Expected an account alias.');
                 }
             }
-            if (! is_array($item['permissions'] ?? null) || ! array_is_list($item['permissions'])) {
+            if (is_array($item['permissions'] ?? null) === false || array_is_list($item['permissions']) === false) {
                 $this->error($path.'/permissions', 'type', 'Expected a list of permission names.');
             } else {
                 foreach ($item['permissions'] as $index => $permission) {
-                    if (! is_string($permission) || $permission === '') {
+                    if (is_string($permission) === false || $permission === '') {
                         $this->error($path.'/permissions/'.$index, 'type', 'Expected a non-empty permission name.');
                     }
                 }
             }
             $this->scope($item['scope'] ?? null, $path.'/scope');
-            if (! is_bool($item['redelegation'] ?? null)) {
+            if (is_bool($item['redelegation'] ?? null) === false) {
                 $this->error($path.'/redelegation', 'type', 'Expected a boolean.');
             }
             foreach (['valid_from', 'valid_until'] as $field) {
@@ -431,12 +431,12 @@ final class FixtureValidator
 
     private function scope(mixed $scope, string $path): void
     {
-        if (! is_array($scope) || ! is_string($scope['type'] ?? null)) {
+        if (is_array($scope) === false || is_string($scope['type'] ?? null) === false) {
             $this->error($path, 'scope_type', 'Expected a scope object with a type.');
             return;
         }
         if (in_array($scope['type'], ['unit', 'unit_and_descendants'], true)) {
-            if (! is_string($scope['unit'] ?? null)) {
+            if (is_string($scope['unit'] ?? null) === false) {
                 $this->error($path.'/unit', 'required_reference', 'Expected a unit alias.');
             } else {
                 $this->reference($scope['unit'], 'units', $path.'/unit');
@@ -451,7 +451,7 @@ final class FixtureValidator
      */
     private function validateDateRange(array $item, string $path): void
     {
-        if (! is_string($item['valid_from'] ?? null) || ! is_string($item['valid_until'] ?? null)) {
+        if (is_string($item['valid_from'] ?? null) === false || is_string($item['valid_until'] ?? null) === false) {
             return;
         }
 
@@ -466,7 +466,7 @@ final class FixtureValidator
 
     private function reference(string $alias, string $collection, string $path): void
     {
-        if (! isset($this->aliases[$collection][$alias])) {
+        if (isset($this->aliases[$collection][$alias]) === false) {
             $this->error($path, 'unknown_reference', 'Reference does not resolve to an alias in '.$collection.'.');
         }
     }
@@ -476,7 +476,7 @@ final class FixtureValidator
         if ($value === null && $nullable) {
             return;
         }
-        if (! is_string($value) || preg_match('/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})\z/D', $value) !== 1) {
+        if (is_string($value) === false || preg_match('/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})\z/D', $value) !== 1) {
             $this->error($path, 'datetime_format', 'Expected an ISO-8601 datetime string'.($nullable ? ' or null.' : '.'));
             return;
         }
@@ -494,7 +494,7 @@ final class FixtureValidator
     private function items(array $fixture, string $collection): array
     {
         $items = $fixture['aliases'][$collection] ?? [];
-        if (! is_array($items) || ! array_is_list($items)) {
+        if (is_array($items) === false || array_is_list($items) === false) {
             return [];
         }
 
