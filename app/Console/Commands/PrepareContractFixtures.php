@@ -29,7 +29,7 @@ class PrepareContractFixtures extends Command
         $resolver ??= TestDatabaseResolver::forCurrentProcess();
         $guard ??= new EnvironmentGuard;
         $fixtureValidator ??= new FixtureValidator;
-        $overlayValidator ??= new LaravelOverlayValidator;
+        $overlayValidator ??= new LaravelOverlayValidator;\n        $capabilityProfile ??= new FixtureCapabilityProfile;
 
         try {
             $database = $resolver->resolve();
@@ -79,9 +79,46 @@ class PrepareContractFixtures extends Command
             return self::FAILURE;
         }
 
-        if ($fixtureResult['unsupported'] !== []) {
-            $this->error('The Laravel adapter does not support every capability requested by this fixture; no run was created.');
-            $this->renderIssues($fixtureResult['unsupported']);
+        $profileJson = $this->readInputFile('capability-profile');
+        if ($profileJson === null) {
+            return self::FAILURE;
+        }
+
+        try {
+            $profile = json_decode($profileJson, true, 512, JSON_THROW_ON_ERROR);
+        } catch (JsonException) {
+            $this->error('Capability profile is not valid JSON; no run was created.');
+
+            return self::FAILURE;
+        }
+
+        if (! is_array($profile) || array_is_list($profile)) {
+            $this->error('Capability profile root must be a JSON object; no run was created.');
+
+            return self::FAILURE;
+        }
+
+        $projection = $capabilityProfile->project($fixture, json_decode($overlayJson, true, 512, JSON_THROW_ON_ERROR), $profile);
+        if (! $projection['valid']) {
+            $this->error('Capability profile validation failed; no run was created.');
+            $this->renderIssues($projection['errors']);
+
+            return self::FAILURE;
+        }
+
+        $projectedFixtureResult = $fixtureValidator->validate($projection['fixture']);
+        if (! $projectedFixtureResult['valid'] || $projectedFixtureResult['unsupported'] !== []) {
+            $this->error('Projected adapter fixture is invalid or still requests unsupported capabilities; no run was created.');
+            $this->renderIssues($projectedFixtureResult['errors']);
+            $this->renderIssues($projectedFixtureResult['unsupported']);
+
+            return self::FAILURE;
+        }
+
+        $projectedOverlayResult = $overlayValidator->validate($projection['overlay'], $projection['fixture']);
+        if (! $projectedOverlayResult['valid']) {
+            $this->error('Projected Laravel overlay is invalid; no run was created.');
+            $this->renderIssues($projectedOverlayResult['errors']);
 
             return self::FAILURE;
         }
@@ -98,7 +135,7 @@ class PrepareContractFixtures extends Command
             return self::FAILURE;
         }
 
-        $this->info('Contract-fixture inputs validated and run created.');
+        $this->info('Contract-fixture inputs validated and run created.');\n        $this->line('Capability profile: identity-organization-v1');\n        $this->line('Included accounts: '.count($projection['summary']['included_accounts']));\n        $this->line('Included units: '.count($projection['summary']['included_units']));\n        $this->line('Included memberships: '.count($projection['summary']['included_memberships']));
         $this->line('Run ID: '.$run['run_id']);
         $this->line('Resolved target: '.$database->describe());
         $this->comment('Filesystem manifest only: no database connection or data mutation was performed.');
