@@ -14,10 +14,6 @@ use Throwable;
 final class FixtureValidator
 {
     /**
-     * @param array<string, mixed> $fixture
-     * @return array{valid: bool, errors: list<array{path: string, code: string, message: string}>, unsupported: list<array{path: string, code: string, message: string}>}
-     */
-    /**
      * @return array{valid: bool, errors: list<array{path: string, code: string, message: string}>, unsupported: list<array{path: string, code: string, message: string}>}
      */
     public function validateJson(string $json): array
