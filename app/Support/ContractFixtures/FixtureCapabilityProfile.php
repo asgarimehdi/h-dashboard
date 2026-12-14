@@ -40,7 +40,7 @@ final class FixtureCapabilityProfile
         }
 
         $aliases = $fixture['aliases'] ?? [];
-        if (! is_array($aliases)) {
+        if (is_array($aliases) === false) {
             $errors[] = $this->issue('/aliases', 'fixture_aliases', 'Shared fixture aliases must be an object.');
             return $this->result($errors);
         }
@@ -62,31 +62,31 @@ final class FixtureCapabilityProfile
 
         $allowedCollections = ['roles', 'grants', 'records', 'workflow_definitions', 'delegations'];
         foreach (array_keys($ignoredCollections) as $collection) {
-            if (! in_array($collection, $allowedCollections, true)) {
+            if (in_array($collection, $allowedCollections, true) === false) {
                 $errors[] = $this->issue('/ignored_collections/'.$collection, 'unknown_collection', 'This collection is not a supported profile exclusion.');
             }
         }
 
         foreach (['roles', 'direct_permissions', 'grants'] as $field) {
-            if (! isset($ignoredAccountFields[$field])) {
+            if (isset($ignoredAccountFields[$field]) === false) {
                 $errors[] = $this->issue('/ignored_account_fields/'.$field, 'missing_exclusion', 'Account field must be explicitly excluded in this adapter slice.');
             }
         }
 
         foreach (['valid_from', 'valid_until'] as $field) {
-            if (! isset($ignoredMembershipFields[$field])) {
+            if (isset($ignoredMembershipFields[$field]) === false) {
                 $errors[] = $this->issue('/ignored_membership_fields/'.$field, 'missing_exclusion', 'Membership validity field must be explicitly excluded in this adapter slice.');
             }
         }
 
         foreach ($allowedCollections as $collection) {
-            if (! isset($ignoredCollections[$collection]) && ($aliases[$collection] ?? []) !== []) {
+            if (isset($ignoredCollections[$collection]) === false && ($aliases[$collection] ?? []) !== []) {
                 $errors[] = $this->issue('/ignored_collections/'.$collection, 'unsupported_collection', 'Non-empty collection must be explicitly excluded with a reason or supported by a later adapter profile.');
             }
         }
 
         foreach (['roles', 'direct_permissions', 'grants'] as $field) {
-            if (! isset($ignoredAccountFields[$field])) {
+            if (isset($ignoredAccountFields[$field]) === false) {
                 foreach (($aliases['accounts'] ?? []) as $index => $account) {
                     if (($account[$field] ?? []) !== []) {
                         $errors[] = $this->issue('/ignored_account_fields/'.$field, 'unsupported_account_field', 'Non-empty account field is not supported by this adapter slice.');
@@ -177,7 +177,7 @@ final class FixtureCapabilityProfile
     private function stringList(array $profile, string $key, array &$errors): array
     {
         $value = $profile[$key] ?? null;
-        if (! is_array($value) || ! array_is_list($value) || array_filter($value, 'is_string') !== $value) {
+        if (is_array($value) === false || array_is_list($value) === false || array_filter($value, 'is_string') !== $value) {
             $errors[] = $this->issue('/'.$key, 'string_list', 'Expected a list of aliases.');
             return [];
         }
@@ -197,13 +197,13 @@ final class FixtureCapabilityProfile
     private function reasonMap(array $profile, string $key, array &$errors): array
     {
         $value = $profile[$key] ?? null;
-        if (! is_array($value)) {
+        if (is_array($value) === false) {
             $errors[] = $this->issue('/'.$key, 'reason_map', 'Expected an object mapping aliases or fields to non-empty reasons.');
             return [];
         }
 
         foreach ($value as $alias => $reason) {
-            if (! is_string($alias) || $alias === '' || ! is_string($reason) || trim($reason) === '') {
+            if (is_string($alias) === false || $alias === '' || is_string($reason) === false || trim($reason) === '') {
                 $errors[] = $this->issue('/'.$key, 'reason_required', 'Every exclusion must have a non-empty reason.');
                 return [];
             }
