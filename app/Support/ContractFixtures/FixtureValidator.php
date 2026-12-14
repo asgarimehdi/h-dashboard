@@ -20,7 +20,7 @@ final class FixtureValidator
     {
         try {
             $fixture = json_decode($json, true, 512, JSON_THROW_ON_ERROR);
-        } catch (\\JsonException) {
+        } catch (\JsonException) {
             $this->errors = [];
             $this->unsupported = [];
             $this->aliases = [];
@@ -382,7 +382,7 @@ final class FixtureValidator
             if (new DateTimeImmutable($item['valid_until']) < new DateTimeImmutable($item['valid_from'])) {
                 $this->error($path.'/valid_until', 'invalid_date_range', 'valid_until must not be earlier than valid_from.');
             }
-        } catch (Throwable) {
+        } catch (\JsonException) {
             // The individual date validator already reports malformed values.
         }
     }
@@ -405,7 +405,7 @@ final class FixtureValidator
         }
         try {
             new DateTimeImmutable($value, new DateTimeZone('UTC'));
-        } catch (Throwable) {
+        } catch (\JsonException) {
             $this->error($path, 'datetime_invalid', 'Datetime value is not valid.');
         }
     }
