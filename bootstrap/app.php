@@ -106,6 +106,7 @@ return Application::configure(basePath: dirname(__DIR__))
             ->everyFiveMinutes()
             ->withoutOverlapping();
     })
+    ->withCommands()
     ->withMiddleware(function (Middleware $middleware) {
         $middleware->statefulApi();
         // Browser-submitted CSP reports arrive without a CSRF token (#742).
