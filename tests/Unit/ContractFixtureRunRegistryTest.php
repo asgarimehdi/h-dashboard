@@ -86,8 +86,23 @@ it('enforces explicit run status transitions', function () {
     expect(fn () => $this->runs->markPrepared($runId))
         ->toThrow(RuntimeException::class, 'Invalid run status transition');
 
+    $this->runs->markCleaning($runId);
     $this->runs->markCleanupFailed($runId);
     $this->runs->markCleaned($runId);
 
     expect($this->runs->get($runId)['status'])->toBe('cleaned');
+});
+
+
+it('freezes resource and alias registration after preparation', function () {
+    $manifest = $this->runs->create();
+    $runId = $manifest['run_id'];
+    $this->runs->recordResource($runId, 'account', 'user-101');
+    $this->runs->markPrepared($runId);
+
+    expect(fn () => $this->runs->recordResource($runId, 'account', 'user-102'))
+        ->toThrow(RuntimeException::class, 'only be changed while a run is preparing');
+
+    expect(fn () => $this->aliases->register($runId, 'other', 'account', 'user-101'))
+        ->toThrow(RuntimeException::class, 'only be changed while a run is preparing');
 });
