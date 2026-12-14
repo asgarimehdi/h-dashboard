@@ -164,3 +164,17 @@ it('rejects an account that references another account membership', function () 
     expect($result['valid'])->toBeFalse()
         ->and(collect($result['errors'])->pluck('code'))->toContain('membership_owner_mismatch');
 });
+
+it('reports malformed workflow transition collections without iterating invalid values', function () {
+    $fixture = validContractFixture();
+    $fixture['aliases']['workflow_definitions'][] = [
+        'alias' => 'WF_INVALID',
+        'states' => ['draft'],
+        'transitions' => 'not-a-list',
+    ];
+
+    $result = (new FixtureValidator)->validate($fixture);
+
+    expect($result['valid'])->toBeFalse()
+        ->and(collect($result['errors'])->pluck('code'))->toContain('type');
+});
