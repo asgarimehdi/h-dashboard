@@ -93,7 +93,6 @@ it('enforces explicit run status transitions', function () {
     expect($this->runs->get($runId)['status'])->toBe('cleaned');
 });
 
-
 it('freezes resource and alias registration after preparation', function () {
     $manifest = $this->runs->create();
     $runId = $manifest['run_id'];
