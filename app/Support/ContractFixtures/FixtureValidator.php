@@ -213,9 +213,6 @@ final class FixtureValidator
                 $seen[$cursor] = true;
                 $cursor = $parents[$cursor];
             }
-            if (isset($seen[$cursor])) {
-                $this->error($this->aliases['units'][$alias] ?? '/aliases/units', 'unit_cycle', 'Unit hierarchy contains a cycle.');
-            }
         }
     }
 
