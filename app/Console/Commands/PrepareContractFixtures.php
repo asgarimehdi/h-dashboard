@@ -66,13 +66,6 @@ class PrepareContractFixtures extends Command
             return self::FAILURE;
         }
 
-        if ($fixtureResult['unsupported'] !== []) {
-            $this->error('The Laravel adapter does not support every capability requested by this fixture; no run was created.');
-            $this->renderIssues($fixtureResult['unsupported']);
-
-            return self::FAILURE;
-        }
-
         $overlayJson = $this->readInputFile('laravel-overlay');
         if ($overlayJson === null) {
             return self::FAILURE;
@@ -82,6 +75,13 @@ class PrepareContractFixtures extends Command
         if (! $overlayResult['valid']) {
             $this->error('Laravel overlay validation failed; no run was created.');
             $this->renderIssues($overlayResult['errors']);
+
+            return self::FAILURE;
+        }
+
+        if ($fixtureResult['unsupported'] !== []) {
+            $this->error('The Laravel adapter does not support every capability requested by this fixture; no run was created.');
+            $this->renderIssues($fixtureResult['unsupported']);
 
             return self::FAILURE;
         }
