@@ -210,6 +210,68 @@ class UnitModelTest extends TestCase
         });
     }
 
+    // --- baseUnitIdsCovering (inverse of descendantIds' is_active scope) ---
+
+    public function test_base_unit_ids_covering_returns_the_target_unit(): void
+    {
+        $unit = Unit::create(['name' => 'هدف']);
+
+        $this->assertSame([$unit->id], Unit::baseUnitIdsCovering($unit->id)->all());
+    }
+
+    public function test_base_unit_ids_covering_walks_active_ancestors_to_the_root(): void
+    {
+        $root = Unit::create(['name' => 'ریشه']);
+        $parent = Unit::create(['name' => 'والد', 'parent_id' => $root->id]);
+        $target = Unit::create(['name' => 'هدف', 'parent_id' => $parent->id]);
+
+        $this->assertEqualsCanonicalizing(
+            [$target->id, $parent->id, $root->id],
+            Unit::baseUnitIdsCovering($target->id)->all(),
+        );
+    }
+
+    public function test_base_unit_ids_covering_includes_the_inactive_intermediate_but_not_the_ancestor_above_it(): void
+    {
+        $root = Unit::create(['name' => 'ریشه']);
+        $inactive = Unit::create(['name' => 'غیرفعال', 'parent_id' => $root->id]);
+        $target = Unit::create(['name' => 'هدف', 'parent_id' => $inactive->id]);
+        $inactive->update(['is_active' => false]);
+
+        // A member of $inactive can act on $target (seed exemption) and a
+        // member of $target too; a member of $root cannot — $inactive blocks
+        // the upward path exactly like descendantIds()' recursive step.
+        $this->assertEqualsCanonicalizing(
+            [$target->id, $inactive->id],
+            Unit::baseUnitIdsCovering($target->id)->all(),
+        );
+    }
+
+    public function test_base_unit_ids_covering_an_inactive_target_excludes_its_parent(): void
+    {
+        $parent = Unit::create(['name' => 'والد']);
+        $target = Unit::create(['name' => 'هدف', 'parent_id' => $parent->id]);
+        $target->update(['is_active' => false]);
+
+        // descendantIds() never adds an inactive descendant, so an active
+        // parent's scope does not reach this unit; only its own members do.
+        $this->assertSame([$target->id], Unit::baseUnitIdsCovering($target->id)->all());
+    }
+
+    public function test_base_unit_ids_covering_terminates_on_a_parent_id_cycle(): void
+    {
+        $this->withStatementTimeout(10000, function () {
+            $a = Unit::create(['name' => 'الف']);
+            $b = Unit::create(['name' => 'ب', 'parent_id' => $a->id]);
+            $a->update(['parent_id' => $b->id]);
+
+            $this->assertEqualsCanonicalizing(
+                [$a->id, $b->id],
+                Unit::baseUnitIdsCovering($b->id)->all(),
+            );
+        });
+    }
+
     // --- descendantIds ---
 
     public function test_descendant_ids_returns_all_descendants(): void
