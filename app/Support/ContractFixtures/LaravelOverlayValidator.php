@@ -175,7 +175,7 @@ final class LaravelOverlayValidator
 
     /**
      * @return array{path: string, code: string, message: string}
-    */
+     */
     private function issue(string $path, string $code, string $message): array
     {
         return compact('path', 'code', 'message');
@@ -184,7 +184,7 @@ final class LaravelOverlayValidator
     /**
      * @param list<array{path: string, code: string, message: string}> $errors
      * @return array{valid: bool, errors: list<array{path: string, code: string, message: string}>}
-    */
+     */
     private function result(array $errors): array
     {
         return [
