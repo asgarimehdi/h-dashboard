@@ -9,7 +9,7 @@ use Illuminate\Console\Command;
 use RuntimeException;
 
 /**
- * Read-only entry point for the local contract-fixture preparation workflow.
+ * Local entry point for creating an isolated contract-fixture run.
  *
  * This command creates only a private filesystem run manifest. It does not
  * open a database connection, create fixture records, run migrations, or
@@ -44,7 +44,10 @@ class PrepareContractFixtures extends Command
         }
 
         try {
-            $registry = new RunRegistry((string) config('verify.contract_fixture_path'));
+            $registry = new RunRegistry((string) config(
+                'verify.contract_fixture_path',
+                storage_path('framework/testing/contract-runs'),
+            ));
             $run = $registry->create();
         } catch (RuntimeException $exception) {
             $this->error($exception->getMessage());
