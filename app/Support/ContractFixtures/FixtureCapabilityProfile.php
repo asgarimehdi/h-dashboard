@@ -12,6 +12,9 @@ namespace App\Support\ContractFixtures;
 final class FixtureCapabilityProfile
 {
     /**
+     * @param array<string, mixed> $fixture
+     * @param array<string, mixed> $overlay
+     * @param array<string, mixed> $profile
      * @return array{
      *   valid: bool,
      *   errors: list<array{path: string, code: string, message: string}>,
@@ -20,11 +23,6 @@ final class FixtureCapabilityProfile
      *   summary: array<string, mixed>
      * }
      */
-    /**
-     * @param array<string, mixed> $fixture
-     * @param array<string, mixed> $overlay
-     * @param array<string, mixed> $profile
-    */
     public function project(array $fixture, array $overlay, array $profile): array
     {
         $errors = [];
