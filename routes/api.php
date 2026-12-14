@@ -49,7 +49,12 @@ Route::post('/login', function (Request $request) {
         return response()->json(['message' => 'Credentials not match'], 401);
     }
 
-    $abilities = $user->getApiTokenAbilities();
+    // #2238: the password was verified OUTSIDE the transaction. Remember the
+    // exact hash that was verified so the locked re-read inside the
+    // transaction can prove the credential did not change while this login
+    // waited for the user-row lock.
+    $userId = (int) $user->id;
+    $verifiedHash = (string) $user->password;
 
     // #2138: write the expiry the client is told about. This is metadata —
     // the Sanctum guard still ANDs `created_at + expiration`, so a farther
@@ -66,19 +71,38 @@ Route::post('/login', function (Request $request) {
         $cap = 10; // blank/non-positive env value falls back to the default, never to "no cap"
     }
 
-    $newToken = DB::transaction(function () use ($user, $abilities, $cap, $expiresAt) {
+    $minted = DB::transaction(function () use ($userId, $verifiedHash, $credentials, $cap, $expiresAt) {
         // #2224: serialise mint+prune per user on the same users-row lock
         // `User::setPrimaryUnit()` takes. Without it two concurrent logins
         // prune against the same committed set and both commit, leaving more
         // than $cap live tokens — and one login's prune can delete the token
         // the other just returned. Inside the transaction, before minting:
         // a lock taken after createToken guarantees nothing.
-        DB::table('users')
-            ->where('id', $user->id)
-            ->lockForUpdate()
-            ->value('id');
+        //
+        // #2238: re-read the holder under that lock before minting. The
+        // verification above is necessarily unlocked, so a password reset,
+        // deactivation or ability change that committed while this login
+        // waited for the lock must be seen here — otherwise the login mints a
+        // fresh 24h token for a credential/status that was just revoked. A
+        // fresh instance (not `refresh()`) is required: `getApiTokenAbilities()`
+        // walks relations that a refresh may keep cached on the loaded model.
+        // A null return is the "recheck failed" sentinel; the same generic 401
+        // is built OUTSIDE the transaction.
+        $fresh = User::withTrashed()->lockForUpdate()->find($userId);
 
-        $newToken = $user->createToken('flutter-app', $abilities, $expiresAt);
+        if ($fresh === null
+            || $fresh->trashed()
+            || ! hash_equals($verifiedHash, (string) $fresh->password)
+            || $fresh->n_code !== $credentials['n_code']) {
+            return null;
+        }
+
+        // #2238: one snapshot from the LOCKED row feeds both the minted token
+        // and the response, so a demotion committed before the lock can never
+        // ship pre-lock abilities.
+        $abilities = $fresh->getApiTokenAbilities();
+
+        $newToken = $fresh->createToken('flutter-app', $abilities, $expiresAt);
 
         // Keep the new token + the newest ($cap - 1) older ACTIVE ones.
         // Ordered by `id`, not `created_at`: two logins in the same second
@@ -88,7 +112,7 @@ Route::post('/login', function (Request $request) {
         // own prune is what eventually removes the history. DO NOT chain
         // ->skip() into ->delete() — an offset without a limit compiles to an
         // unrestricted DELETE (see PostgresGrammar).
-        $cutoffId = $user->tokens()
+        $cutoffId = $fresh->tokens()
             ->where('id', '<', $newToken->accessToken->id)
             ->whereNull('revoked_at')
             ->orderByDesc('id')
@@ -96,22 +120,31 @@ Route::post('/login', function (Request $request) {
             ->value('id');
 
         if ($cutoffId !== null) {
-            $user->tokens()
+            $fresh->tokens()
                 ->where('id', '<=', $cutoffId)
                 ->whereNull('revoked_at')
                 ->delete();
         }
 
-        return $newToken;
+        return ['token' => $newToken, 'abilities' => $abilities];
     });
+
+    if ($minted === null) {
+        // #2238: fixed message, only the user id — never the token, a hash,
+        // the Authorization header or the specific reason. The client gets
+        // the same silent generic 401 as any other failed credential.
+        Log::warning('api.login.recheck_failed', ['user_id' => $userId]);
+
+        return response()->json(['message' => 'Credentials not match'], 401);
+    }
 
     // #2137: additive — the mobile client no longer has to probe endpoints to
     // learn which modules it may show. `/api/me` remains the refresh path.
     // #2138: the expiry metadata the client refreshes before (both null when
     // `SANCTUM_TOKEN_EXPIRATION=0`).
     return response()->json([
-        'token' => $newToken->plainTextToken,
-        'abilities' => $abilities,
+        'token' => $minted['token']->plainTextToken,
+        'abilities' => $minted['abilities'],
         'expires_at' => $expiresAt?->toISOString(),
         'expires_in' => $expiresAt ? $expiration * 60 : null,
     ]);
@@ -241,9 +274,6 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
 
         $user = $request->user();
 
-        // Rebuild from the holder's CURRENT permissions (#1823), never copy the
-        // old row's abilities: a grant/revoke since mint must be reflected.
-        $abilities = $user->getApiTokenAbilities();
         $newExpiresAt = now()->addMinutes($expiration);
         $tokenId = (int) $currentToken->getKey();
         $userId = (int) $user->getKey();
@@ -266,6 +296,15 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
                 ->where('id', $userId)
                 ->lockForUpdate()
                 ->value('id');
+
+            // #2238: rebuild abilities from the holder's CURRENT permissions
+            // (#1823) on a FRESH instance now that the users row is locked —
+            // never from the pre-lock model or the old token row. A demotion
+            // committed while this refresh waited for the lock is therefore
+            // what the rotated token carries. Reuse detection, the token-row
+            // re-check and prune below are deliberately unchanged.
+            $freshUser = User::withTrashed()->find($userId);
+            $abilities = $freshUser->getApiTokenAbilities();
 
             $locked = DB::table('personal_access_tokens')
                 ->where('id', $tokenId)
