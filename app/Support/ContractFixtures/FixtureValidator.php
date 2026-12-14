@@ -137,8 +137,8 @@ final class FixtureValidator
             }
 
             foreach (['memberships', 'roles', 'direct_permissions', 'grants'] as $field) {
-                if (isset($item[$field]) && ! is_array($item[$field])) {
-                    $this->error($path.'/'.$field, 'type', 'Expected an array of references.');
+                if (isset($item[$field]) && (! is_array($item[$field]) || ! array_is_list($item[$field]))) {
+                    $this->error($path.'/'.$field, 'type', 'Expected a list of references.');
                     continue;
                 }
 
@@ -156,6 +156,8 @@ final class FixtureValidator
                     };
                     if ($target !== null) {
                         $this->reference($reference, $target, $path.'/'.$field.'/'.$i);
+                    } elseif ($reference === '') {
+                        $this->error($path.'/'.$field.'/'.$i, 'empty_permission', 'Permission names must not be empty.');
                     }
                 }
             }
@@ -332,7 +334,12 @@ final class FixtureValidator
                 $this->error($path.'/states', 'type', 'Expected a non-empty list of states.');
                 $states = [];
             }
-            foreach (($item['transitions'] ?? []) as $index => $transition) {
+            $transitions = $item['transitions'] ?? [];
+            if (! is_array($transitions) || ! array_is_list($transitions)) {
+                $this->error($path.'/transitions', 'type', 'Expected a list of transitions.');
+                $transitions = [];
+            }
+            foreach ($transitions as $index => $transition) {
                 $transitionPath = $path.'/transitions/'.$index;
                 if (! is_array($transition)) {
                     $this->error($transitionPath, 'type', 'Expected a transition object.');
@@ -361,8 +368,14 @@ final class FixtureValidator
                     $this->error($path.'/'.$field, 'required_reference', 'Expected an account alias.');
                 }
             }
-            if (! is_array($item['permissions'] ?? null)) {
-                $this->error($path.'/permissions', 'type', 'Expected an array.');
+            if (! is_array($item['permissions'] ?? null) || ! array_is_list($item['permissions'])) {
+                $this->error($path.'/permissions', 'type', 'Expected a list of permission names.');
+            } else {
+                foreach ($item['permissions'] as $index => $permission) {
+                    if (! is_string($permission) || $permission === '') {
+                        $this->error($path.'/permissions/'.$index, 'type', 'Expected a non-empty permission name.');
+                    }
+                }
             }
             $this->scope($item['scope'] ?? null, $path.'/scope');
             if (! is_bool($item['redelegation'] ?? null)) {
