@@ -15,11 +15,9 @@ final class LaravelOverlayValidator
     private const LOOKUPS = ['tahsils', 'estekhdams', 'radifs', 'semats'];
 
     /**
+     * @param array<string, mixed> $fixture
      * @return array{valid: bool, errors: list<array{path: string, code: string, message: string}>}
      */
-    /**
-     * @param array<string, mixed> $fixture
-    */
     public function validateJson(string $json, array $fixture): array
     {
         try {
