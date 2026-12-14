@@ -10,16 +10,16 @@ use RuntimeException;
 /**
  * Read-only entry point for the local contract-fixture preparation workflow.
  *
- * This command deliberately does not create fixtures, open a database
- * connection, run migrations, or mutate application data. It only verifies
- * that a future fixture operation would be confined to the dedicated test DB.
+ * This command creates only a private filesystem run manifest. It does not
+ * open a database connection, create fixture records, run migrations, or
+ * mutate application data.
  */
 class PrepareContractFixtures extends Command
 {
     protected $signature = 'contract-fixtures:prepare
         {--confirm-test-environment : Explicitly confirm that only the dedicated test database may be used}';
 
-    protected $description = 'Validate the environment for local contract fixtures without writing data';
+    protected $description = 'Create an isolated local contract-fixture run after validating the test environment';
 
     public function handle(
         ?TestDatabaseResolver $resolver = null,
@@ -42,9 +42,19 @@ class PrepareContractFixtures extends Command
             return self::FAILURE;
         }
 
-        $this->info('Environment is safe for contract-fixture preparation.');
+        try {
+            $registry = new RunRegistry((string) config('verify.contract_fixture_path'));
+            $run = $registry->create();
+        } catch (RuntimeException $exception) {
+            $this->error($exception->getMessage());
+
+            return self::FAILURE;
+        }
+
+        $this->info('Contract-fixture run created.');
+        $this->line('Run ID: '.$run['run_id']);
         $this->line('Resolved target: '.$database->describe());
-        $this->comment('Read-only check only: no database connection or data mutation was performed.');
+        $this->comment('Filesystem manifest only: no database connection or data mutation was performed.');
 
         return self::SUCCESS;
     }
