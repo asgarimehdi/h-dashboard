@@ -20,11 +20,11 @@ final class FixtureCapabilityProfile
      *   summary: array<string, mixed>
      * }
      */
-    public /**
-    public  * @param array<string, mixed> $fixture
-    public  * @param array<string, mixed> $overlay
-    public  * @param array<string, mixed> $profile
-    public  */
+    /**
+     * @param array<string, mixed> $fixture
+     * @param array<string, mixed> $overlay
+     * @param array<string, mixed> $profile
+    */
     public function project(array $fixture, array $overlay, array $profile): array
     {
         $errors = [];
@@ -171,11 +171,11 @@ final class FixtureCapabilityProfile
         ];
     }
 
-    private /**
-    private  * @param array<string, mixed> $profile
-    private  * @param list<array{path: string, code: string, message: string}> $errors
-    private  * @return list<string>
-    private  */
+    /**
+     * @param array<string, mixed> $profile
+     * @param list<array{path: string, code: string, message: string}> $errors
+     * @return list<string>
+    */
     private function stringList(array $profile, string $key, array &$errors): array
     {
         $value = $profile[$key] ?? null;
@@ -191,11 +191,11 @@ final class FixtureCapabilityProfile
         return $value;
     }
 
-    private /**
-    private  * @param array<string, mixed> $profile
-    private  * @param list<array{path: string, code: string, message: string}> $errors
-    private  * @return array<string, string>
-    private  */
+    /**
+     * @param array<string, mixed> $profile
+     * @param list<array{path: string, code: string, message: string}> $errors
+     * @return array<string, string>
+    */
     private function reasonMap(array $profile, string $key, array &$errors): array
     {
         $value = $profile[$key] ?? null;
@@ -214,12 +214,12 @@ final class FixtureCapabilityProfile
         return $value;
     }
 
-    private /**
-    private  * @param list<array<string, mixed>> $items
-    private  * @param list<string> $included
-    private  * @param array<string, string> $excluded
-    private  * @param list<array{path: string, code: string, message: string}> $errors
-    private  */
+    /**
+     * @param list<array<string, mixed>> $items
+     * @param list<string> $included
+     * @param array<string, string> $excluded
+     * @param list<array{path: string, code: string, message: string}> $errors
+    */
     private function assertExactCoverage(array $items, array $included, array $excluded, string $path, array &$errors): void
     {
         $actual = [];
@@ -247,18 +247,18 @@ final class FixtureCapabilityProfile
         }
     }
 
-    private /**
-    private  * @return array{path: string, code: string, message: string}
-    private  */
+    /**
+     * @return array{path: string, code: string, message: string}
+    */
     private function issue(string $path, string $code, string $message): array
     {
         return compact('path', 'code', 'message');
     }
 
-    private /**
-    private  * @param list<array{path: string, code: string, message: string}> $errors
-    private  * @return array{valid: bool, errors: list<array{path: string, code: string, message: string}>, fixture: array<string, mixed>, overlay: array<string, mixed>, summary: array<string, mixed>}
-    private  */
+    /**
+     * @param list<array{path: string, code: string, message: string}> $errors
+     * @return array{valid: bool, errors: list<array{path: string, code: string, message: string}>, fixture: array<string, mixed>, overlay: array<string, mixed>, summary: array<string, mixed>}
+    */
     private function result(array $errors): array
     {
         return [
