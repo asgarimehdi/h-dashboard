@@ -487,10 +487,9 @@ final class FixtureValidator
         }
     }
 
-    /** @return list<array{0: array, 1: string}> */
     /**
      * @param array<string, mixed> $fixture
-     * @return list<array<string, mixed>>
+     * @return list<array{0: array<string, mixed>, 1: string}>
      */
     private function items(array $fixture, string $collection): array
     {
