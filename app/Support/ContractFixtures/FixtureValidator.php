@@ -17,6 +17,34 @@ final class FixtureValidator
      * @param array<string, mixed> $fixture
      * @return array{valid: bool, errors: list<array{path: string, code: string, message: string}>, unsupported: list<array{path: string, code: string, message: string}>}
      */
+    /**
+     * @return array{valid: bool, errors: list<array{path: string, code: string, message: string}>, unsupported: list<array{path: string, code: string, message: string}>}
+     */
+    public function validateJson(string $json): array
+    {
+        try {
+            $fixture = json_decode($json, true, 512, JSON_THROW_ON_ERROR);
+        } catch (\\JsonException) {
+            $this->errors = [];
+            $this->unsupported = [];
+            $this->aliases = [];
+            $this->error('/', 'invalid_json', 'Fixture content is not valid JSON.');
+
+            return $this->result();
+        }
+
+        if (! is_array($fixture) || array_is_list($fixture)) {
+            $this->errors = [];
+            $this->unsupported = [];
+            $this->aliases = [];
+            $this->error('/', 'root_type', 'Fixture root must be a JSON object.');
+
+            return $this->result();
+        }
+
+        return $this->validate($fixture);
+    }
+
     public function validate(array $fixture): array
     {
         $this->errors = [];
