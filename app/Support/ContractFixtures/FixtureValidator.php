@@ -208,7 +208,9 @@ final class FixtureValidator
             foreach (['valid_from', 'valid_until'] as $field) {
                 if (array_key_exists($field, $item)) {
                     $this->date($item[$field], $path.'/'.$field, true);
-                    $this->unsupported($path.'/'.$field, 'membership_validity', 'The current user_units schema has no equivalent validity column.');
+                    if ($item[$field] !== null) {
+                        $this->unsupported($path.'/'.$field, 'membership_validity', 'The current user_units schema has no equivalent validity column.');
+                    }
                 }
             }
         }
@@ -244,6 +246,7 @@ final class FixtureValidator
                     $this->date($item[$field], $path.'/'.$field, true);
                 }
             }
+            $this->validateDateRange($item, $path);
         }
     }
 
@@ -322,6 +325,7 @@ final class FixtureValidator
                     $this->date($item[$field], $path.'/'.$field, true);
                 }
             }
+            $this->validateDateRange($item, $path);
             $this->unsupported($path, 'delegation_model', 'No confirmed Laravel Delegation model is available in this adapter slice.');
         }
     }
@@ -340,6 +344,21 @@ final class FixtureValidator
             }
         } elseif ($scope['type'] !== 'global') {
             $this->error($path.'/type', 'scope_enum', 'Unsupported scope type.');
+        }
+    }
+
+    private function validateDateRange(array $item, string $path): void
+    {
+        if (! is_string($item['valid_from'] ?? null) || ! is_string($item['valid_until'] ?? null)) {
+            return;
+        }
+
+        try {
+            if (new DateTimeImmutable($item['valid_until']) < new DateTimeImmutable($item['valid_from'])) {
+                $this->error($path.'/valid_until', 'invalid_date_range', 'valid_until must not be earlier than valid_from.');
+            }
+        } catch (Throwable) {
+            // The individual date validator already reports malformed values.
         }
     }
 
