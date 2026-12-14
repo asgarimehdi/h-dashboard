@@ -23,7 +23,7 @@ function bindContractFixtureResolverForCommand(
     ));
 }
 
-function featureContractFixtureInputs(string $root, bool $unsupported = false, bool $invalidOverlay = false): array
+function featureContractFixtureInputs(string $root, bool $unsupported = false, bool $invalidOverlay = false, bool $invalidFixture = false): array
 {
     $inputDirectory = $root.'/inputs';
     if (! is_dir($inputDirectory)) {
@@ -53,6 +53,10 @@ function featureContractFixtureInputs(string $root, bool $unsupported = false, b
             'delegations' => [],
         ],
     ];
+
+    if ($invalidFixture) {
+        $fixture['aliases']['memberships'][0]['account'] = 'U_MISSING';
+    }
 
     if ($unsupported) {
         $fixture['aliases']['grants'][] = [
@@ -237,4 +241,15 @@ it('does not open a database connection or execute database mutations', function
         ->assertExitCode(0);
 
     expect(contractFixtureRunDirectoriesForCommand($this->runStorage))->toHaveCount(1);
+});
+
+it('rejects invalid shared fixture references before creating a run', function () {
+    bindContractFixtureResolverForCommand();
+    $options = featureContractFixtureInputs($this->fixtureStorage, invalidFixture: true);
+
+    $this->artisan('contract-fixtures:prepare', $options + ['--confirm-test-environment' => true])
+        ->expectsOutputToContain('Contract fixture validation failed')
+        ->assertExitCode(1);
+
+    expect(contractFixtureRunDirectoriesForCommand($this->runStorage))->toBe([]);
 });
