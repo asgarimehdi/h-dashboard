@@ -91,14 +91,45 @@ function featureContractFixtureInputs(string $root, bool $unsupported = false, b
         ]],
     ];
 
+    $profile = [
+        'schema_version' => '1.0.0',
+        'adapter' => 'laravel-current-core',
+        'profile' => 'identity-organization-v1',
+        'included_accounts' => ['U_A'],
+        'excluded_accounts' => [],
+        'included_units' => ['UNIT_ROOT'],
+        'excluded_units' => [],
+        'included_memberships' => ['M_A'],
+        'excluded_memberships' => [],
+        'ignored_collections' => [
+            'roles' => 'IAM is outside this test slice.',
+            'grants' => 'Domain grants are outside this test slice.',
+            'records' => 'Records are outside this test slice.',
+            'workflow_definitions' => 'Workflow is outside this test slice.',
+            'delegations' => 'Delegation is outside this test slice.',
+        ],
+        'ignored_account_fields' => [
+            'roles' => 'IAM is outside this test slice.',
+            'direct_permissions' => 'IAM is outside this test slice.',
+            'grants' => 'Domain grants are outside this test slice.',
+        ],
+        'ignored_membership_fields' => [
+            'valid_from' => 'The current pivot has no validity start column.',
+            'valid_until' => 'The current pivot has no validity end column.',
+        ],
+    ];
+
     $fixturePath = $inputDirectory.'/fixture.json';
     $overlayPath = $inputDirectory.'/laravel-overlay.json';
+    $profilePath = $inputDirectory.'/capability-profile.json';
     file_put_contents($fixturePath, json_encode($fixture, JSON_THROW_ON_ERROR));
     file_put_contents($overlayPath, json_encode($overlay, JSON_THROW_ON_ERROR));
+    file_put_contents($profilePath, json_encode($profile, JSON_THROW_ON_ERROR));
 
     return [
         '--fixture' => $fixturePath,
         '--laravel-overlay' => $overlayPath,
+        '--capability-profile' => $profilePath,
     ];
 }
 
@@ -205,12 +236,26 @@ it('rejects a database outside the configured test database allowlist without cr
     expect(contractFixtureRunDirectoriesForCommand($this->runStorage))->toBe([]);
 });
 
-it('rejects unsupported fixture capabilities before creating a run', function () {
+it('allows an unsupported collection only when the profile explicitly excludes it', function () {
     bindContractFixtureResolverForCommand();
     $options = featureContractFixtureInputs($this->fixtureStorage, unsupported: true);
 
     $this->artisan('contract-fixtures:prepare', $options + ['--confirm-test-environment' => true])
-        ->expectsOutputToContain('does not support every capability requested')
+        ->expectsOutput('Contract-fixture inputs validated and run created.')
+        ->assertExitCode(0);
+
+    expect(contractFixtureRunDirectoriesForCommand($this->runStorage))->toHaveCount(1);
+});
+
+it('rejects a non-empty unsupported collection without an explicit profile exclusion', function () {
+    bindContractFixtureResolverForCommand();
+    $options = featureContractFixtureInputs($this->fixtureStorage, unsupported: true);
+    $profile = json_decode(file_get_contents($options['--capability-profile']), true);
+    unset($profile['ignored_collections']['grants']);
+    file_put_contents($options['--capability-profile'], json_encode($profile, JSON_THROW_ON_ERROR));
+
+    $this->artisan('contract-fixtures:prepare', $options + ['--confirm-test-environment' => true])
+        ->expectsOutputToContain('Capability profile validation failed')
         ->assertExitCode(1);
 
     expect(contractFixtureRunDirectoriesForCommand($this->runStorage))->toBe([]);
@@ -249,6 +294,20 @@ it('rejects invalid shared fixture references before creating a run', function (
 
     $this->artisan('contract-fixtures:prepare', $options + ['--confirm-test-environment' => true])
         ->expectsOutputToContain('Contract fixture validation failed')
+        ->assertExitCode(1);
+
+    expect(contractFixtureRunDirectoriesForCommand($this->runStorage))->toBe([]);
+});
+
+it('rejects aliases that the capability profile neither includes nor excludes', function () {
+    bindContractFixtureResolverForCommand();
+    $options = featureContractFixtureInputs($this->fixtureStorage);
+    $profile = json_decode(file_get_contents($options['--capability-profile']), true);
+    $profile['included_accounts'] = [];
+    file_put_contents($options['--capability-profile'], json_encode($profile, JSON_THROW_ON_ERROR));
+
+    $this->artisan('contract-fixtures:prepare', $options + ['--confirm-test-environment' => true])
+        ->expectsOutputToContain('Capability profile validation failed')
         ->assertExitCode(1);
 
     expect(contractFixtureRunDirectoriesForCommand($this->runStorage))->toBe([]);
