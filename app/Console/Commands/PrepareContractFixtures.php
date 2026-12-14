@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Support\ContractFixtures\EnvironmentGuard;
+use App\Support\ContractFixtures\RunRegistry;
 use App\Support\Testing\TestDatabaseResolver;
 use Illuminate\Console\Command;
 use RuntimeException;
