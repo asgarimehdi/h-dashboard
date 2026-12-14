@@ -334,6 +334,42 @@ class Unit extends Model
     }
 
     /**
+     * واحدهایی که عضویت در آن‌ها (به‌عنوان واحد پایه) دامنه‌ای می‌سازد که واحد
+     * داده‌شده را دربرمی‌گیرد — معکوسِ دقیق `descendantIds()` با همان معنای
+     * `is_active`.
+     *
+     * `descendantIds()` گره‌های seed را بدون فیلتر فعال می‌گیرد و در گام بازگشتی
+     * فقط فرزندانِ فعال را اضافه می‌کند. پس عضوِ واحد U واحدِ هدف A را می‌پوشاند
+     * اگر A خودِ U باشد، یا مسیر U→A (به‌جز خود U) کاملاً فعال باشد. در پیمایش
+     * صعودی: A همیشه واجد شرایط است، والد P فقط اگر A فعال باشد، و جد R فقط اگر
+     * A و P فعال باشند — خودِ U از فیلتر فعال معاف است.
+     *
+     * #2240: پیکرِ ارجاعِ تیکت باید دقیقاً همین مجموعه را بشناسد تا هر idی که
+     * نشان می‌دهد با `AccessService::freshAccessibleUnitIds()` همان نامزد
+     * (i.e. گیت‌های اقدامِ گیرنده) هم‌خوان بماند.
+     *
+     * UNION (نه UNION ALL) عمدی است: چرخهٔ parent_id را خاتمه می‌دهد.
+     *
+     * @return Collection<int, int>
+     */
+    public static function baseUnitIdsCovering(int $unitId): Collection
+    {
+        $results = DB::select('
+            WITH RECURSIVE unit_covering AS (
+                SELECT id, parent_id, is_active FROM units WHERE id = ?
+                UNION
+                SELECT u.id, u.parent_id, u.is_active
+                FROM units u
+                INNER JOIN unit_covering c ON u.id = c.parent_id
+                WHERE c.is_active = true
+            )
+            SELECT id FROM unit_covering
+        ', [$unitId]);
+
+        return collect($results)->pluck('id')->map(fn ($id): int => (int) $id)->values();
+    }
+
+    /**
      * تمام id های زیرمجموعه (شامل خود واحدهای ورودی) با Recursive CTE
      *
      * @param  int|array<int>  $unitIds

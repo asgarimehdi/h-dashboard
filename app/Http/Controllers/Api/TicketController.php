@@ -14,6 +14,7 @@ use App\Models\User;
 use App\Rules\PerPage;
 use App\Rules\StrictInteger;
 use App\Rules\TicketTargetUnit;
+use App\Services\AccessService;
 use App\Services\ActivityLogService;
 use App\Services\TicketTransitionFailure;
 use App\Services\TicketTransitionService;
@@ -109,11 +110,26 @@ class TicketController extends Controller
     /**
      * #2139: the assignable-user picker for `POST /api/tickets/{ticket}/assign`.
      *
-     * Membership is `user_units` only (#1830) and the scope is the caller's
-     * (`assign()` checks the same intersection), so a listed id is always
-     * accepted. Person rows are eager-loaded and the display name is built
-     * from `f_name`/`l_name` — never `User::name`, which caches into the
-     * caller's session and costs one query per user.
+     * Membership is `user_units` only (#1830). An id is listed only when it
+     * satisfies BOTH halves of the shared assign predicate that `assign()`
+     * applies (owner decision on #2240, option A), evaluated over the whole
+     * membership set and not necessarily one unit row:
+     *
+     * - one membership falls inside the caller's scope (#205/#2139), AND
+     * - one membership lets the assignee act on the ticket's unit — i.e. the
+     *   ticket unit is in `AccessService::freshAccessibleUnitIds($assignee)`.
+     *
+     * Without the second half the picker offered dead-end assignees: the
+     * recipient's own `show()`/`accept()`/`complete()` gates rejected the
+     * ticket. The two conditions may be met by different membership rows, so
+     * they stay two separate `whereHas('units')` clauses.
+     * `Unit::baseUnitIdsCovering()` is the exact inverse of `descendantIds()`'s
+     * `is_active` semantics, so this list and `assigneeCanActOnTicket()` cannot
+     * drift apart on the inactive-seed / inactive-intermediate cases.
+     *
+     * Person rows are eager-loaded and the display name is built from
+     * `f_name`/`l_name` — never `User::name`, which caches into the caller's
+     * session and costs one query per user.
      */
     public function assignees(UnitScopedRequest $request, Ticket $ticket): JsonResponse
     {
@@ -125,10 +141,12 @@ class TicketController extends Controller
         }
 
         $accessibleIds = $request->accessibleIds();
+        $actionUnitIds = Unit::baseUnitIdsCovering((int) $ticket->unit_id);
 
         $users = User::query()
             ->select(['users.id', 'users.n_code'])
             ->whereHas('units', fn (Builder $query) => $query->whereIn('units.id', $accessibleIds))
+            ->whereHas('units', fn (Builder $query) => $query->whereIn('units.id', $actionUnitIds))
             // A user row without a Person cannot produce a display name; it is
             // not a usable assignee either (the name would be a placeholder).
             ->whereHas('person')
@@ -170,6 +188,27 @@ class TicketController extends Controller
         }
 
         return $options;
+    }
+
+    /**
+     * #2240: the write-side half of the assign predicate — can this assignee
+     * act on the ticket's unit at all? The recipient's action gates
+     * (`show()`/`accept()`/`complete()`) all require the ticket unit in their
+     * scope, so an assignee who fails this would receive a dead-end ticket.
+     *
+     * `freshAccessibleUnitIds()`, never `accessibleUnitIds()`: the latter uses
+     * the CALLER's `session('current_unit_id')` as its base and would answer
+     * for the wrong user in a queue/other-user context. Membership is
+     * `user_units` only (#1830); `[]` means "in scope of nothing" and the
+     * check stays unconditional (fail-closed).
+     */
+    private function assigneeCanActOnTicket(User $assignee, Ticket $ticket): bool
+    {
+        return in_array(
+            (int) $ticket->unit_id,
+            app(AccessService::class)->freshAccessibleUnitIds($assignee),
+            true,
+        );
     }
 
     #[QueryParameter('per_page', type: 'integer', description: 'Number of results per page (1-100). Defaults to 20.', default: 20, infer: false)]
@@ -467,11 +506,17 @@ class TicketController extends Controller
 
         // Issue #205: the assignee must belong to the caller's organizational
         // scope. #2139: `user_units` is the only source (#1830) — a person's HR
-        // `u_id` is not a grant, and `GET /api/tickets/{ticket}/assignees`
-        // lists exactly this intersection.
+        // `u_id` is not a grant.
+        // #2240: that intersection alone is not enough — the assignee must also
+        // be able to act on THIS ticket's unit (`show()`/`accept()`/`complete()`
+        // all require it), otherwise the assignment is a silent dead end. Same
+        // conjunction `GET /tickets/{ticket}/assignees` lists, evaluated over
+        // the assignee's whole membership set. Both rejection kinds share the
+        // one 403 message so the response contract is unchanged.
         $assigneeUnitIds = $assignee->units()->pluck('units.id')->toArray();
 
-        if (empty(array_intersect($assigneeUnitIds, $request->accessibleIds()))) {
+        if (empty(array_intersect($assigneeUnitIds, $request->accessibleIds()))
+            || ! $this->assigneeCanActOnTicket($assignee, $ticket)) {
             return response()->json(['message' => 'Assignee is not in an accessible unit.'], 403);
         }
 
