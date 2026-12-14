@@ -17,6 +17,9 @@ final class LaravelOverlayValidator
     /**
      * @return array{valid: bool, errors: list<array{path: string, code: string, message: string}>}
      */
+    public /**
+    public  * @param array<string, mixed> $fixture
+    public  */
     public function validateJson(string $json, array $fixture): array
     {
         try {
@@ -172,11 +175,18 @@ final class LaravelOverlayValidator
         return $this->result($errors);
     }
 
+    private /**
+    private  * @return array{path: string, code: string, message: string}
+    private  */
     private function issue(string $path, string $code, string $message): array
     {
         return compact('path', 'code', 'message');
     }
 
+    private /**
+    private  * @param list<array{path: string, code: string, message: string}> $errors
+    private  * @return array{valid: bool, errors: list<array{path: string, code: string, message: string}>}
+    private  */
     private function result(array $errors): array
     {
         return [
