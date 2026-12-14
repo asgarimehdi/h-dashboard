@@ -41,9 +41,9 @@ final class FixtureValidator
         return $this->validate($fixture);
     }
 
-    public /**
-    public  * @param array<string, mixed> $fixture
-    public  */
+    /**
+     * @param array<string, mixed> $fixture
+    */
     public function validate(array $fixture): array
     {
         $this->errors = [];
@@ -128,9 +128,9 @@ final class FixtureValidator
     /** @var list<array{path: string, code: string, message: string}> */
     private array $unsupported = [];
 
-    private /**
-    private  * @param array<string, mixed> $fixture
-    private  */
+    /**
+     * @param array<string, mixed> $fixture
+    */
     private function validateAccounts(array $fixture): void
     {
         foreach ($this->items($fixture, 'accounts') as [$item, $path]) {
@@ -170,9 +170,9 @@ final class FixtureValidator
         }
     }
 
-    private /**
-    private  * @param array<string, mixed> $fixture
-    private  */
+    /**
+     * @param array<string, mixed> $fixture
+    */
     private function validateAccountMembershipConsistency(array $fixture): void
     {
         $membershipOwners = [];
@@ -205,9 +205,9 @@ final class FixtureValidator
         }
     }
 
-    private /**
-    private  * @param array<string, mixed> $fixture
-    private  */
+    /**
+     * @param array<string, mixed> $fixture
+    */
     private function validateUnits(array $fixture): void
     {
         $parents = [];
@@ -238,9 +238,9 @@ final class FixtureValidator
         }
     }
 
-    private /**
-    private  * @param array<string, mixed> $fixture
-    private  */
+    /**
+     * @param array<string, mixed> $fixture
+    */
     private function validateMemberships(array $fixture): void
     {
         $primary = [];
@@ -288,9 +288,9 @@ final class FixtureValidator
         }
     }
 
-    private /**
-    private  * @param array<string, mixed> $fixture
-    private  */
+    /**
+     * @param array<string, mixed> $fixture
+    */
     private function validateRoles(array $fixture): void
     {
         foreach ($this->items($fixture, 'roles') as [$item, $path]) {
@@ -306,9 +306,9 @@ final class FixtureValidator
         }
     }
 
-    private /**
-    private  * @param array<string, mixed> $fixture
-    private  */
+    /**
+     * @param array<string, mixed> $fixture
+    */
     private function validateGrants(array $fixture): void
     {
         foreach ($this->items($fixture, 'grants') as [$item, $path]) {
@@ -328,9 +328,9 @@ final class FixtureValidator
         }
     }
 
-    private /**
-    private  * @param array<string, mixed> $fixture
-    private  */
+    /**
+     * @param array<string, mixed> $fixture
+    */
     private function validateRecords(array $fixture): void
     {
         foreach ($this->items($fixture, 'records') as [$item, $path]) {
@@ -357,9 +357,9 @@ final class FixtureValidator
         }
     }
 
-    private /**
-    private  * @param array<string, mixed> $fixture
-    private  */
+    /**
+     * @param array<string, mixed> $fixture
+    */
     private function validateWorkflows(array $fixture): void
     {
         foreach ($this->items($fixture, 'workflow_definitions') as [$item, $path]) {
@@ -392,9 +392,9 @@ final class FixtureValidator
         }
     }
 
-    private /**
-    private  * @param array<string, mixed> $fixture
-    private  */
+    /**
+     * @param array<string, mixed> $fixture
+    */
     private function validateDelegations(array $fixture): void
     {
         foreach ($this->items($fixture, 'delegations') as [$item, $path]) {
@@ -445,9 +445,9 @@ final class FixtureValidator
         }
     }
 
-    private /**
-    private  * @param array<string, mixed> $item
-    private  */
+    /**
+     * @param array<string, mixed> $item
+    */
     private function validateDateRange(array $item, string $path): void
     {
         if (! is_string($item['valid_from'] ?? null) || ! is_string($item['valid_until'] ?? null)) {
@@ -490,9 +490,9 @@ final class FixtureValidator
     private /**
     private  * @param array<string, mixed> $fixture
     private  */
-    private /**
-    private  * @return list<array<string, mixed>>
-    private  */
+    /**
+     * @return list<array<string, mixed>>
+    */
     private function items(array $fixture, string $collection): array
     {
         $items = $fixture['aliases'][$collection] ?? [];
@@ -520,9 +520,9 @@ final class FixtureValidator
         $this->unsupported[] = compact('path', 'code', 'message');
     }
 
-    private /**
-    private  * @return array{valid: bool, errors: list<array{path: string, code: string, message: string}>, unsupported: list<array{path: string, code: string, message: string}>}
-    private  */
+    /**
+     * @return array{valid: bool, errors: list<array{path: string, code: string, message: string}>, unsupported: list<array{path: string, code: string, message: string}>}
+    */
     private function result(): array
     {
         return [
