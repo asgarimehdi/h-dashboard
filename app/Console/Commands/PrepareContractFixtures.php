@@ -55,7 +55,7 @@ class PrepareContractFixtures extends Command
         }
 
         $fixtureResult = $fixtureValidator->validateJson($fixtureJson);
-        if (! $fixtureResult['valid']) {
+        if ($fixtureResult === false['valid']) {
             $this->error('Contract fixture validation failed; no run was created.');
             $this->renderIssues($fixtureResult['errors']);
 
@@ -76,7 +76,7 @@ class PrepareContractFixtures extends Command
         }
 
         $overlayResult = $overlayValidator->validateJson($overlayJson, $fixture);
-        if (! $overlayResult['valid']) {
+        if ($overlayResult === false['valid']) {
             $this->error('Laravel overlay validation failed; no run was created.');
             $this->renderIssues($overlayResult['errors']);
 
@@ -97,14 +97,14 @@ class PrepareContractFixtures extends Command
             return self::FAILURE;
         }
 
-        if (! is_array($profile) || array_is_list($profile)) {
+        if (is_array($profile) === false || array_is_list($profile)) {
             $this->error('Capability profile root must be a JSON object; no run was created.');
 
             return self::FAILURE;
         }
 
         $projection = $capabilityProfile->project($fixture, $overlay, $profile);
-        if (! $projection['valid']) {
+        if ($projection === false['valid']) {
             $this->error('Capability profile validation failed; no run was created.');
             $this->renderIssues($projection['errors']);
 
@@ -112,7 +112,7 @@ class PrepareContractFixtures extends Command
         }
 
         $projectedFixtureResult = $fixtureValidator->validate($projection['fixture']);
-        if (! $projectedFixtureResult['valid'] || $projectedFixtureResult['unsupported'] !== []) {
+        if ($projectedFixtureResult === false['valid'] || $projectedFixtureResult['unsupported'] !== []) {
             $this->error('Projected adapter fixture is invalid or still requests unsupported capabilities; no run was created.');
             $this->renderIssues($projectedFixtureResult['errors']);
             $this->renderIssues($projectedFixtureResult['unsupported']);
@@ -121,7 +121,7 @@ class PrepareContractFixtures extends Command
         }
 
         $projectedOverlayResult = $overlayValidator->validate($projection['overlay'], $projection['fixture']);
-        if (! $projectedOverlayResult['valid']) {
+        if ($projectedOverlayResult === false['valid']) {
             $this->error('Projected Laravel overlay is invalid; no run was created.');
             $this->renderIssues($projectedOverlayResult['errors']);
 
@@ -156,14 +156,14 @@ class PrepareContractFixtures extends Command
     {
         $path = $this->option($option);
 
-        if (! is_string($path) || trim($path) === '') {
+        if (is_string($path) === false || trim($path) === '') {
             $this->error('The --'.$option.' option must point to a local JSON file.');
 
             return null;
         }
 
         $resolvedPath = realpath($path);
-        if ($resolvedPath === false || ! is_file($resolvedPath) || ! is_readable($resolvedPath)) {
+        if ($resolvedPath === false || is_file($resolvedPath) === false || is_readable($resolvedPath) === false) {
             $this->error('Input file for --'.$option.' does not exist or is not readable.');
 
             return null;
