@@ -1,0 +1,52 @@
+{
+  "schema_version": "1.0.0",
+  "adapter": "laravel-current-core",
+  "profile": "identity-organization-v1",
+  "description": "Initial Laravel slice for Account/User, Person, Unit hierarchy and User-Unit Membership only.",
+  "included_accounts": [
+    "U_A",
+    "U_B",
+    "U_MULTI",
+    "U_NO_SCOPE",
+    "U_DELEGATE"
+  ],
+  "excluded_accounts": {
+    "U_ADMIN": "Platform administrator fixture depends on Grant and role semantics, which are outside this first persistence slice.",
+    "U_DISABLED": "Disabled-account persistence mapping has not been approved; do not infer SoftDeletes from contract state."
+  },
+  "included_units": [
+    "UNIT_ROOT",
+    "UNIT_A",
+    "UNIT_A_CHILD",
+    "UNIT_B"
+  ],
+  "excluded_units": {},
+  "included_memberships": [
+    "M_A",
+    "M_B",
+    "M_MULTI_A",
+    "M_MULTI_B",
+    "M_DELEGATE_A"
+  ],
+  "excluded_memberships": {
+    "M_ADMIN_ROOT": "Belongs to excluded U_ADMIN.",
+    "M_EXPIRED": "Membership validity is not represented in current user_units schema.",
+    "M_DISABLED_A": "Belongs to excluded U_DISABLED."
+  },
+  "ignored_collections": {
+    "roles": "Spatie role/permission mapping is a separate IAM adapter slice and is not part of this Identity/Organization builder.",
+    "grants": "No confirmed domain Grant model exists in this adapter slice.",
+    "records": "Record persistence is outside this adapter slice.",
+    "workflow_definitions": "Workflow persistence is outside this adapter slice.",
+    "delegations": "No confirmed domain Delegation model exists in this adapter slice."
+  },
+  "ignored_account_fields": {
+    "roles": "Role assignment is intentionally deferred to the IAM adapter slice.",
+    "direct_permissions": "Direct permission assignment is intentionally deferred to the IAM adapter slice.",
+    "grants": "Domain Grant assignment is intentionally deferred to a later adapter slice."
+  },
+  "ignored_membership_fields": {
+    "valid_from": "The current user_units table has no validity start column; this profile does not test temporal membership semantics.",
+    "valid_until": "The current user_units table has no validity end column; this profile does not test temporal membership semantics."
+  }
+}
