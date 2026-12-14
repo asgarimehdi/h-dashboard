@@ -130,3 +130,16 @@ it('rejects a validity end earlier than its start', function () {
     expect($result['valid'])->toBeFalse()
         ->and(collect($result['errors'])->pluck('code'))->toContain('invalid_date_range');
 });
+
+it('reports malformed JSON without throwing', function () {
+    $result = (new FixtureValidator)->validateJson('{invalid');
+
+    expect($result['valid'])->toBeFalse()
+        ->and($result['errors'][0]['code'])->toBe('invalid_json');
+});
+
+it('validates decoded JSON objects', function () {
+    $result = (new FixtureValidator)->validateJson(json_encode(validContractFixture(), JSON_THROW_ON_ERROR));
+
+    expect($result['valid'])->toBeTrue();
+});
