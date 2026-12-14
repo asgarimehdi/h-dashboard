@@ -106,6 +106,7 @@ final class FixtureValidator
         $this->validateAccounts($fixture);
         $this->validateUnits($fixture);
         $this->validateMemberships($fixture);
+        $this->validateAccountMembershipConsistency($fixture);
         $this->validateRoles($fixture);
         $this->validateGrants($fixture);
         $this->validateRecords($fixture);
@@ -156,6 +157,28 @@ final class FixtureValidator
                     if ($target !== null) {
                         $this->reference($reference, $target, $path.'/'.$field.'/'.$i);
                     }
+                }
+            }
+        }
+    }
+
+    private function validateAccountMembershipConsistency(array $fixture): void
+    {
+        $membershipOwners = [];
+        foreach ($this->items($fixture, 'memberships') as [$membership, $path]) {
+            if (is_string($membership['alias'] ?? null) && is_string($membership['account'] ?? null)) {
+                $membershipOwners[$membership['alias']] = $membership['account'];
+            }
+        }
+
+        foreach ($this->items($fixture, 'accounts') as [$account, $path]) {
+            foreach (($account['memberships'] ?? []) as $index => $membershipAlias) {
+                if (! is_string($membershipAlias) || ! isset($membershipOwners[$membershipAlias])) {
+                    continue;
+                }
+
+                if ($membershipOwners[$membershipAlias] !== ($account['alias'] ?? null)) {
+                    $this->error($path.'/memberships/'.$index, 'membership_owner_mismatch', 'Membership belongs to a different account.');
                 }
             }
         }
