@@ -43,7 +43,8 @@ final class FixtureValidator
 
     /**
      * @param array<string, mixed> $fixture
-    */
+     * @return array{valid: bool, errors: list<array{path: string, code: string, message: string}>, unsupported: list<array{path: string, code: string, message: string}>}
+     */
     public function validate(array $fixture): array
     {
         $this->errors = [];
@@ -487,12 +488,10 @@ final class FixtureValidator
     }
 
     /** @return list<array{0: array, 1: string}> */
-    private /**
-    private  * @param array<string, mixed> $fixture
-    private  */
     /**
+     * @param array<string, mixed> $fixture
      * @return list<array<string, mixed>>
-    */
+     */
     private function items(array $fixture, string $collection): array
     {
         $items = $fixture['aliases'][$collection] ?? [];
