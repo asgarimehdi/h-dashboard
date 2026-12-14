@@ -1,8 +1,8 @@
 <?php
 
-use App\\Support\\Testing\\TestDatabaseResolver;
-use Illuminate\\Support\\Facades\\DB;
-use Tests\\TestCase;
+use App\Support\Testing\TestDatabaseResolver;
+use Illuminate\Support\Facades\DB;
+use Tests\TestCase;
 
 uses(TestCase::class);
 
