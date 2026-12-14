@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Support\ContractFixtures\EnvironmentGuard;
+use App\Support\ContractFixtures\FixtureCapabilityProfile;
 use App\Support\ContractFixtures\FixtureValidator;
 use App\Support\ContractFixtures\LaravelOverlayValidator;
 use App\Support\ContractFixtures\RunRegistry;
@@ -16,6 +17,7 @@ class PrepareContractFixtures extends Command
     protected $signature = 'contract-fixtures:prepare
         {--fixture= : Path to the language-independent contract fixture JSON}
         {--laravel-overlay= : Path to the Laravel-specific synthetic Person/lookup overlay JSON}
+        {--capability-profile= : Explicit adapter profile defining included and excluded fixture scope}
         {--confirm-test-environment : Explicitly confirm that only the dedicated test database may be used}';
 
     protected $description = 'Validate contract fixture inputs and create an isolated local run manifest';
@@ -25,11 +27,13 @@ class PrepareContractFixtures extends Command
         ?EnvironmentGuard $guard = null,
         ?FixtureValidator $fixtureValidator = null,
         ?LaravelOverlayValidator $overlayValidator = null,
+        ?FixtureCapabilityProfile $capabilityProfile = null,
     ): int {
         $resolver ??= TestDatabaseResolver::forCurrentProcess();
         $guard ??= new EnvironmentGuard;
         $fixtureValidator ??= new FixtureValidator;
-        $overlayValidator ??= new LaravelOverlayValidator;\n        $capabilityProfile ??= new FixtureCapabilityProfile;
+        $overlayValidator ??= new LaravelOverlayValidator;
+        $capabilityProfile ??= new FixtureCapabilityProfile;
 
         try {
             $database = $resolver->resolve();
@@ -86,8 +90,9 @@ class PrepareContractFixtures extends Command
 
         try {
             $profile = json_decode($profileJson, true, 512, JSON_THROW_ON_ERROR);
+            $overlay = json_decode($overlayJson, true, 512, JSON_THROW_ON_ERROR);
         } catch (JsonException) {
-            $this->error('Capability profile is not valid JSON; no run was created.');
+            $this->error('Capability profile or Laravel overlay is not valid JSON; no run was created.');
 
             return self::FAILURE;
         }
@@ -98,7 +103,7 @@ class PrepareContractFixtures extends Command
             return self::FAILURE;
         }
 
-        $projection = $capabilityProfile->project($fixture, json_decode($overlayJson, true, 512, JSON_THROW_ON_ERROR), $profile);
+        $projection = $capabilityProfile->project($fixture, $overlay, $profile);
         if (! $projection['valid']) {
             $this->error('Capability profile validation failed; no run was created.');
             $this->renderIssues($projection['errors']);
@@ -135,7 +140,11 @@ class PrepareContractFixtures extends Command
             return self::FAILURE;
         }
 
-        $this->info('Contract-fixture inputs validated and run created.');\n        $this->line('Capability profile: identity-organization-v1');\n        $this->line('Included accounts: '.count($projection['summary']['included_accounts']));\n        $this->line('Included units: '.count($projection['summary']['included_units']));\n        $this->line('Included memberships: '.count($projection['summary']['included_memberships']));
+        $this->info('Contract-fixture inputs validated and run created.');
+        $this->line('Capability profile: identity-organization-v1');
+        $this->line('Included accounts: '.count($projection['summary']['included_accounts']));
+        $this->line('Included units: '.count($projection['summary']['included_units']));
+        $this->line('Included memberships: '.count($projection['summary']['included_memberships']));
         $this->line('Run ID: '.$run['run_id']);
         $this->line('Resolved target: '.$database->describe());
         $this->comment('Filesystem manifest only: no database connection or data mutation was performed.');
