@@ -30,7 +30,7 @@ class RunRegistry
             $runPath = $this->runPath($runId);
         } while (file_exists($runPath));
 
-        if (! mkdir($runPath, 0700)) {
+        if (mkdir($runPath, 0700) === false) {
             throw new RuntimeException('Could not create an isolated contract-fixture run directory.');
         }
 
@@ -110,7 +110,7 @@ class RunRegistry
                 }
             }
 
-            if (! $resourceExists) {
+            if ($resourceExists === false) {
                 throw new RuntimeException('An alias can only reference a resource recorded in the same run.');
             }
 
@@ -129,7 +129,7 @@ class RunRegistry
         $manifest = $this->readManifest($runId);
         $target = $manifest['aliases'][$alias] ?? null;
 
-        if (! is_array($target)) {
+        if (is_array($target) === false) {
             throw new RuntimeException("Alias [{$alias}] does not exist in this run.");
         }
 
@@ -158,7 +158,7 @@ class RunRegistry
     public function markCleaned(string $runId): void
     {
         $this->mutate($runId, function (array $manifest): array {
-            if (! in_array($manifest['status'], ['cleaning', 'cleanup_failed'], true)) {
+            if (in_array($manifest['status'], ['cleaning', 'cleanup_failed'], true) === false) {
                 throw new RuntimeException("Invalid run status transition from [{$manifest['status']}] to [cleaned].");
             }
 
@@ -206,7 +206,7 @@ class RunRegistry
         }
 
         try {
-            if (! flock($lock, LOCK_EX)) {
+            if (flock($lock, LOCK_EX) === false) {
                 throw new RuntimeException('Could not acquire the contract-fixture run manifest lock.');
             }
 
@@ -228,7 +228,7 @@ class RunRegistry
         $this->assertRunId($runId);
         $path = $this->runPath($runId).'/manifest.json';
 
-        if (! is_file($path)) {
+        if (is_file($path) === false) {
             throw new RuntimeException('Contract-fixture run manifest was not found.');
         }
 
@@ -238,7 +238,7 @@ class RunRegistry
             throw new RuntimeException('Contract-fixture run manifest is invalid JSON.', 0, $exception);
         }
 
-        if (! is_array($manifest) || ($manifest['run_id'] ?? null) !== $runId) {
+        if (is_array($manifest) === false || ($manifest['run_id'] ?? null) !== $runId) {
             throw new RuntimeException('Contract-fixture run manifest identity is invalid.');
         }
 
@@ -265,7 +265,7 @@ class RunRegistry
 
         @chmod($temporary, 0600);
 
-        if (! rename($temporary, $path)) {
+        if (rename($temporary, $path) === false) {
             @unlink($temporary);
             throw new RuntimeException('Could not atomically publish contract-fixture run manifest.');
         }
@@ -275,7 +275,7 @@ class RunRegistry
 
     private function ensureRootDirectory(): void
     {
-        if (! is_dir($this->rootPath) && ! mkdir($this->rootPath, 0700, true) && ! is_dir($this->rootPath)) {
+        if (is_dir($this->rootPath) === false && mkdir($this->rootPath, 0700, true) === false && is_dir($this->rootPath) === false) {
             throw new RuntimeException('Could not create the contract-fixture registry directory.');
         }
 
