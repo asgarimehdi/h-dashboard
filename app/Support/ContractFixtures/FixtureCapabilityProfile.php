@@ -112,7 +112,7 @@ final class FixtureCapabilityProfile
         }
 
         $projected['aliases']['accounts'] = array_values(array_map(
-            function (array $account) use ($accountSet, $membershipSet): array {
+            function (array $account) use ($membershipSet): array {
                 unset($account['roles'], $account['direct_permissions'], $account['grants']);
                 $account['memberships'] = array_values(array_filter(
                     $account['memberships'] ?? [],
@@ -213,7 +213,7 @@ final class FixtureCapabilityProfile
     }
 
     /**
-     * @param list<array<string, mixed>> $items
+     * @param list<mixed> $items
      * @param list<string> $included
      * @param array<string, string> $excluded
      * @param list<array{path: string, code: string, message: string}> $errors
