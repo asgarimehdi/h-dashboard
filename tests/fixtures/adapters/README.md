@@ -26,6 +26,7 @@ The command requires both files explicitly:
 php artisan contract-fixtures:prepare \
   --fixture=/path/to/core-mvp-v1.json \
   --laravel-overlay=tests/fixtures/adapters/laravel-current-core-v1.json \
+  --capability-profile=tests/fixtures/adapters/laravel-identity-organization-v1.json \
   --confirm-test-environment
 ```
 
