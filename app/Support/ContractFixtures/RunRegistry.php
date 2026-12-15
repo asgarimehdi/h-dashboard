@@ -120,6 +120,73 @@ class RunRegistry
     }
 
     /**
+     * Record a complete run's resources and aliases in one atomic manifest write.
+     *
+     * This is used by transactional builders: either every exact identity is
+     * published or none are, so a rolled-back database transaction can never
+     * leave a partially populated manifest behind.
+     *
+     * @param  list<array{type: string, id: string|int}>  $resources
+     * @param  array<string, array{type: string, id: string|int}>  $aliases
+     */
+    public function recordRun(string $runId, array $resources, array $aliases): void
+    {
+        $this->mutate($runId, function (array $manifest) use ($resources, $aliases): array {
+            $this->assertPreparing($manifest);
+
+            foreach ($resources as $resource) {
+                $type = $resource['type'];
+                $normalizedId = (string) $resource['id'];
+                $this->assertIdentifier($type, 'resource type');
+
+                if ($normalizedId === '') {
+                    throw new RuntimeException('A fixture resource ID cannot be empty.');
+                }
+
+                foreach ($manifest['resources'] as $existing) {
+                    if ($existing['type'] === $type && (string) $existing['id'] === $normalizedId) {
+                        throw new RuntimeException('This resource is already recorded in the run manifest.');
+                    }
+                }
+
+                $manifest['resources'][] = ['type' => $type, 'id' => $normalizedId];
+            }
+
+            foreach ($aliases as $alias => $target) {
+                $this->assertIdentifier($alias, 'alias');
+                $type = $target['type'];
+                $normalizedId = (string) $target['id'];
+                $this->assertIdentifier($type, 'alias type');
+
+                if ($normalizedId === '') {
+                    throw new RuntimeException('An alias target ID cannot be empty.');
+                }
+
+                if (array_key_exists($alias, $manifest['aliases'])) {
+                    throw new RuntimeException("Alias [{$alias}] is already registered for this run.");
+                }
+
+                $resourceExists = false;
+
+                foreach ($manifest['resources'] as $existing) {
+                    if ($existing['type'] === $type && (string) $existing['id'] === $normalizedId) {
+                        $resourceExists = true;
+                        break;
+                    }
+                }
+
+                if ($resourceExists === false) {
+                    throw new RuntimeException('An alias can only reference a resource recorded in the same run.');
+                }
+
+                $manifest['aliases'][$alias] = ['type' => $type, 'id' => $normalizedId];
+            }
+
+            return $manifest;
+        });
+    }
+
+    /**
      * @return array{type: string, id: string}
      */
     public function resolveAlias(string $runId, string $alias, ?string $expectedType = null): array
@@ -152,6 +219,40 @@ class RunRegistry
     public function markCleanupFailed(string $runId): void
     {
         $this->changeStatus($runId, 'cleaning', 'cleanup_failed');
+    }
+
+    /**
+     * Mark a preparing run as failed.
+     *
+     * When construction rolls back, `$discardRecords` clears every resource and
+     * alias so the failed manifest cannot claim rows that no longer exist. When
+     * the database commit already succeeded, keep the exact identities so a
+     * later cleanup can still address only this run's rows.
+     */
+    public function markFailed(string $runId, bool $discardRecords = true, ?string $failureStage = null): void
+    {
+        $this->mutate($runId, function (array $manifest) use ($discardRecords, $failureStage): array {
+            if ($manifest['status'] !== 'preparing') {
+                throw new RuntimeException("Invalid run status transition from [{$manifest['status']}] to [failed].");
+            }
+
+            if ($discardRecords) {
+                $manifest['resources'] = [];
+                $manifest['aliases'] = [];
+            }
+
+            $manifest['status'] = 'failed';
+
+            if ($failureStage !== null && $failureStage !== '') {
+                if (preg_match('/\A[a-z][a-z0-9_.-]{0,63}\z/D', $failureStage) !== 1) {
+                    throw new RuntimeException('Invalid fixture failure stage identifier.');
+                }
+
+                $manifest['failure_stage'] = $failureStage;
+            }
+
+            return $manifest;
+        });
     }
 
     public function markCleaned(string $runId): void
@@ -297,7 +398,9 @@ class RunRegistry
 
     private function assertIdentifier(string $value, string $label): void
     {
-        if (preg_match('/\A[a-z][a-z0-9_.-]{0,63}\z/D', $value) !== 1) {
+        // Fixture aliases are contract identifiers such as `U_A` or `UNIT_ROOT`;
+        // resource types remain lowercase by convention.
+        if (preg_match('/\A[A-Za-z][A-Za-z0-9_.-]{0,63}\z/D', $value) !== 1) {
             throw new RuntimeException("Invalid {$label} identifier.");
         }
     }
