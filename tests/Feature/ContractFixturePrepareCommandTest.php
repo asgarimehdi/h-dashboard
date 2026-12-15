@@ -3,24 +3,28 @@
 use App\Support\ContractFixtures\IdentityOrganizationFixtureBuilder;
 use App\Support\ContractFixtures\RunRegistry;
 use App\Support\Testing\TestDatabaseResolver;
+use Illuminate\Database\Events\TransactionBeginning;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Tests\TestCase;
 
 uses(TestCase::class, RefreshDatabase::class);
 
 function bindContractFixtureResolverForCommand(
-    string $database = 'h_dashboard_test',
+    ?string $database = null,
     string $driver = 'pgsql',
 ): void {
+    $connection = config('database.connections.'.config('database.default'));
+
     app()->instance(TestDatabaseResolver::class, new TestDatabaseResolver(
         sys_get_temp_dir().'/contract-fixture-no-phpunit-config',
         [
             'DB_CONNECTION' => $driver,
-            'DB_DATABASE' => $database,
-            'DB_HOST' => '127.0.0.1',
-            'DB_PORT' => '5432',
-            'DB_USERNAME' => 'contract_test',
+            'DB_DATABASE' => $database ?? (string) $connection['database'],
+            'DB_HOST' => (string) $connection['host'],
+            'DB_PORT' => (string) $connection['port'],
+            'DB_USERNAME' => (string) $connection['username'],
             'DB_PASSWORD' => 'not-used',
         ],
     ));
@@ -188,7 +192,7 @@ it('creates a run only after fixture and Laravel overlay validation succeed', fu
         ->expectsOutput('Run status: prepared')
         ->expectsOutputToContain('Run ID:')
         ->expectsOutputToContain('Created resources: 8')
-        ->expectsOutputToContain('Created aliases: 7')
+        ->expectsOutputToContain('Created aliases: 8')
         ->assertExitCode(0);
 
     $runs = contractFixtureRunDirectoriesForCommand($this->runStorage);
@@ -198,7 +202,7 @@ it('creates a run only after fixture and Laravel overlay validation succeed', fu
     $manifest = json_decode(file_get_contents($runs[0].'/manifest.json'), true);
     expect($manifest['status'])->toBe('prepared')
         ->and($manifest['resources'])->toHaveCount(8)
-        ->and($manifest['aliases'])->toHaveCount(7);
+        ->and($manifest['aliases'])->toHaveCount(8);
     expect(DB::table('tahsils')->count())->toBe(1)
         ->and(DB::table('estekhdams')->count())->toBe(1)
         ->and(DB::table('radifs')->count())->toBe(1)
@@ -292,9 +296,16 @@ it('rejects an invalid Laravel overlay before creating a run', function () {
 it('builds fixture rows in the dedicated test database through the prepare command', function () {
     bindContractFixtureResolverForCommand();
     $options = featureContractFixtureInputs($this->fixtureStorage);
+    $connection = config('database.connections.'.config('database.default'));
 
     $this->artisan('contract-fixtures:prepare', $options + ['--confirm-test-environment' => true])
-        ->expectsOutputToContain('Resolved target: pgsql://contract_test@127.0.0.1:5432/h_dashboard_test')
+        ->expectsOutputToContain(sprintf(
+            'Resolved target: pgsql://%s@%s:%s/%s',
+            (string) $connection['username'],
+            (string) $connection['host'],
+            (string) $connection['port'],
+            (string) $connection['database'],
+        ))
         ->assertExitCode(0);
 
     expect(contractFixtureRunDirectoriesForCommand($this->runStorage))->toHaveCount(1);
@@ -382,6 +393,109 @@ it('reports an injected build failure and leaves no claimed rows or manifest rec
         ->and(DB::table('persons')->count())->toBe(0)
         ->and(DB::table('units')->count())->toBe(0)
         ->and(DB::table('user_units')->count())->toBe(0);
+});
+
+function contractFixtureCommandMaintenanceConnection(): PDO
+{
+    $connection = config('database.connections.pgsql');
+
+    return new PDO(
+        sprintf(
+            'pgsql:host=%s;port=%s;dbname=postgres',
+            (string) $connection['host'],
+            (string) ($connection['port'] ?? 5432),
+        ),
+        (string) $connection['username'],
+        (string) $connection['password'],
+        [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION],
+    );
+}
+
+it('rejects before any write when phpunit.xml resolves the test database but Laravel is configured for another database', function () {
+    $maintenance = contractFixtureCommandMaintenanceConnection();
+    do {
+        $disallowedDatabase = 'h_dashboard_contract_disallowed_'.bin2hex(random_bytes(4));
+    } while ((function () use ($maintenance, $disallowedDatabase): bool {
+        $statement = $maintenance->prepare('SELECT 1 FROM pg_database WHERE datname = :name');
+        $statement->execute(['name' => $disallowedDatabase]);
+
+        return $statement->fetchColumn() !== false;
+    })());
+
+    $connection = config('database.connections.pgsql');
+    $originalDatabase = (string) $connection['database'];
+    $password = (string) ($connection['password'] ?? '');
+
+    $maintenance->exec('CREATE DATABASE "'.$disallowedDatabase.'"');
+
+    $disallowedPdo = new PDO(
+        sprintf(
+            'pgsql:host=%s;port=%s;dbname=%s',
+            (string) $connection['host'],
+            (string) ($connection['port'] ?? 5432),
+            $disallowedDatabase,
+        ),
+        (string) $connection['username'],
+        $password,
+        [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION],
+    );
+
+    try {
+        $disallowedPdo->exec('CREATE TABLE persons (id bigserial primary key, n_code varchar(10))');
+        $disallowedPdo->exec('CREATE TABLE users (id bigserial primary key, n_code varchar(10))');
+        $disallowedPdo = null;
+
+        // The real phpunit.xml resolves h_dashboard_test, while the runtime
+        // Laravel default connection below points at the disallowed database.
+        app()->instance(TestDatabaseResolver::class, new TestDatabaseResolver(base_path(), []));
+        config([
+            'app.env' => 'testing',
+            'verify.test_database' => 'h_dashboard_test',
+            'database.connections.pgsql.database' => $disallowedDatabase,
+        ]);
+
+        $options = featureContractFixtureInputs($this->fixtureStorage);
+        $events = [];
+        DB::listen(function ($query) use (&$events): void {
+            $events[] = $query->sql;
+        });
+        Event::listen(TransactionBeginning::class, function () use (&$events): void {
+            $events[] = 'transaction-beginning';
+        });
+
+        $secretForAssertion = $password !== '' ? $password : 'contract-fixture-secret-that-must-not-leak';
+
+        $this->artisan('contract-fixtures:prepare', $options + ['--confirm-test-environment' => true])
+            ->expectsOutputToContain('does not match the resolved test database (database)')
+            ->doesntExpectOutputToContain($disallowedDatabase)
+            ->doesntExpectOutputToContain($secretForAssertion)
+            ->assertExitCode(1);
+
+        expect(contractFixtureRunDirectoriesForCommand($this->runStorage))->toBe([])
+            ->and($events)->toBe([]);
+
+        $activeSessions = $maintenance->prepare('SELECT count(*) FROM pg_stat_activity WHERE datname = :name AND pid <> pg_backend_pid()');
+        $activeSessions->execute(['name' => $disallowedDatabase]);
+        expect((int) $activeSessions->fetchColumn())->toBe(0);
+
+        $disallowedPdo = new PDO(
+            sprintf(
+                'pgsql:host=%s;port=%s;dbname=%s',
+                (string) $connection['host'],
+                (string) ($connection['port'] ?? 5432),
+                $disallowedDatabase,
+            ),
+            (string) $connection['username'],
+            $password,
+            [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION],
+        );
+        expect((int) $disallowedPdo->query('SELECT count(*) FROM persons')->fetchColumn())->toBe(0)
+            ->and((int) $disallowedPdo->query('SELECT count(*) FROM users')->fetchColumn())->toBe(0);
+    } finally {
+        $disallowedPdo = null;
+        config(['database.connections.pgsql.database' => $originalDatabase]);
+        $maintenance->exec('DROP DATABASE IF EXISTS "'.$disallowedDatabase.'" WITH (FORCE)');
+    }
 });
 
 it('rejects invalid shared fixture references before creating a run', function () {

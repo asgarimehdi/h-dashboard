@@ -219,7 +219,7 @@ it('builds explicit lookups, ordered units, persons, accounts and memberships wi
         ->and($manifest['resources'])->toBe($result['resources'])
         ->and($manifest['aliases'])->toBe($result['aliases'])
         ->and($manifest['resources'])->toHaveCount(15)
-        ->and($manifest['aliases'])->toHaveCount(13);
+        ->and($manifest['aliases'])->toHaveCount(15);
     expect(array_column($manifest['resources'], 'type'))->toBe([
         'tahsil', 'tahsil', 'estekhdam', 'radif', 'semat',
         'unit', 'unit', 'unit',
@@ -231,6 +231,17 @@ it('builds explicit lookups, ordered units, persons, accounts and memberships wi
     $aliasRegistry = new AliasRegistry($this->runs);
     expect($aliasRegistry->resolve($runId, 'U_A', 'account'))
         ->toBe(['type' => 'account', 'id' => (string) $accountAId]);
+    expect($aliasRegistry->resolve($runId, 'U_MULTI', 'account'))
+        ->toBe(['type' => 'account', 'id' => (string) $accountMultiId]);
+    expect($aliasRegistry->resolve($runId, 'P_U_A', 'person'))
+        ->toBe(['type' => 'person', 'id' => (string) $personA->id]);
+    expect($aliasRegistry->resolve($runId, 'P_U_MULTI', 'person'))
+        ->toBe(['type' => 'person', 'id' => (string) $personMulti->id]);
+    expect($manifest['aliases']['P_U_A'])->toBe(['type' => 'person', 'id' => (string) $personA->id]);
+    expect($this->runs->resolveAlias($runId, 'P_U_A', 'person'))
+        ->toBe(['type' => 'person', 'id' => (string) $personA->id]);
+    expect(fn () => $aliasRegistry->resolve($runId, 'P_U_A', 'account'))
+        ->toThrow(RuntimeException::class, 'expected type [account]');
     expect($aliasRegistry->resolve($runId, 'UNIT_ROOT', 'unit'))
         ->toBe(['type' => 'unit', 'id' => (string) $rootId]);
 
@@ -365,9 +376,99 @@ it('keeps exact committed manifest identities manageable when failure is injecte
     expect($manifest['status'])->toBe('failed')
         ->and($manifest['failure_stage'])->toBe('after_commit')
         ->and($manifest['resources'])->toHaveCount(15)
-        ->and($manifest['aliases'])->toHaveCount(13);
+        ->and($manifest['aliases'])->toHaveCount(15);
     expect(DB::table('users')->count())->toBe(2)
         ->and(DB::table('user_units')->count())->toBe(3);
+});
+
+it('rolls back database rows and clears manifest records when manifest publication fails', function () {
+    $failingRegistry = new class($this->runStorage) extends RunRegistry
+    {
+        public function recordRun(string $runId, array $resources, array $aliases): void
+        {
+            parent::recordRun($runId, $resources, $aliases);
+            throw new RuntimeException('simulated manifest publication failure');
+        }
+    };
+    $builder = new IdentityOrganizationFixtureBuilder($failingRegistry);
+
+    $exception = null;
+
+    try {
+        $builder->prepare(contractBuilderFixture(), contractBuilderOverlay());
+    } catch (ContractFixtureBuildException $caught) {
+        $exception = $caught;
+    }
+
+    expect($exception)->not->toBeNull()
+        ->and($exception->stage)->toBe('before_manifest')
+        ->and($exception->getMessage())->toContain('simulated manifest publication failure');
+
+    $manifest = $failingRegistry->get($exception->runId);
+    expect($manifest['status'])->toBe('failed')
+        ->and($manifest['failure_stage'])->toBe('before_manifest')
+        ->and($manifest['resources'])->toBe([])
+        ->and($manifest['aliases'])->toBe([]);
+
+    foreach (['tahsils', 'estekhdams', 'radifs', 'semats', 'units', 'persons', 'users', 'user_units'] as $table) {
+        expect(DB::table($table)->count())->toBe(0, "Table [{$table}] was not rolled back after manifest failure.");
+    }
+});
+
+it('rejects a runtime connection that does not match the resolved test database before creating a run', function () {
+    $originalDatabase = config('database.connections.pgsql.database');
+    config(['database.connections.pgsql.database' => 'h_dashboard']);
+
+    try {
+        expect(fn () => (new IdentityOrganizationFixtureBuilder($this->runs))
+            ->prepare(contractBuilderFixture(), contractBuilderOverlay()))
+            ->toThrow(RuntimeException::class, 'does not match the resolved test database (database)');
+    } finally {
+        config(['database.connections.pgsql.database' => $originalDatabase]);
+    }
+
+    expect(contractBuilderRunDirectories($this->runStorage))->toBe([]);
+    foreach (['tahsils', 'estekhdams', 'radifs', 'semats', 'units', 'persons', 'users', 'user_units'] as $table) {
+        expect(DB::table($table)->count())->toBe(0);
+    }
+});
+
+it('stops before the transaction when the default connection changes after the first preflight', function () {
+    $originalDatabase = config('database.connections.pgsql.database');
+    $registry = new class($this->runStorage) extends RunRegistry
+    {
+        public function create(): array
+        {
+            config(['database.connections.pgsql.database' => 'h_dashboard']);
+
+            return parent::create();
+        }
+    };
+    $builder = new IdentityOrganizationFixtureBuilder($registry);
+
+    $exception = null;
+
+    try {
+        $builder->prepare(contractBuilderFixture(), contractBuilderOverlay());
+    } catch (ContractFixtureBuildException $caught) {
+        $exception = $caught;
+    } finally {
+        config(['database.connections.pgsql.database' => $originalDatabase]);
+    }
+
+    expect($exception)->not->toBeNull()
+        ->and($exception->stage)->toBe('connection_preflight')
+        ->and($exception->getMessage())->toContain('does not match the resolved test database (database)');
+
+    $manifest = $registry->get($exception->runId);
+    expect($manifest['status'])->toBe('failed')
+        ->and($manifest['failure_stage'])->toBe('connection_preflight')
+        ->and($manifest['resources'])->toBe([])
+        ->and($manifest['aliases'])->toBe([]);
+
+    foreach (['tahsils', 'estekhdams', 'radifs', 'semats', 'units', 'persons', 'users', 'user_units'] as $table) {
+        expect(DB::table($table)->count())->toBe(0);
+    }
 });
 
 it('rejects unsupported or invalid build plans before creating any run or database rows', function (string $case, string $message) {
@@ -389,6 +490,7 @@ it('rejects unsupported or invalid build plans before creating any run or databa
         'duplicate_n_code' => $overlay['accounts'][1]['n_code'] = '9900000101',
         'unit_cycle' => $fixture['aliases']['units'][1]['parent'] = 'UNIT_GRANDCHILD',
         'duplicate_lookup_alias' => $overlay['lookups']['estekhdams'][0]['alias'] = 'TAHSIL_TEST',
+        'person_alias_collision' => $overlay['lookups']['tahsils'][0]['alias'] = 'P_U_A',
         'duplicate_unit_alias' => $fixture['aliases']['units'][] = ['alias' => 'UNIT_ROOT', 'parent' => null, 'active' => true],
         'duplicate_membership_alias' => $fixture['aliases']['memberships'][] = [
             'alias' => 'M_A', 'account' => 'U_A', 'unit' => 'UNIT_ROOT', 'primary' => false,
@@ -419,6 +521,7 @@ it('rejects unsupported or invalid build plans before creating any run or databa
     'duplicate synthetic n_code' => ['duplicate_n_code', 'duplicated in the build plan'],
     'unit cycle' => ['unit_cycle', 'hierarchy contains a cycle'],
     'duplicate lookup alias across tables' => ['duplicate_lookup_alias', 'duplicated across the fixture slice'],
+    'person alias collides across fixture slice' => ['person_alias_collision', 'Alias [P_U_A] is duplicated across the fixture slice'],
     'duplicate unit alias' => ['duplicate_unit_alias', 'Fixture unit alias [UNIT_ROOT] is duplicated'],
     'duplicate membership alias' => ['duplicate_membership_alias', 'Fixture membership alias [M_A] is duplicated'],
     'missing lookup reference' => ['missing_lookup_reference', 'references an undeclared tahsils alias'],

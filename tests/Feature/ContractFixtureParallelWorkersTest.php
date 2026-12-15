@@ -278,11 +278,13 @@ it('runs concurrent builders against separate worker databases with isolated man
             ->and($manifestTwo['status'])->toBe('prepared')
             ->and($manifestOne['resources'])->toHaveCount(8)
             ->and($manifestTwo['resources'])->toHaveCount(8)
-            ->and($manifestOne['aliases'])->toHaveCount(7)
-            ->and($manifestTwo['aliases'])->toHaveCount(7)
+            ->and($manifestOne['aliases'])->toHaveCount(8)
+            ->and($manifestTwo['aliases'])->toHaveCount(8)
             ->and($manifestOne['aliases'])->toHaveKey('U_WORKER_1')
+            ->and($manifestOne['aliases'])->toHaveKey('P_U_WORKER_1')
             ->and($manifestOne['aliases'])->not->toHaveKey('U_WORKER_2')
             ->and($manifestTwo['aliases'])->toHaveKey('U_WORKER_2')
+            ->and($manifestTwo['aliases'])->toHaveKey('P_U_WORKER_2')
             ->and($manifestTwo['aliases'])->not->toHaveKey('U_WORKER_1');
 
         $workerOnePersons = parallelWorkerQuery($workerOneDatabase, 'SELECT n_code FROM persons');
@@ -299,6 +301,12 @@ it('runs concurrent builders against separate worker databases with isolated man
                 ->and($accounts[0]['n_code'])->toBe($nCode)
                 ->and($accounts[0]['n_code'])->not->toBe($otherNCode)
                 ->and((string) $accounts[0]['id'])->toBe($manifest['aliases'][$accountAlias]['id']);
+
+            $persons = parallelWorkerQuery($database, 'SELECT id FROM persons');
+            expect($persons)->toHaveCount(1)
+                ->and((string) $persons[0]['id'])->toBe($manifest['aliases']['P_'.$accountAlias]['id'])
+                ->and($manifest['aliases']['P_'.$accountAlias]['type'])->toBe('person')
+                ->and($manifest['aliases'][$accountAlias]['type'])->toBe('account');
 
             $units = parallelWorkerQuery($database, 'SELECT id FROM units');
             expect($units)->toHaveCount(1)

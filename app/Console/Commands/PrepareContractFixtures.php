@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Support\ContractFixtures\ContractFixtureBuildException;
+use App\Support\ContractFixtures\DatabaseConnectionPreflight;
 use App\Support\ContractFixtures\EnvironmentGuard;
 use App\Support\ContractFixtures\FixtureCapabilityProfile;
 use App\Support\ContractFixtures\FixtureValidator;
@@ -31,12 +32,14 @@ class PrepareContractFixtures extends Command
         ?LaravelOverlayValidator $overlayValidator = null,
         ?FixtureCapabilityProfile $capabilityProfile = null,
         ?IdentityOrganizationFixtureBuilder $builder = null,
+        ?DatabaseConnectionPreflight $connectionPreflight = null,
     ): int {
         $resolver ??= TestDatabaseResolver::forCurrentProcess();
         $guard ??= new EnvironmentGuard;
         $fixtureValidator ??= new FixtureValidator;
         $overlayValidator ??= new LaravelOverlayValidator;
         $capabilityProfile ??= new FixtureCapabilityProfile;
+        $connectionPreflight ??= app(DatabaseConnectionPreflight::class);
 
         try {
             $database = $resolver->resolve();
@@ -146,7 +149,8 @@ class PrepareContractFixtures extends Command
         }
 
         try {
-            $result = $builder->prepare($projection['fixture'], $projection['overlay']);
+            $connectionPreflight->assertMatches($database);
+            $result = $builder->prepare($projection['fixture'], $projection['overlay'], $database);
         } catch (ContractFixtureBuildException $exception) {
             $this->error($exception->getMessage());
             $this->line('Failed Run ID: '.$exception->runId);

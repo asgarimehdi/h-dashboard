@@ -71,6 +71,37 @@ it('rejects aliases with an unexpected resource type', function () {
         ->toThrow(RuntimeException::class, 'expected type [unit]');
 });
 
+it('keeps person aliases distinct from account aliases and rejects duplicate or mistyped person aliases', function () {
+    $manifest = $this->runs->create();
+    $runId = $manifest['run_id'];
+    $this->runs->recordRun($runId, [
+        ['type' => 'person', 'id' => 'person-7'],
+        ['type' => 'account', 'id' => 'user-9'],
+    ], [
+        'P_U_A' => ['type' => 'person', 'id' => 'person-7'],
+        'U_A' => ['type' => 'account', 'id' => 'user-9'],
+    ]);
+
+    expect($this->aliases->resolve($runId, 'P_U_A', 'person'))
+        ->toBe(['type' => 'person', 'id' => 'person-7'])
+        ->and($this->aliases->resolve($runId, 'U_A', 'account'))
+        ->toBe(['type' => 'account', 'id' => 'user-9']);
+    expect(fn () => $this->aliases->resolve($runId, 'P_U_A', 'account'))
+        ->toThrow(RuntimeException::class, 'expected type [account]');
+
+    $secondRun = $this->runs->create();
+    $secondRunId = $secondRun['run_id'];
+    $this->runs->recordResource($secondRunId, 'person', 'person-7');
+    $this->aliases->register($secondRunId, 'P_U_A', 'person', 'person-7');
+
+    expect(fn () => $this->aliases->register($secondRunId, 'P_U_A', 'person', 'person-7'))
+        ->toThrow(RuntimeException::class, 'already registered');
+    expect(fn () => $this->aliases->register($secondRunId, 'P_OUT', 'person', 'person-999'))
+        ->toThrow(RuntimeException::class, 'same run');
+    expect(fn () => $this->aliases->resolve($secondRunId, 'P_U_A', 'account'))
+        ->toThrow(RuntimeException::class, 'expected type [account]');
+});
+
 it('does not allow a run identifier to escape the registry directory', function () {
     expect(fn () => $this->runs->get('../outside'))
         ->toThrow(RuntimeException::class, 'Invalid contract-fixture run ID.');

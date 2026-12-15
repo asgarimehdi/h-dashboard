@@ -9,7 +9,10 @@ use App\Models\Semat;
 use App\Models\Tahsil;
 use App\Models\Unit;
 use App\Models\User;
+use App\Support\Testing\ResolvedTestDatabase;
+use App\Support\Testing\TestDatabaseResolver;
 use Closure;
+use Illuminate\Database\DatabaseManager;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
 use Throwable;
@@ -49,6 +52,7 @@ final class IdentityOrganizationFixtureBuilder
     public function __construct(
         private readonly RunRegistry $runs,
         private readonly ?Closure $failureInjector = null,
+        private readonly ?DatabaseConnectionPreflight $connectionPreflight = null,
     ) {}
 
     /**
@@ -62,9 +66,15 @@ final class IdentityOrganizationFixtureBuilder
      *     manifest: array<string, mixed>
      * }
      */
-    public function prepare(array $fixture, array $overlay): array
+    public function prepare(array $fixture, array $overlay, ?ResolvedTestDatabase $expectedDatabase = null): array
     {
         $plan = $this->plan($fixture, $overlay);
+        $resolvedDatabase = $expectedDatabase ?? TestDatabaseResolver::forCurrentProcess()->resolve();
+        $preflight = $this->connectionPreflight ?? new DatabaseConnectionPreflight(app(DatabaseManager::class));
+
+        // Fail before creating a run directory or opening a transaction when
+        // the actual Laravel connection is not the resolved test database.
+        $preflight->assertMatches($resolvedDatabase);
 
         $run = $this->runs->create();
         $runId = (string) $run['run_id'];
@@ -77,6 +87,12 @@ final class IdentityOrganizationFixtureBuilder
         $aliases = [];
 
         try {
+            // Re-check immediately before the transaction so a connection
+            // switch after the first preflight cannot redirect the write.
+            $stage = 'connection_preflight';
+            $preflight->assertMatches($resolvedDatabase);
+
+            $stage = 'collision_check';
             DB::transaction(function () use ($plan, $runId, &$resources, &$aliases, &$stage): void {
                 // Read-only collision check happens before the first write.
                 // Existing fixture rows are never silently reused.
@@ -137,6 +153,7 @@ final class IdentityOrganizationFixtureBuilder
                     $personIds[$account['alias']] = $personId;
                     $personNCodes[$account['alias']] = (string) $createdPerson->n_code;
                     $resources[] = ['type' => 'person', 'id' => (string) $personId];
+                    $aliases[$account['person_alias']] = ['type' => 'person', 'id' => (string) $personId];
                 }
                 $stage = 'after_persons';
                 $this->trigger($stage);
@@ -250,7 +267,7 @@ final class IdentityOrganizationFixtureBuilder
     }
 
     /**
-     * @param  list<array{alias: string, n_code: string, f_name: string, l_name: string, tahsil: string, estekhdam: string, radif: string, semat: string, person_unit: string}>  $accounts
+     * @param  list<array{alias: string, person_alias: string, n_code: string, f_name: string, l_name: string, tahsil: string, estekhdam: string, radif: string, semat: string, person_unit: string}>  $accounts
      */
     private function assertNoCollisions(array $accounts): void
     {
@@ -280,7 +297,7 @@ final class IdentityOrganizationFixtureBuilder
      * @return array{
      *     lookups: list<array{table: string, type: string, alias: string, name: string}>,
      *     units: list<array{alias: string, parent: ?string, active: bool}>,
-     *     accounts: list<array{alias: string, n_code: string, f_name: string, l_name: string, tahsil: string, estekhdam: string, radif: string, semat: string, person_unit: string}>,
+     *     accounts: list<array{alias: string, person_alias: string, n_code: string, f_name: string, l_name: string, tahsil: string, estekhdam: string, radif: string, semat: string, person_unit: string}>,
      *     memberships: list<array{alias: string, account: string, unit: string, primary: bool}>
      * }
      */
@@ -455,7 +472,7 @@ final class IdentityOrganizationFixtureBuilder
      * @param  array<string, array<string, true>>  $lookupAliases
      * @param  array<string, true>  $unitAliases
      * @param  array<string, true>  $seenAliases
-     * @return list<array{alias: string, n_code: string, f_name: string, l_name: string, tahsil: string, estekhdam: string, radif: string, semat: string, person_unit: string}>
+     * @return list<array{alias: string, person_alias: string, n_code: string, f_name: string, l_name: string, tahsil: string, estekhdam: string, radif: string, semat: string, person_unit: string}>
      */
     private function planAccounts(
         array $aliases,
@@ -509,6 +526,8 @@ final class IdentityOrganizationFixtureBuilder
             }
 
             $this->claimAlias($accountAlias, 'account', $seenAliases);
+            $personAlias = 'P_'.$accountAlias;
+            $this->claimAlias($personAlias, 'person', $seenAliases);
             $seenAccounts[$accountAlias] = true;
 
             if (($account['state'] ?? null) !== 'active') {
@@ -555,6 +574,7 @@ final class IdentityOrganizationFixtureBuilder
 
             $planned[] = [
                 'alias' => $accountAlias,
+                'person_alias' => $personAlias,
                 'n_code' => $nCode,
                 'f_name' => $fName,
                 'l_name' => $lName,

@@ -34,6 +34,8 @@ The command runs the environment/database guard first, then refuses to create a 
 
 Validation, environment guard, database resolver, and capability profile projection all complete before the Builder is invoked. The guard accepts only `APP_ENV=testing`, an explicit `--confirm-test-environment`, PostgreSQL, and the configured test database or its PHPUnit parallel worker database name. It is fail-closed.
 
+Before creating a Run or opening a transaction, the connection preflight compares the actual Laravel default connection (configured identity and live PostgreSQL `current_database()`/`current_user`) with the database resolved by `TestDatabaseResolver`. A mismatch, non-PostgreSQL connection, or incomplete configuration fails closed before any write, and error output never includes connection values or credentials.
+
 ## Identity and Organization capability profile
 
 Use `laravel-identity-organization-v1.json` with the shared fixture and Person overlay. It is an explicit projection, not a change to the shared contract fixture.
@@ -68,7 +70,7 @@ The current command now performs the identity-organization-v1 build:
 - Creates fixture Units in parent-before-child order.
 - Creates Person rows before User rows, preserving `users.n_code -> persons.n_code`.
 - Creates selected Memberships, using `User::setPrimaryUnit()` for primary memberships and never inserting a primary pivot row directly.
-- Records only the exact resource types/IDs and alias mappings created by that Run in its private manifest.
+- Records only the exact resource types/IDs and alias mappings created by that Run in its private manifest. Each Person receives a stable `person` alias derived from its Account alias as `P_<account_alias>`, independent of the Account alias that continues to target the User row.
 
 Construction runs inside one PostgreSQL transaction. The complete resource/alias set is written to the manifest atomically while the transaction is open. A failure before commit rolls the database back and marks the Run `failed` with cleared resource/alias records; a failure injected after commit leaves the exact committed identities recorded on the failed manifest so a later cleanup can address only those rows. No secrets, tokens, raw passwords, or password hashes are written to the fixture or manifest.
 

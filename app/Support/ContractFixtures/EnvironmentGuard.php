@@ -27,6 +27,16 @@ class EnvironmentGuard
             throw new RuntimeException('Contract fixtures are only allowed when APP_ENV is exactly testing.');
         }
 
+        $this->assertDatabaseTarget($database, $expectedDatabase);
+    }
+
+    /**
+     * Validate the resolved target itself, independent of the caller's
+     * confirmation/environment checks. The connection preflight reuses this
+     * so the database-name allowlist has one definition.
+     */
+    public function assertDatabaseTarget(ResolvedTestDatabase $database, string $expectedDatabase): void
+    {
         if ($expectedDatabase === '') {
             throw new RuntimeException('The expected test database name is not configured.');
         }
