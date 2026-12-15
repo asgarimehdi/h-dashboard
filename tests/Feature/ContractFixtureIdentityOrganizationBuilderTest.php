@@ -6,8 +6,12 @@ use App\Support\ContractFixtures\AliasRegistry;
 use App\Support\ContractFixtures\ContractFixtureBuildException;
 use App\Support\ContractFixtures\IdentityOrganizationFixtureBuilder;
 use App\Support\ContractFixtures\RunRegistry;
+use App\Support\Testing\TestDatabaseResolver;
+use Illuminate\Database\Events\TransactionBeginning;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
+use Tests\Support\EphemeralPostgresServer;
 use Tests\TestCase;
 
 uses(TestCase::class, RefreshDatabase::class);
@@ -469,6 +473,54 @@ it('stops before the transaction when the default connection changes after the f
     foreach (['tahsils', 'estekhdams', 'radifs', 'semats', 'units', 'persons', 'users', 'user_units'] as $table) {
         expect(DB::table($table)->count())->toBe(0);
     }
+});
+
+it('fails before creating a run, writing or opening a transaction when the live server identity differs', function () {
+    $resolved = TestDatabaseResolver::forCurrentProcess()->resolve();
+    $server = EphemeralPostgresServer::shared();
+    $server->ensureDatabase($resolved->database, $resolved->username, $resolved->password);
+    $foreignPdo = $server->connection($resolved->database, $resolved->username, $resolved->password);
+
+    $originalDefault = config('database.default');
+    $configuration = config('database.connections.pgsql');
+    $events = [];
+
+    Event::listen(TransactionBeginning::class, function () use (&$events): void {
+        $events[] = 'transaction-beginning';
+    });
+    DB::listen(function ($query) use (&$events): void {
+        $events[] = $query->sql;
+    });
+
+    try {
+        config([
+            'database.connections.contract_foreign_server' => $configuration,
+            'database.default' => 'contract_foreign_server',
+        ]);
+        $connection = DB::connection('contract_foreign_server');
+        $connection->setPdo($foreignPdo);
+
+        expect(fn () => (new IdentityOrganizationFixtureBuilder($this->runs))
+            ->prepare(contractBuilderFixture(), contractBuilderOverlay(), $resolved))
+            ->toThrow(RuntimeException::class, '(server');
+
+        expect($connection->transactionLevel())->toBe(0);
+    } finally {
+        DB::purge('contract_foreign_server');
+        config([
+            'database.default' => $originalDefault,
+            'database.connections.contract_foreign_server' => null,
+        ]);
+    }
+
+    $writes = array_values(array_filter(
+        $events,
+        static fn (string $event): bool => preg_match('/\A\s*(insert|update|delete|create|alter|drop|truncate)\b/i', $event) === 1,
+    ));
+
+    expect($writes)->toBe([])
+        ->and($events)->not->toContain('transaction-beginning')
+        ->and(contractBuilderRunDirectories($this->runStorage))->toBe([]);
 });
 
 it('rejects unsupported or invalid build plans before creating any run or database rows', function (string $case, string $message) {

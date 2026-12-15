@@ -25,7 +25,9 @@ function bindContractFixtureResolverForCommand(
             'DB_HOST' => (string) $connection['host'],
             'DB_PORT' => (string) $connection['port'],
             'DB_USERNAME' => (string) $connection['username'],
-            'DB_PASSWORD' => 'not-used',
+            // The preflight opens its own connection to the resolved target, so
+            // the resolver must expose the credential that actually works.
+            'DB_PASSWORD' => (string) ($connection['password'] ?? ''),
         ],
     ));
 }
