@@ -16,6 +16,7 @@ use App\Rules\StrictInteger;
 use App\Rules\TicketTargetUnit;
 use App\Services\AccessService;
 use App\Services\ActivityLogService;
+use App\Services\NotificationService;
 use App\Services\TicketTransitionFailure;
 use App\Services\TicketTransitionService;
 use App\Support\ActorLabel;
@@ -366,28 +367,43 @@ class TicketController extends Controller
                     'status' => 'created',
                 ]);
 
-                if ($storedFiles !== []) {
-                    // #2140: mirror the web create form — files sent WITH the
-                    // ticket belong to the `created` activity, never
-                    // `activity_id = null`.
-                    $activity = $ticket->activities()->create([
-                        'user_id' => $request->user()->id,
-                        'action' => 'created',
-                        'description' => 'تیکت ایجاد شد و به واحد '.$ticket->unit->name.' اختصاص یافت.',
-                        'to_unit_id' => $ticket->unit_id,
-                        'is_internal' => false,
-                    ]);
+                // #2140: mirror the web create form — files sent WITH the
+                // ticket belong to the `created` activity, never
+                // `activity_id = null`. #2242: the activity is unconditional,
+                // so an attachment-less API ticket still starts its timeline.
+                $activity = $ticket->activities()->create([
+                    'user_id' => $request->user()->id,
+                    'action' => 'created',
+                    'description' => 'تیکت ایجاد شد و به واحد '.$ticket->unit->name.' اختصاص یافت.',
+                    'to_unit_id' => $ticket->unit_id,
+                    'is_internal' => false,
+                ]);
 
-                    foreach ($storedFiles as $stored) {
-                        $ticket->attachments()->create([
-                            'user_id' => $request->user()->id,
-                            'activity_id' => $activity->id,
-                            'file_path' => $stored['path'],
-                            'file_name' => $stored['file_name'],
-                            'file_size' => $stored['file_size'],
-                        ]);
-                    }
+                foreach ($storedFiles as $stored) {
+                    $ticket->attachments()->create([
+                        'user_id' => $request->user()->id,
+                        'activity_id' => $activity->id,
+                        'file_path' => $stored['path'],
+                        'file_name' => $stored['file_name'],
+                        'file_size' => $stored['file_size'],
+                    ]);
                 }
+
+                // #2242: mirror the web create path inside the transaction —
+                // a failed notification fan-out must roll the ticket back
+                // instead of leaving it created silently (#818/#2143).
+                ActivityLogService::created(
+                    $ticket,
+                    "ایجاد تیکت {$ticket->ticket_code} به واحد ".$ticket->unit->name
+                );
+
+                NotificationService::notifyUnit(
+                    $ticket->unit_id,
+                    'ticket_created',
+                    'تیکت جدید دریافت شد',
+                    "تیکت #{$ticket->ticket_code} با موضوع: {$ticket->subject}",
+                    '/tickets/inbox'
+                );
 
                 return $ticket;
             });
