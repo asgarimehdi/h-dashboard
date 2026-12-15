@@ -498,6 +498,14 @@ final class FixtureValidator
             new DateTimeImmutable($value, new DateTimeZone('UTC'));
         } catch (Throwable) {
             $this->error($path, 'datetime_invalid', 'Datetime value is not valid.');
+
+            return;
+        }
+
+        $lastErrors = DateTimeImmutable::getLastErrors();
+
+        if (is_array($lastErrors) && ($lastErrors['warning_count'] > 0 || $lastErrors['error_count'] > 0)) {
+            $this->error($path, 'datetime_invalid', 'Datetime value is not valid.');
         }
     }
 

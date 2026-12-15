@@ -91,6 +91,47 @@ it('rejects malformed ISO-8601 timestamps', function () {
         ->and(collect($result['errors'])->pluck('code'))->toContain('datetime_format');
 });
 
+it('rejects a calendar date that does not exist in the fixture clock', function () {
+    $fixture = validContractFixture();
+    $fixture['clock'] = '2026-02-31T10:00:00Z';
+
+    $result = (new FixtureValidator)->validate($fixture);
+
+    expect($result['valid'])->toBeFalse()
+        ->and($result['errors'])->toContain([
+            'path' => '/clock',
+            'code' => 'datetime_invalid',
+            'message' => 'Datetime value is not valid.',
+        ]);
+});
+
+it('rejects a calendar date that does not exist in a nullable membership boundary', function () {
+    $fixture = validContractFixture();
+    $fixture['aliases']['memberships'][0]['valid_from'] = '2026-02-31T10:00:00Z';
+    $fixture['aliases']['memberships'][0]['valid_until'] = null;
+
+    $result = (new FixtureValidator)->validate($fixture);
+
+    expect($result['valid'])->toBeFalse()
+        ->and($result['errors'])->toContain([
+            'path' => '/aliases/memberships/0/valid_from',
+            'code' => 'datetime_invalid',
+            'message' => 'Datetime value is not valid.',
+        ]);
+});
+
+it('accepts a real leap day and a null nullable boundary', function () {
+    $fixture = validContractFixture();
+    $fixture['clock'] = '2024-02-29T10:00:00Z';
+    $fixture['aliases']['memberships'][0]['valid_from'] = '2024-02-29T00:00:00Z';
+    $fixture['aliases']['memberships'][0]['valid_until'] = null;
+
+    $result = (new FixtureValidator)->validate($fixture);
+
+    expect($result['valid'])->toBeTrue()
+        ->and($result['errors'])->toBe([]);
+});
+
 it('rejects a validity end earlier than its start', function () {
     $fixture = validContractFixture();
     $fixture['aliases']['memberships'][0]['valid_until'] = '2025-12-31T23:59:59Z';
