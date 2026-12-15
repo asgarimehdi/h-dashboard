@@ -55,7 +55,7 @@ class PrepareContractFixtures extends Command
         }
 
         $fixtureResult = $fixtureValidator->validateJson($fixtureJson);
-        if ($fixtureResult ['valid'] === false) {
+        if ($fixtureResult['valid'] === false) {
             $this->error('Contract fixture validation failed; no run was created.');
             $this->renderIssues($fixtureResult['errors']);
 
@@ -76,7 +76,7 @@ class PrepareContractFixtures extends Command
         }
 
         $overlayResult = $overlayValidator->validateJson($overlayJson, $fixture);
-        if ($overlayResult ['valid'] === false) {
+        if ($overlayResult['valid'] === false) {
             $this->error('Laravel overlay validation failed; no run was created.');
             $this->renderIssues($overlayResult['errors']);
 
@@ -104,7 +104,7 @@ class PrepareContractFixtures extends Command
         }
 
         $projection = $capabilityProfile->project($fixture, $overlay, $profile);
-        if ($projection ['valid'] === false) {
+        if ($projection['valid'] === false) {
             $this->error('Capability profile validation failed; no run was created.');
             $this->renderIssues($projection['errors']);
 
@@ -112,7 +112,7 @@ class PrepareContractFixtures extends Command
         }
 
         $projectedFixtureResult = $fixtureValidator->validate($projection['fixture']);
-        if ($projectedFixtureResult ['valid'] === false || $projectedFixtureResult['unsupported'] !== []) {
+        if ($projectedFixtureResult['valid'] === false || $projectedFixtureResult['unsupported'] !== []) {
             $this->error('Projected adapter fixture is invalid or still requests unsupported capabilities; no run was created.');
             $this->renderIssues($projectedFixtureResult['errors']);
             $this->renderIssues($projectedFixtureResult['unsupported']);
@@ -121,7 +121,7 @@ class PrepareContractFixtures extends Command
         }
 
         $projectedOverlayResult = $overlayValidator->validate($projection['overlay'], $projection['fixture']);
-        if ($projectedOverlayResult ['valid'] === false) {
+        if ($projectedOverlayResult['valid'] === false) {
             $this->error('Projected Laravel overlay is invalid; no run was created.');
             $this->renderIssues($projectedOverlayResult['errors']);
 
