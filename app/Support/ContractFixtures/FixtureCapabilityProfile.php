@@ -42,6 +42,7 @@ final class FixtureCapabilityProfile
         $aliases = $fixture['aliases'] ?? [];
         if (is_array($aliases) === false) {
             $errors[] = $this->issue('/aliases', 'fixture_aliases', 'Shared fixture aliases must be an object.');
+
             return $this->result($errors);
         }
 
@@ -90,6 +91,7 @@ final class FixtureCapabilityProfile
                 foreach (($aliases['accounts'] ?? []) as $index => $account) {
                     if (($account[$field] ?? []) !== []) {
                         $errors[] = $this->issue('/ignored_account_fields/'.$field, 'unsupported_account_field', 'Non-empty account field is not supported by this adapter slice.');
+
                         break;
                     }
                 }
@@ -97,6 +99,7 @@ final class FixtureCapabilityProfile
         }
 
         if ($errors !== []) {
+
             return $this->result($errors);
         }
 
@@ -179,6 +182,7 @@ final class FixtureCapabilityProfile
         $value = $profile[$key] ?? null;
         if (is_array($value) === false || array_is_list($value) === false || array_filter($value, 'is_string') !== $value) {
             $errors[] = $this->issue('/'.$key, 'string_list', 'Expected a list of aliases.');
+
             return [];
         }
 
@@ -199,12 +203,14 @@ final class FixtureCapabilityProfile
         $value = $profile[$key] ?? null;
         if (is_array($value) === false) {
             $errors[] = $this->issue('/'.$key, 'reason_map', 'Expected an object mapping aliases or fields to non-empty reasons.');
+
             return [];
         }
 
         foreach ($value as $alias => $reason) {
             if (is_string($alias) === false || $alias === '' || is_string($reason) === false || trim($reason) === '') {
                 $errors[] = $this->issue('/'.$key, 'reason_required', 'Every exclusion must have a non-empty reason.');
+
                 return [];
             }
         }
