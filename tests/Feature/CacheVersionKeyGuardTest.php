@@ -71,6 +71,10 @@ final class CacheVersionKeyGuardTest extends TestCase
             'groups' => ['version-literal'],
             'reason' => 'کلید «app_version» در طرح‌وارهٔ مانیفست بک‌آپ، نامِ ثابتِ یک فیلد است نه کلید نسخهٔ کش.',
         ],
+        'app/Support/ContractFixtures/ContractFixtureManifestValidator.php' => [
+            'groups' => ['version-literal'],
+            'reason' => 'schema_version فیلد ثابت طرح‌وارهٔ manifest قرارداد است (نوشته‌شده توسط RunRegistry) و کلید کش محسوب نمی‌شود.',
+        ],
         'app/Support/ContractFixtures/FixtureCapabilityProfile.php' => [
             'groups' => ['version-literal'],
             'reason' => 'schema_version فیلد ثابت قرارداد پروفایل است و کلید کش محسوب نمی‌شود.',
