@@ -1,0 +1,109 @@
+{
+  "schema_version": "1.0.0",
+  "adapter": "laravel-current-core",
+  "lookups": {
+    "tahsils": [
+      {
+        "alias": "TAHSIL_TEST",
+        "name": "Contract Test Education"
+      }
+    ],
+    "estekhdams": [
+      {
+        "alias": "ESTEKHDAM_TEST",
+        "name": "Contract Test Employment"
+      }
+    ],
+    "radifs": [
+      {
+        "alias": "RADIF_TEST",
+        "name": "Contract Test Grade"
+      }
+    ],
+    "semats": [
+      {
+        "alias": "SEMAT_TEST",
+        "name": "Contract Test Position"
+      }
+    ]
+  },
+  "accounts": [
+    {
+      "account": "U_ADMIN",
+      "n_code": "9900000001",
+      "f_name": "Contract",
+      "l_name": "Admin",
+      "tahsil": "TAHSIL_TEST",
+      "estekhdam": "ESTEKHDAM_TEST",
+      "radif": "RADIF_TEST",
+      "semat": "SEMAT_TEST",
+      "person_unit": "UNIT_ROOT"
+    },
+    {
+      "account": "U_A",
+      "n_code": "9900000002",
+      "f_name": "Contract",
+      "l_name": "User A",
+      "tahsil": "TAHSIL_TEST",
+      "estekhdam": "ESTEKHDAM_TEST",
+      "radif": "RADIF_TEST",
+      "semat": "SEMAT_TEST",
+      "person_unit": "UNIT_A"
+    },
+    {
+      "account": "U_B",
+      "n_code": "9900000003",
+      "f_name": "Contract",
+      "l_name": "User B",
+      "tahsil": "TAHSIL_TEST",
+      "estekhdam": "ESTEKHDAM_TEST",
+      "radif": "RADIF_TEST",
+      "semat": "SEMAT_TEST",
+      "person_unit": "UNIT_B"
+    },
+    {
+      "account": "U_MULTI",
+      "n_code": "9900000004",
+      "f_name": "Contract",
+      "l_name": "Multi Unit",
+      "tahsil": "TAHSIL_TEST",
+      "estekhdam": "ESTEKHDAM_TEST",
+      "radif": "RADIF_TEST",
+      "semat": "SEMAT_TEST",
+      "person_unit": "UNIT_A"
+    },
+    {
+      "account": "U_NO_SCOPE",
+      "n_code": "9900000005",
+      "f_name": "Contract",
+      "l_name": "No Scope",
+      "tahsil": "TAHSIL_TEST",
+      "estekhdam": "ESTEKHDAM_TEST",
+      "radif": "RADIF_TEST",
+      "semat": "SEMAT_TEST",
+      "person_unit": "UNIT_ROOT"
+    },
+    {
+      "account": "U_DISABLED",
+      "n_code": "9900000006",
+      "f_name": "Contract",
+      "l_name": "Disabled",
+      "tahsil": "TAHSIL_TEST",
+      "estekhdam": "ESTEKHDAM_TEST",
+      "radif": "RADIF_TEST",
+      "semat": "SEMAT_TEST",
+      "person_unit": "UNIT_A"
+    },
+    {
+      "account": "U_DELEGATE",
+      "n_code": "9900000007",
+      "f_name": "Contract",
+      "l_name": "Delegate",
+      "tahsil": "TAHSIL_TEST",
+      "estekhdam": "ESTEKHDAM_TEST",
+      "radif": "RADIF_TEST",
+      "semat": "SEMAT_TEST",
+      "person_unit": "UNIT_A"
+    }
+  ]
+}

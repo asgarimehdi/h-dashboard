@@ -37,7 +37,32 @@ expect()->extend('toBeOne', function () {
 |--------------------------------------------------------------------------
 */
 
-function something()
+function validContractFixture(): array
 {
-    // ..
+    return [
+        'schema_version' => '1.0.0',
+        'suite' => 'h-dashboard-contract-tests',
+        'fixture_set' => 'core-mvp',
+        'clock' => '2026-12-14T10:00:00Z',
+        'aliases' => [
+            'accounts' => [
+                ['alias' => 'U_A', 'state' => 'active', 'memberships' => ['M_A'], 'roles' => ['ROLE_READER']],
+            ],
+            'units' => [
+                ['alias' => 'UNIT_ROOT', 'parent' => null, 'active' => true],
+                ['alias' => 'UNIT_CHILD', 'parent' => 'UNIT_ROOT', 'active' => true],
+            ],
+            'memberships' => [
+                ['alias' => 'M_A', 'account' => 'U_A', 'unit' => 'UNIT_CHILD', 'primary' => true,
+                    'valid_from' => '2026-01-01T00:00:00Z', 'valid_until' => null],
+            ],
+            'roles' => [
+                ['alias' => 'ROLE_READER', 'permissions' => ['record.read']],
+            ],
+            'grants' => [],
+            'records' => [],
+            'workflow_definitions' => [],
+            'delegations' => [],
+        ],
+    ];
 }
