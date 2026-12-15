@@ -213,12 +213,149 @@ class RunRegistry
 
     public function markCleaning(string $runId): void
     {
-        $this->changeStatus($runId, 'prepared', 'cleaning');
+        $this->mutate($runId, function (array $manifest): array {
+            if (in_array($manifest['status'], ['prepared', 'failed', 'cleanup_failed', 'cleaning'], true) === false) {
+                throw new RuntimeException("Invalid run status transition from [{$manifest['status']}] to [cleaning].");
+            }
+
+            $manifest['status'] = 'cleaning';
+
+            return $manifest;
+        });
     }
 
-    public function markCleanupFailed(string $runId): void
+    /**
+     * Begin or resume one cleanup attempt, recording auditable attempt metadata.
+     */
+    public function markCleanupStarted(string $runId, int $plannedCount): void
     {
-        $this->changeStatus($runId, 'cleaning', 'cleanup_failed');
+        if ($plannedCount < 0) {
+            throw new RuntimeException('A cleanup planned count cannot be negative.');
+        }
+
+        $this->mutate($runId, function (array $manifest) use ($plannedCount): array {
+            if (in_array($manifest['status'], ['prepared', 'failed', 'cleanup_failed', 'cleaning'], true) === false) {
+                throw new RuntimeException("Invalid run status transition from [{$manifest['status']}] to [cleaning].");
+            }
+
+            $now = gmdate(DATE_ATOM);
+            $cleanup = is_array($manifest['cleanup'] ?? null) ? $manifest['cleanup'] : [];
+
+            $manifest['cleanup'] = [
+                'attempts' => ((int) ($cleanup['attempts'] ?? 0)) + 1,
+                'planned_count' => $plannedCount,
+                'started_at' => is_string($cleanup['started_at'] ?? null) ? $cleanup['started_at'] : $now,
+                'last_attempt_at' => $now,
+                'completed_at' => null,
+                'deleted_count' => (int) ($cleanup['deleted_count'] ?? 0),
+                'last_failure_stage' => is_string($cleanup['last_failure_stage'] ?? null) ? $cleanup['last_failure_stage'] : null,
+                'last_failed_at' => is_string($cleanup['last_failed_at'] ?? null) ? $cleanup['last_failed_at'] : null,
+            ];
+
+            $manifest['status'] = 'cleaning';
+
+            return $manifest;
+        });
+    }
+
+    public function markCleanupFailed(string $runId, ?string $failureStage = null): void
+    {
+        $this->mutate($runId, function (array $manifest) use ($failureStage): array {
+            if ($manifest['status'] !== 'cleaning') {
+                throw new RuntimeException("Invalid run status transition from [{$manifest['status']}] to [cleanup_failed].");
+            }
+
+            if ($failureStage !== null && $failureStage !== '') {
+                $this->assertFailureStage($failureStage);
+            }
+
+            $now = gmdate(DATE_ATOM);
+            $cleanup = is_array($manifest['cleanup'] ?? null) ? $manifest['cleanup'] : [];
+
+            $manifest['cleanup'] = [
+                'attempts' => (int) ($cleanup['attempts'] ?? 1),
+                'planned_count' => (int) ($cleanup['planned_count'] ?? 0),
+                'started_at' => is_string($cleanup['started_at'] ?? null) ? $cleanup['started_at'] : $now,
+                'last_attempt_at' => is_string($cleanup['last_attempt_at'] ?? null) ? $cleanup['last_attempt_at'] : $now,
+                'completed_at' => null,
+                'deleted_count' => (int) ($cleanup['deleted_count'] ?? 0),
+                'last_failure_stage' => $failureStage !== null && $failureStage !== '' ? $failureStage : (is_string($cleanup['last_failure_stage'] ?? null) ? $cleanup['last_failure_stage'] : null),
+                'last_failed_at' => $now,
+            ];
+
+            $manifest['status'] = 'cleanup_failed';
+
+            return $manifest;
+        });
+    }
+
+    /**
+     * Record an interruption after database deletions committed but before the
+     * final manifest status could be written. The status stays `cleaning` so a
+     * rerun can verify the exact remaining state and finalize safely.
+     */
+    public function recordCleanupFinalizationFailure(string $runId, string $failureStage): void
+    {
+        $this->assertFailureStage($failureStage);
+
+        $this->mutate($runId, function (array $manifest) use ($failureStage): array {
+            if ($manifest['status'] !== 'cleaning') {
+                throw new RuntimeException("Invalid run status transition from [{$manifest['status']}] to [cleaning].");
+            }
+
+            $now = gmdate(DATE_ATOM);
+            $cleanup = is_array($manifest['cleanup'] ?? null) ? $manifest['cleanup'] : [];
+
+            $manifest['cleanup'] = [
+                'attempts' => (int) ($cleanup['attempts'] ?? 1),
+                'planned_count' => (int) ($cleanup['planned_count'] ?? 0),
+                'started_at' => is_string($cleanup['started_at'] ?? null) ? $cleanup['started_at'] : $now,
+                'last_attempt_at' => is_string($cleanup['last_attempt_at'] ?? null) ? $cleanup['last_attempt_at'] : $now,
+                'completed_at' => null,
+                'deleted_count' => (int) ($cleanup['deleted_count'] ?? 0),
+                'last_failure_stage' => $failureStage,
+                'last_failed_at' => $now,
+            ];
+
+            return $manifest;
+        });
+    }
+
+    /**
+     * Hold an exclusive, non-blocking run cleanup lock for the callback's
+     * duration. Independent Runs use separate lock files and never interfere.
+     *
+     * @template T
+     *
+     * @param  callable(): T  $callback
+     * @return T
+     */
+    public function withCleanupLock(string $runId, callable $callback): mixed
+    {
+        $this->assertRunId($runId);
+        $directory = $this->runPath($runId);
+
+        if (is_dir($directory) === false) {
+            throw new RuntimeException('Contract-fixture run manifest was not found.');
+        }
+
+        $lockPath = $directory.'/.cleanup.lock';
+        $lock = @fopen($lockPath, 'c');
+
+        if ($lock === false) {
+            throw new RuntimeException('Could not open the contract-fixture cleanup lock.');
+        }
+
+        try {
+            if (flock($lock, LOCK_EX | LOCK_NB) === false) {
+                throw new RuntimeException('Another cleanup is already in progress for this Run.');
+            }
+
+            return $callback();
+        } finally {
+            @flock($lock, LOCK_UN);
+            fclose($lock);
+        }
     }
 
     /**
@@ -244,9 +381,7 @@ class RunRegistry
             $manifest['status'] = 'failed';
 
             if ($failureStage !== null && $failureStage !== '') {
-                if (preg_match('/\A[a-z][a-z0-9_.-]{0,63}\z/D', $failureStage) !== 1) {
-                    throw new RuntimeException('Invalid fixture failure stage identifier.');
-                }
+                $this->assertFailureStage($failureStage);
 
                 $manifest['failure_stage'] = $failureStage;
             }
@@ -255,17 +390,42 @@ class RunRegistry
         });
     }
 
-    public function markCleaned(string $runId): void
+    public function markCleaned(string $runId, int $deletedCount = 0): void
     {
-        $this->mutate($runId, function (array $manifest): array {
+        if ($deletedCount < 0) {
+            throw new RuntimeException('A cleanup deleted count cannot be negative.');
+        }
+
+        $this->mutate($runId, function (array $manifest) use ($deletedCount): array {
             if (in_array($manifest['status'], ['cleaning', 'cleanup_failed'], true) === false) {
                 throw new RuntimeException("Invalid run status transition from [{$manifest['status']}] to [cleaned].");
             }
+
+            $now = gmdate(DATE_ATOM);
+            $cleanup = is_array($manifest['cleanup'] ?? null) ? $manifest['cleanup'] : [];
+
+            $manifest['cleanup'] = [
+                'attempts' => (int) ($cleanup['attempts'] ?? 1),
+                'planned_count' => (int) ($cleanup['planned_count'] ?? 0),
+                'started_at' => is_string($cleanup['started_at'] ?? null) ? $cleanup['started_at'] : $now,
+                'last_attempt_at' => is_string($cleanup['last_attempt_at'] ?? null) ? $cleanup['last_attempt_at'] : $now,
+                'completed_at' => $now,
+                'deleted_count' => ((int) ($cleanup['deleted_count'] ?? 0)) + $deletedCount,
+                'last_failure_stage' => is_string($cleanup['last_failure_stage'] ?? null) ? $cleanup['last_failure_stage'] : null,
+                'last_failed_at' => is_string($cleanup['last_failed_at'] ?? null) ? $cleanup['last_failed_at'] : null,
+            ];
 
             $manifest['status'] = 'cleaned';
 
             return $manifest;
         });
+    }
+
+    private function assertFailureStage(string $failureStage): void
+    {
+        if (preg_match('/\A[a-z][a-z0-9_.-]{0,63}\z/D', $failureStage) !== 1) {
+            throw new RuntimeException('Invalid fixture failure stage identifier.');
+        }
     }
 
     /**

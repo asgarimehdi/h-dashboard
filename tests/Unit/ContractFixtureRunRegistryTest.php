@@ -200,6 +200,66 @@ it('marks a preparing run failed and optionally discards staged records', functi
     expect(fn () => $this->runs->markFailed($runId))->toThrow(RuntimeException::class, 'Invalid run status transition');
 });
 
+it('records cleanup attempts, failure metadata and completion audit fields', function () {
+    $manifest = $this->runs->create();
+    $runId = $manifest['run_id'];
+    $this->runs->recordRun($runId, [
+        ['type' => 'unit', 'id' => 'unit-1'],
+    ], [
+        'UNIT_ROOT' => ['type' => 'unit', 'id' => 'unit-1'],
+    ]);
+    $this->runs->markPrepared($runId);
+
+    $this->runs->markCleanupStarted($runId, 1);
+    $first = $this->runs->get($runId);
+    expect($first['status'])->toBe('cleaning')
+        ->and($first['cleanup']['attempts'])->toBe(1)
+        ->and($first['cleanup']['planned_count'])->toBe(1)
+        ->and($first['cleanup']['deleted_count'])->toBe(0)
+        ->and($first['cleanup']['completed_at'])->toBeNull()
+        ->and($first['cleanup']['started_at'])->toBeString();
+
+    $this->runs->markCleanupFailed($runId, 'before_delete');
+    $failed = $this->runs->get($runId);
+    expect($failed['status'])->toBe('cleanup_failed')
+        ->and($failed['cleanup']['attempts'])->toBe(1)
+        ->and($failed['cleanup']['last_failure_stage'])->toBe('before_delete')
+        ->and($failed['cleanup']['last_failed_at'])->toBeString();
+
+    $this->runs->markCleanupStarted($runId, 1);
+    $second = $this->runs->get($runId);
+    expect($second['status'])->toBe('cleaning')
+        ->and($second['cleanup']['attempts'])->toBe(2)
+        ->and($second['cleanup']['last_failure_stage'])->toBe('before_delete');
+
+    $this->runs->recordCleanupFinalizationFailure($runId, 'after_commit');
+    $interrupted = $this->runs->get($runId);
+    expect($interrupted['status'])->toBe('cleaning')
+        ->and($interrupted['cleanup']['last_failure_stage'])->toBe('after_commit');
+
+    $this->runs->markCleaned($runId, 1);
+    $cleaned = $this->runs->get($runId);
+    expect($cleaned['status'])->toBe('cleaned')
+        ->and($cleaned['cleanup']['deleted_count'])->toBe(1)
+        ->and($cleaned['cleanup']['completed_at'])->toBeString();
+});
+
+it('holds one cleanup lock per Run while independent Runs never block each other', function () {
+    $first = $this->runs->create()['run_id'];
+    $second = $this->runs->create()['run_id'];
+
+    $result = $this->runs->withCleanupLock($first, function () use ($first, $second): string {
+        expect(fn () => $this->runs->withCleanupLock($first, static fn (): string => 'unreachable'))
+            ->toThrow(RuntimeException::class, 'already in progress');
+
+        return $this->runs->withCleanupLock($second, static fn (): string => 'second-run-locked');
+    });
+
+    expect($result)->toBe('second-run-locked');
+    expect(fn () => $this->runs->withCleanupLock('not-a-run-id', static fn (): string => 'unreachable'))
+        ->toThrow(RuntimeException::class, 'Invalid contract-fixture run ID.');
+});
+
 it('keeps exact records when a committed run is marked failed and rejects invalid failure stages', function () {
     $manifest = $this->runs->create();
     $runId = $manifest['run_id'];

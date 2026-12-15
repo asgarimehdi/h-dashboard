@@ -323,6 +323,33 @@ it('runs concurrent builders against separate worker databases with isolated man
                 expect(parallelWorkerQuery($database, 'SELECT id FROM '.$lookupTable))->toHaveCount(1);
             }
         }
+
+        $cleanupArgs = static fn (string $runId): array => [
+            PHP_BINARY,
+            'artisan',
+            'contract-fixtures:cleanup',
+            $runId,
+            '--confirm-test-environment',
+            '--confirm-cleanup',
+        ];
+
+        $cleanupOne = Process::env($envOne)->path(base_path())->timeout(60)->start($cleanupArgs((string) $runIdOne));
+        $cleanupTwo = Process::env($envTwo)->path(base_path())->timeout(60)->start($cleanupArgs((string) $runIdTwo));
+
+        $cleanupOneResult = $cleanupOne->wait();
+        $cleanupTwoResult = $cleanupTwo->wait();
+        $this->assertSame(0, $cleanupOneResult->exitCode(), 'Worker 1 cleanup failed: '.$cleanupOneResult->errorOutput().$cleanupOneResult->output());
+        $this->assertSame(0, $cleanupTwoResult->exitCode(), 'Worker 2 cleanup failed: '.$cleanupTwoResult->errorOutput().$cleanupTwoResult->output());
+
+        foreach ([[$workerOneDatabase, $runIdOne], [$workerTwoDatabase, $runIdTwo]] as [$database, $runId]) {
+            $cleanedManifest = json_decode((string) file_get_contents($runsRoot.'/'.$runId.'/manifest.json'), true, 512, JSON_THROW_ON_ERROR);
+            expect($cleanedManifest['status'])->toBe('cleaned')
+                ->and($cleanedManifest['cleanup']['deleted_count'])->toBe(8);
+
+            foreach (['tahsils', 'estekhdams', 'radifs', 'semats', 'units', 'persons', 'users', 'user_units'] as $table) {
+                expect(parallelWorkerQuery($database, 'SELECT id FROM '.$table))->toHaveCount(0);
+            }
+        }
     } finally {
         foreach ($createdRunDirectories as $directory) {
             removeParallelWorkerDirectory($directory);
