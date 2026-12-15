@@ -23,6 +23,7 @@ final class LaravelOverlayValidator
         try {
             $overlay = json_decode($json, true, 512, JSON_THROW_ON_ERROR);
         } catch (JsonException) {
+
             return $this->result([[
                 'path' => '/',
                 'code' => 'invalid_json',
@@ -31,6 +32,7 @@ final class LaravelOverlayValidator
         }
 
         if (is_array($overlay) === false || array_is_list($overlay)) {
+
             return $this->result([[
                 'path' => '/',
                 'code' => 'root_type',
@@ -77,6 +79,7 @@ final class LaravelOverlayValidator
             $entries = $overlay['lookups'][$lookup] ?? null;
             if (is_array($entries) === false || array_is_list($entries) === false || $entries === []) {
                 $errors[] = $this->issue('/lookups/'.$lookup, 'lookup_list', 'Expected a non-empty list of explicit lookup rows.');
+
                 continue;
             }
 
@@ -84,17 +87,20 @@ final class LaravelOverlayValidator
                 $path = '/lookups/'.$lookup.'/'.$index;
                 if (is_array($entry) === false) {
                     $errors[] = $this->issue($path, 'type', 'Expected a lookup object.');
+
                     continue;
                 }
 
                 $alias = $entry['alias'] ?? null;
                 if (is_string($alias) === false || preg_match('/\A[A-Za-z][A-Za-z0-9_.-]{0,63}\z/D', $alias) !== 1) {
                     $errors[] = $this->issue($path.'/alias', 'alias_format', 'Expected a valid lookup alias.');
+
                     continue;
                 }
 
                 if (isset($lookupAliases[$lookup][$alias])) {
                     $errors[] = $this->issue($path.'/alias', 'duplicate_alias', 'Lookup alias is duplicated.');
+
                     continue;
                 }
                 $lookupAliases[$lookup][$alias] = true;
@@ -108,6 +114,7 @@ final class LaravelOverlayValidator
         $profiles = $overlay['accounts'] ?? null;
         if (is_array($profiles) === false || array_is_list($profiles) === false) {
             $errors[] = $this->issue('/accounts', 'profile_list', 'Expected a list of Person profiles.');
+
             return $this->result($errors);
         }
 
@@ -118,6 +125,7 @@ final class LaravelOverlayValidator
             $path = '/accounts/'.$index;
             if (is_array($profile) === false) {
                 $errors[] = $this->issue($path, 'type', 'Expected a Person profile object.');
+
                 continue;
             }
 
