@@ -8,6 +8,22 @@ use Tests\TestCase;
 
 uses(TestCase::class, RefreshDatabase::class);
 
+function contractSafetyMaintenanceConnection(): PDO
+{
+    $connection = config('database.connections.pgsql');
+
+    return new PDO(
+        sprintf(
+            'pgsql:host=%s;port=%s;dbname=postgres',
+            (string) $connection['host'],
+            (string) ($connection['port'] ?? 5432),
+        ),
+        (string) $connection['username'],
+        (string) $connection['password'],
+        [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION],
+    );
+}
+
 function contractSafetyResolvedTarget(): ResolvedTestDatabase
 {
     $connection = config('database.connections.pgsql');
@@ -43,6 +59,77 @@ it('accepts a real PostgreSQL connection whose live identity matches the resolve
 
     expect(fn () => app(DatabaseConnectionPreflight::class)->assertMatches($resolved))
         ->not->toThrow(Throwable::class);
+});
+
+it('accepts only the active Laravel parallel worker database suffix on a real PostgreSQL connection', function () {
+    $maintenance = contractSafetyMaintenanceConnection();
+
+    do {
+        $token = random_int(100000, 900000);
+        $workerDatabase = 'h_dashboard_test_test_'.$token;
+        $statement = $maintenance->prepare('SELECT 1 FROM pg_database WHERE datname = :name');
+        $statement->execute(['name' => $workerDatabase]);
+    } while ($statement->fetchColumn() !== false);
+
+    $connection = config('database.connections.pgsql');
+    $parallelConnection = $connection;
+    unset($parallelConnection['url']);
+    $parallelConnection['database'] = $workerDatabase;
+
+    $originalDefault = config('database.default');
+    $originalParallelTesting = $_SERVER['LARAVEL_PARALLEL_TESTING'] ?? null;
+    $originalToken = $_SERVER['TEST_TOKEN'] ?? null;
+
+    try {
+        $maintenance->exec('CREATE DATABASE "'.$workerDatabase.'"');
+
+        config([
+            'database.connections.contract_parallel' => $parallelConnection,
+            'database.default' => 'contract_parallel',
+        ]);
+        $_SERVER['LARAVEL_PARALLEL_TESTING'] = '1';
+        $_SERVER['TEST_TOKEN'] = (string) $token;
+
+        $resolved = new ResolvedTestDatabase(
+            driver: 'pgsql',
+            database: 'h_dashboard_test',
+            host: (string) $parallelConnection['host'],
+            port: (int) $parallelConnection['port'],
+            username: (string) $parallelConnection['username'],
+            password: (string) ($parallelConnection['password'] ?? ''),
+        );
+        $preflight = app(DatabaseConnectionPreflight::class);
+
+        expect(fn () => $preflight->assertMatches($resolved))
+            ->not->toThrow(Throwable::class);
+
+        $_SERVER['TEST_TOKEN'] = (string) ($token + 1);
+        expect(fn () => $preflight->assertMatches($resolved))
+            ->toThrow(RuntimeException::class, '(database)');
+
+        unset($_SERVER['LARAVEL_PARALLEL_TESTING']);
+        $_SERVER['TEST_TOKEN'] = (string) $token;
+        expect(fn () => $preflight->assertMatches($resolved))
+            ->toThrow(RuntimeException::class, '(database)');
+    } finally {
+        config(['database.default' => $originalDefault]);
+        DB::purge('contract_parallel');
+        config(['database.connections.contract_parallel' => null]);
+
+        if ($originalParallelTesting === null) {
+            unset($_SERVER['LARAVEL_PARALLEL_TESTING']);
+        } else {
+            $_SERVER['LARAVEL_PARALLEL_TESTING'] = $originalParallelTesting;
+        }
+
+        if ($originalToken === null) {
+            unset($_SERVER['TEST_TOKEN']);
+        } else {
+            $_SERVER['TEST_TOKEN'] = $originalToken;
+        }
+
+        $maintenance->exec('DROP DATABASE IF EXISTS "'.$workerDatabase.'" WITH (FORCE)');
+    }
 });
 
 it('rejects a runtime PostgreSQL connection whose identity differs from the resolved test database', function (string $field, mixed $value) {

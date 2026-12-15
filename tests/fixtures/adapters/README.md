@@ -34,7 +34,7 @@ The command runs the environment/database guard first, then refuses to create a 
 
 Validation, environment guard, database resolver, and capability profile projection all complete before the Builder is invoked. The guard accepts only `APP_ENV=testing`, an explicit `--confirm-test-environment`, PostgreSQL, and the configured test database or its PHPUnit parallel worker database name. It is fail-closed.
 
-Before creating a Run or opening a transaction, the connection preflight compares the actual Laravel default connection (configured identity and live PostgreSQL `current_database()`/`current_user`) with the database resolved by `TestDatabaseResolver`. A mismatch, non-PostgreSQL connection, or incomplete configuration fails closed before any write, and error output never includes connection values or credentials.
+Before creating a Run or opening a transaction, the connection preflight compares the actual Laravel default connection (configured identity and live PostgreSQL `current_database()`/`current_user`) with the database resolved by `TestDatabaseResolver`. Under Laravel's PHPUnit parallel runner, the only accepted database-name variant is the isolated `{resolved}_test_{token}` database for the active `TEST_TOKEN`; any other mismatch, non-PostgreSQL connection, or incomplete configuration fails closed before any write, and error output never includes connection values or credentials.
 
 ## Identity and Organization capability profile
 

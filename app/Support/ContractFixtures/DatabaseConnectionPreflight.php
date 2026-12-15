@@ -54,7 +54,8 @@ final class DatabaseConnectionPreflight
         }
 
         $configuredTarget = $this->identityFrom($parsedConfigured, 'configured default');
-        $this->assertIdentityMatches('configured default', $configuredTarget, $resolved);
+        $allowedDatabases = $this->allowedDatabaseNames($resolved);
+        $this->assertIdentityMatches('configured default', $configuredTarget, $resolved, $allowedDatabases);
 
         try {
             $connection = $this->database->connection($connectionName);
@@ -68,7 +69,7 @@ final class DatabaseConnectionPreflight
         }
 
         $connectionTarget = $this->identityFrom($connectionConfig, 'actual connection');
-        $this->assertIdentityMatches('actual connection', $connectionTarget, $resolved);
+        $this->assertIdentityMatches('actual connection', $connectionTarget, $resolved, $allowedDatabases);
 
         try {
             $pdo = $connection->getPdo();
@@ -93,7 +94,7 @@ final class DatabaseConnectionPreflight
             throw new RuntimeException('The live PostgreSQL connection identity could not be verified; refusing to write contract fixtures.');
         }
 
-        if ($row['database'] !== $resolved->database) {
+        if (! in_array($row['database'], $allowedDatabases, true)) {
             throw new RuntimeException('The live PostgreSQL connection does not match the resolved test database (database); refusing to write contract fixtures.');
         }
 
@@ -157,13 +158,58 @@ final class DatabaseConnectionPreflight
     }
 
     /**
-     * @param  array{driver: string, database: string, host: string, port: int, username: string}  $actual
+     * The exact resolved target, plus the isolated database Laravel's PHPUnit
+     * parallel runner switches a worker to. The suffix is only accepted for
+     * the token that Laravel actually injected into this worker process.
+     *
+     * @return list<string>
      */
-    private function assertIdentityMatches(string $label, array $actual, ResolvedTestDatabase $resolved): void
+    private function allowedDatabaseNames(ResolvedTestDatabase $resolved): array
     {
+        $allowed = [$resolved->database];
+
+        $token = $this->activeParallelWorkerToken();
+        if ($token !== null) {
+            $allowed[] = $resolved->database.'_test_'.$token;
+        }
+
+        return array_values(array_unique($allowed));
+    }
+
+    private function activeParallelWorkerToken(): ?string
+    {
+        $parallelTesting = $_SERVER['LARAVEL_PARALLEL_TESTING'] ?? null;
+        if (! is_scalar($parallelTesting) || filter_var($parallelTesting, FILTER_VALIDATE_BOOLEAN) === false) {
+            return null;
+        }
+
+        $token = $_SERVER['TEST_TOKEN'] ?? null;
+        if (is_int($token)) {
+            $token = (string) $token;
+        }
+
+        if (! is_string($token) || preg_match('/\A[1-9][0-9]*\z/D', $token) !== 1) {
+            return null;
+        }
+
+        return $token;
+    }
+
+    /**
+     * @param  array{driver: string, database: string, host: string, port: int, username: string}  $actual
+     * @param  list<string>  $allowedDatabases
+     */
+    private function assertIdentityMatches(string $label, array $actual, ResolvedTestDatabase $resolved, array $allowedDatabases): void
+    {
+        if ($actual['driver'] !== $resolved->driver) {
+            throw $this->mismatch($label, 'driver');
+        }
+
+        if (! in_array($actual['database'], $allowedDatabases, true)) {
+            throw $this->mismatch($label, 'database');
+        }
+
         $expected = [
-            'driver' => $resolved->driver,
-            'database' => $resolved->database,
             'host' => $resolved->host,
             'port' => $resolved->port,
             'username' => $resolved->username,
@@ -171,12 +217,17 @@ final class DatabaseConnectionPreflight
 
         foreach ($expected as $field => $value) {
             if ($actual[$field] !== $value) {
-                throw new RuntimeException(sprintf(
-                    'The %s database connection does not match the resolved test database (%s); refusing to write contract fixtures.',
-                    $label,
-                    $field,
-                ));
+                throw $this->mismatch($label, $field);
             }
         }
+    }
+
+    private function mismatch(string $label, string $field): RuntimeException
+    {
+        return new RuntimeException(sprintf(
+            'The %s database connection does not match the resolved test database (%s); refusing to write contract fixtures.',
+            $label,
+            $field,
+        ));
     }
 }
