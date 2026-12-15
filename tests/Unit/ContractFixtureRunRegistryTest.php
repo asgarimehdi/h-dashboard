@@ -105,3 +105,86 @@ it('freezes resource and alias registration after preparation', function () {
     expect(fn () => $this->aliases->register($runId, 'other', 'account', 'user-101'))
         ->toThrow(RuntimeException::class, 'only be changed while a run is preparing');
 });
+
+it('accepts uppercase fixture aliases while keeping manifest targets explicit', function () {
+    $manifest = $this->runs->create();
+    $runId = $manifest['run_id'];
+    $this->runs->recordResource($runId, 'unit', 'unit-7');
+
+    $this->aliases->register($runId, 'UNIT_ROOT', 'unit', 'unit-7');
+
+    expect($this->aliases->resolve($runId, 'UNIT_ROOT', 'unit'))
+        ->toBe(['type' => 'unit', 'id' => 'unit-7']);
+});
+
+it('records all resources and aliases atomically and rejects aliases outside the batch', function () {
+    $manifest = $this->runs->create();
+    $runId = $manifest['run_id'];
+
+    expect(fn () => $this->runs->recordRun($runId, [
+        ['type' => 'unit', 'id' => 'unit-1'],
+    ], [
+        'UNIT_ROOT' => ['type' => 'unit', 'id' => 'unit-999'],
+    ]))->toThrow(RuntimeException::class, 'same run');
+
+    $afterFailure = $this->runs->get($runId);
+    expect($afterFailure['resources'])->toBe([])
+        ->and($afterFailure['aliases'])->toBe([]);
+
+    $this->runs->recordRun($runId, [
+        ['type' => 'unit', 'id' => 'unit-1'],
+        ['type' => 'account', 'id' => 'user-9'],
+    ], [
+        'UNIT_ROOT' => ['type' => 'unit', 'id' => 'unit-1'],
+        'U_A' => ['type' => 'account', 'id' => 'user-9'],
+    ]);
+
+    $stored = $this->runs->get($runId);
+    expect($stored['resources'])->toBe([
+        ['type' => 'unit', 'id' => 'unit-1'],
+        ['type' => 'account', 'id' => 'user-9'],
+    ])->and($stored['aliases'])->toBe([
+        'UNIT_ROOT' => ['type' => 'unit', 'id' => 'unit-1'],
+        'U_A' => ['type' => 'account', 'id' => 'user-9'],
+    ]);
+});
+
+it('marks a preparing run failed and optionally discards staged records', function () {
+    $manifest = $this->runs->create();
+    $runId = $manifest['run_id'];
+    $this->runs->recordRun($runId, [
+        ['type' => 'unit', 'id' => 'unit-1'],
+    ], [
+        'UNIT_ROOT' => ['type' => 'unit', 'id' => 'unit-1'],
+    ]);
+
+    $this->runs->markFailed($runId, true, 'before_commit');
+
+    $failed = $this->runs->get($runId);
+    expect($failed['status'])->toBe('failed')
+        ->and($failed['failure_stage'])->toBe('before_commit')
+        ->and($failed['resources'])->toBe([])
+        ->and($failed['aliases'])->toBe([]);
+
+    expect(fn () => $this->runs->markFailed($runId))->toThrow(RuntimeException::class, 'Invalid run status transition');
+});
+
+it('keeps exact records when a committed run is marked failed and rejects invalid failure stages', function () {
+    $manifest = $this->runs->create();
+    $runId = $manifest['run_id'];
+    $this->runs->recordRun($runId, [
+        ['type' => 'unit', 'id' => 'unit-1'],
+    ], [
+        'UNIT_ROOT' => ['type' => 'unit', 'id' => 'unit-1'],
+    ]);
+
+    expect(fn () => $this->runs->markFailed($runId, false, 'Not Valid'))
+        ->toThrow(RuntimeException::class, 'Invalid fixture failure stage identifier.');
+
+    $this->runs->markFailed($runId, false, 'after_commit');
+    $failed = $this->runs->get($runId);
+    expect($failed['status'])->toBe('failed')
+        ->and($failed['failure_stage'])->toBe('after_commit')
+        ->and($failed['resources'])->toBe([['type' => 'unit', 'id' => 'unit-1']])
+        ->and($failed['aliases'])->toBe(['UNIT_ROOT' => ['type' => 'unit', 'id' => 'unit-1']]);
+});

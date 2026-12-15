@@ -2,9 +2,11 @@
 
 namespace App\Console\Commands;
 
+use App\Support\ContractFixtures\ContractFixtureBuildException;
 use App\Support\ContractFixtures\EnvironmentGuard;
 use App\Support\ContractFixtures\FixtureCapabilityProfile;
 use App\Support\ContractFixtures\FixtureValidator;
+use App\Support\ContractFixtures\IdentityOrganizationFixtureBuilder;
 use App\Support\ContractFixtures\LaravelOverlayValidator;
 use App\Support\ContractFixtures\RunRegistry;
 use App\Support\Testing\TestDatabaseResolver;
@@ -20,7 +22,7 @@ class PrepareContractFixtures extends Command
         {--capability-profile= : Explicit adapter profile defining included and excluded fixture scope}
         {--confirm-test-environment : Explicitly confirm that only the dedicated test database may be used}';
 
-    protected $description = 'Validate contract fixture inputs and create an isolated local run manifest';
+    protected $description = 'Validate contract fixture inputs and build an isolated identity-organization-v1 fixture run';
 
     public function handle(
         ?TestDatabaseResolver $resolver = null,
@@ -28,6 +30,7 @@ class PrepareContractFixtures extends Command
         ?FixtureValidator $fixtureValidator = null,
         ?LaravelOverlayValidator $overlayValidator = null,
         ?FixtureCapabilityProfile $capabilityProfile = null,
+        ?IdentityOrganizationFixtureBuilder $builder = null,
     ): int {
         $resolver ??= TestDatabaseResolver::forCurrentProcess();
         $guard ??= new EnvironmentGuard;
@@ -128,26 +131,44 @@ class PrepareContractFixtures extends Command
             return self::FAILURE;
         }
 
+        if ($builder === null) {
+            try {
+                $registry = new RunRegistry((string) config(
+                    'verify.contract_fixture_path',
+                    storage_path('framework/testing/contract-runs'),
+                ));
+                $builder = new IdentityOrganizationFixtureBuilder($registry);
+            } catch (RuntimeException $exception) {
+                $this->error($exception->getMessage());
+
+                return self::FAILURE;
+            }
+        }
+
         try {
-            $registry = new RunRegistry((string) config(
-                'verify.contract_fixture_path',
-                storage_path('framework/testing/contract-runs'),
-            ));
-            $run = $registry->create();
+            $result = $builder->prepare($projection['fixture'], $projection['overlay']);
+        } catch (ContractFixtureBuildException $exception) {
+            $this->error($exception->getMessage());
+            $this->line('Failed Run ID: '.$exception->runId);
+
+            return self::FAILURE;
         } catch (RuntimeException $exception) {
             $this->error($exception->getMessage());
 
             return self::FAILURE;
         }
 
-        $this->info('Contract-fixture inputs validated and run created.');
-        $this->line('Capability profile: identity-organization-v1');
+        $this->info('Contract fixtures prepared in isolated run.');
+        $this->line('Capability profile: '.IdentityOrganizationFixtureBuilder::PROFILE);
         $this->line('Included accounts: '.count($projection['summary']['included_accounts']));
         $this->line('Included units: '.count($projection['summary']['included_units']));
         $this->line('Included memberships: '.count($projection['summary']['included_memberships']));
-        $this->line('Run ID: '.$run['run_id']);
+        $this->line('Run ID: '.$result['run_id']);
+        $this->line('Run status: '.$result['status']);
+        $this->line('Created resources: '.count($result['resources']));
+        $this->line('Created aliases: '.count($result['aliases']));
         $this->line('Resolved target: '.$database->describe());
-        $this->comment('Filesystem manifest only: no database connection or data mutation was performed.');
+        $this->comment('Manifest records only exact resources created by this run for this target.');
 
         return self::SUCCESS;
     }

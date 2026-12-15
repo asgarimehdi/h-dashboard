@@ -1,10 +1,13 @@
 <?php
 
+use App\Support\ContractFixtures\IdentityOrganizationFixtureBuilder;
+use App\Support\ContractFixtures\RunRegistry;
 use App\Support\Testing\TestDatabaseResolver;
+use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
 
-uses(TestCase::class);
+uses(TestCase::class, RefreshDatabase::class);
 
 function bindContractFixtureResolverForCommand(
     string $database = 'h_dashboard_test',
@@ -180,9 +183,12 @@ it('creates a run only after fixture and Laravel overlay validation succeed', fu
     $options = featureContractFixtureInputs($this->fixtureStorage);
 
     $this->artisan('contract-fixtures:prepare', $options + ['--confirm-test-environment' => true])
-        ->expectsOutput('Contract-fixture inputs validated and run created.')
+        ->expectsOutput('Contract fixtures prepared in isolated run.')
+        ->expectsOutput('Capability profile: identity-organization-v1')
+        ->expectsOutput('Run status: prepared')
         ->expectsOutputToContain('Run ID:')
-        ->expectsOutputToContain('Filesystem manifest only')
+        ->expectsOutputToContain('Created resources: 8')
+        ->expectsOutputToContain('Created aliases: 7')
         ->assertExitCode(0);
 
     $runs = contractFixtureRunDirectoriesForCommand($this->runStorage);
@@ -190,9 +196,17 @@ it('creates a run only after fixture and Laravel overlay validation succeed', fu
         ->and(is_file($runs[0].'/manifest.json'))->toBeTrue();
 
     $manifest = json_decode(file_get_contents($runs[0].'/manifest.json'), true);
-    expect($manifest['status'])->toBe('preparing')
-        ->and($manifest['resources'])->toBe([])
-        ->and($manifest['aliases'])->toBe([]);
+    expect($manifest['status'])->toBe('prepared')
+        ->and($manifest['resources'])->toHaveCount(8)
+        ->and($manifest['aliases'])->toHaveCount(7);
+    expect(DB::table('tahsils')->count())->toBe(1)
+        ->and(DB::table('estekhdams')->count())->toBe(1)
+        ->and(DB::table('radifs')->count())->toBe(1)
+        ->and(DB::table('semats')->count())->toBe(1)
+        ->and(DB::table('units')->count())->toBe(1)
+        ->and(DB::table('persons')->count())->toBe(1)
+        ->and(DB::table('users')->count())->toBe(1)
+        ->and(DB::table('user_units')->count())->toBe(1);
 });
 
 it('rejects a missing explicit confirmation without creating a run', function () {
@@ -241,10 +255,13 @@ it('allows an unsupported collection only when the profile explicitly excludes i
     $options = featureContractFixtureInputs($this->fixtureStorage, unsupported: true);
 
     $this->artisan('contract-fixtures:prepare', $options + ['--confirm-test-environment' => true])
-        ->expectsOutput('Contract-fixture inputs validated and run created.')
+        ->expectsOutput('Contract fixtures prepared in isolated run.')
+        ->expectsOutput('Run status: prepared')
         ->assertExitCode(0);
 
     expect(contractFixtureRunDirectoriesForCommand($this->runStorage))->toHaveCount(1);
+    expect(DB::table('users')->count())->toBe(1)
+        ->and(DB::table('user_units')->count())->toBe(1);
 });
 
 it('rejects a non-empty unsupported collection without an explicit profile exclusion', function () {
@@ -272,20 +289,99 @@ it('rejects an invalid Laravel overlay before creating a run', function () {
     expect(contractFixtureRunDirectoriesForCommand($this->runStorage))->toBe([]);
 });
 
-it('does not open a database connection or execute database mutations', function () {
+it('builds fixture rows in the dedicated test database through the prepare command', function () {
     bindContractFixtureResolverForCommand();
     $options = featureContractFixtureInputs($this->fixtureStorage);
 
-    DB::shouldReceive('connection')->never();
-    DB::shouldReceive('statement')->never();
-    DB::shouldReceive('insert')->never();
-    DB::shouldReceive('update')->never();
-    DB::shouldReceive('delete')->never();
-
     $this->artisan('contract-fixtures:prepare', $options + ['--confirm-test-environment' => true])
+        ->expectsOutputToContain('Resolved target: pgsql://contract_test@127.0.0.1:5432/h_dashboard_test')
         ->assertExitCode(0);
 
     expect(contractFixtureRunDirectoriesForCommand($this->runStorage))->toHaveCount(1);
+    expect(DB::table('persons')->where('n_code', '9900000001')->exists())->toBeTrue();
+    $user = DB::table('users')->where('n_code', '9900000001')->first();
+    expect($user)->not->toBeNull();
+    expect(DB::table('user_units')->where('user_id', (int) $user->id)->where('is_primary', true)->count())->toBe(1);
+});
+
+it('performs no database writes when the guard or input validation rejects inputs', function (string $case, string $message) {
+    config(['app.env' => 'testing']);
+    bindContractFixtureResolverForCommand();
+    $options = featureContractFixtureInputs($this->fixtureStorage);
+    $confirmation = ['--confirm-test-environment' => true];
+
+    match ($case) {
+        'missing_confirmation' => $confirmation = [],
+        'environment' => config(['app.env' => 'local']),
+        'driver' => bindContractFixtureResolverForCommand(driver: 'sqlite'),
+        'database' => bindContractFixtureResolverForCommand(database: 'h_dashboard'),
+        'fixture' => $options = featureContractFixtureInputs($this->fixtureStorage, invalidFixture: true),
+        'overlay' => $options = featureContractFixtureInputs($this->fixtureStorage, invalidOverlay: true),
+        'profile' => (function () use ($options): void {
+            $profile = json_decode(file_get_contents($options['--capability-profile']), true);
+            $profile['included_accounts'] = [];
+            file_put_contents($options['--capability-profile'], json_encode($profile, JSON_THROW_ON_ERROR));
+        })(),
+        'unsupported_without_exclusion' => (function () use (&$options): void {
+            $options = featureContractFixtureInputs($this->fixtureStorage, unsupported: true);
+            $profile = json_decode(file_get_contents($options['--capability-profile']), true);
+            unset($profile['ignored_collections']['grants']);
+            file_put_contents($options['--capability-profile'], json_encode($profile, JSON_THROW_ON_ERROR));
+        })(),
+        default => throw new InvalidArgumentException("Unknown command rejection case [{$case}]."),
+    };
+
+    $this->artisan('contract-fixtures:prepare', $options + $confirmation)
+        ->expectsOutputToContain($message)
+        ->assertExitCode(1);
+
+    expect(contractFixtureRunDirectoriesForCommand($this->runStorage))->toBe([]);
+    foreach (['tahsils', 'estekhdams', 'radifs', 'semats', 'units', 'persons', 'users', 'user_units'] as $table) {
+        expect(DB::table($table)->count())->toBe(0);
+    }
+})->with([
+    'missing confirmation' => ['missing_confirmation', 'Explicit --confirm-test-environment confirmation is required.'],
+    'wrong environment' => ['environment', 'only allowed when APP_ENV is exactly testing'],
+    'wrong driver' => ['driver', 'require the pgsql test database driver'],
+    'wrong database' => ['database', 'Unsafe database [h_dashboard]'],
+    'invalid fixture' => ['fixture', 'Contract fixture validation failed'],
+    'invalid overlay' => ['overlay', 'Laravel overlay validation failed'],
+    'unclassified profile alias' => ['profile', 'Capability profile validation failed'],
+    'unsupported collection without exclusion' => ['unsupported_without_exclusion', 'Capability profile validation failed'],
+]);
+
+it('reports an injected build failure and leaves no claimed rows or manifest records', function () {
+    bindContractFixtureResolverForCommand();
+    $options = featureContractFixtureInputs($this->fixtureStorage);
+    $registry = new RunRegistry($this->runStorage);
+    app()->instance(
+        IdentityOrganizationFixtureBuilder::class,
+        new IdentityOrganizationFixtureBuilder(
+            $registry,
+            static function (string $stage): void {
+                if ($stage === 'before_commit') {
+                    throw new RuntimeException('command injected failure');
+                }
+            },
+        ),
+    );
+
+    $this->artisan('contract-fixtures:prepare', $options + ['--confirm-test-environment' => true])
+        ->expectsOutputToContain('Contract fixture build failed at stage [before_commit]')
+        ->expectsOutputToContain('Failed Run ID:')
+        ->assertExitCode(1);
+
+    $runs = contractFixtureRunDirectoriesForCommand($this->runStorage);
+    expect($runs)->toHaveCount(1);
+    $manifest = json_decode(file_get_contents($runs[0].'/manifest.json'), true);
+    expect($manifest['status'])->toBe('failed')
+        ->and($manifest['failure_stage'])->toBe('before_commit')
+        ->and($manifest['resources'])->toBe([])
+        ->and($manifest['aliases'])->toBe([]);
+    expect(DB::table('users')->count())->toBe(0)
+        ->and(DB::table('persons')->count())->toBe(0)
+        ->and(DB::table('units')->count())->toBe(0)
+        ->and(DB::table('user_units')->count())->toBe(0);
 });
 
 it('rejects invalid shared fixture references before creating a run', function () {
