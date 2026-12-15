@@ -1,15 +1,18 @@
 <?php
 
-use Livewire\Component;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\ValidationException;
+use Livewire\Component;
 use Mary\Traits\Toast;
 
-return new class extends Component {
+return new class extends Component
+{
     use Toast;
 
     public string $currentPassword = '';
+
     public string $newPassword = '';
+
     public string $newPasswordConfirmation = '';
 
     public bool $showHelpModal = false;
@@ -34,7 +37,7 @@ return new class extends Component {
             $this->ensureIsNotRateLimited();
 
             // چک کردن رمز فعلی
-            if (!Hash::check($this->currentPassword, $user->password)) {
+            if (! Hash::check($this->currentPassword, $user->password)) {
                 // #1719: فقط حدسِ ناموفقِ «رمز فعلی» بودجه را می‌سوزاند.
                 \Illuminate\Support\Facades\RateLimiter::hit($this->throttleKey(), self::THROTTLE_DECAY);
 
@@ -49,17 +52,30 @@ return new class extends Component {
             // phpstan-baseline این فایل را جابجا نکند.
             \Illuminate\Support\Facades\Auth::logoutOtherDevices($this->currentPassword);
 
-            // تغییر رمز و ذخیره‌سازی
-            $user->password = Hash::make($this->newPassword);
-            $user->save();
+            // #2251: تغییر رمز و ابطال توکن‌ها یک نوشتنِ اتمیک زیر قفل ردیف کاربر
+            // هستند؛ بدون آن، refresh هم‌زمان می‌تواند بین save و delete توکن تازه‌ای
+            // mint کند که از ابطال جان سالم به در می‌برد. ترتیب قفل
+            // `users → tokens` است و نوشتن روی نمونه‌ی قفل‌شده انجام می‌شود.
+            $newPasswordHash = Hash::make($this->newPassword);
 
-            // باطل کردن تمام توکن‌ها پس از تغییر رمز
-            $user->tokens()->delete();
+            \Illuminate\Support\Facades\DB::transaction(function () use ($user, $newPasswordHash): void {
+                $lockedUser = \App\Models\User::withTrashed()->lockForUpdate()->findOrFail($user->getKey());
+
+                $lockedUser->password = $newPasswordHash;
+                $lockedUser->save();
+
+                // باطل کردن تمام توکن‌ها پس از تغییر رمز
+                $lockedUser->tokens()->delete();
+            });
+
+            // نشست فعلی باید هش رمز جدید را ببیند تا AuthenticateSession آن را در
+            // درخواست بعدی بیرون نکند؛ نوشتنِ دیتابیس فقط روی نمونه‌ی قفل‌شده بود.
+            $user->refresh();
 
             // #1719: تغییر موفق، بودجهٔ همین اکشن را آزاد می‌کند.
             \Illuminate\Support\Facades\RateLimiter::clear($this->throttleKey());
 
-            $this->success("رمز با موفقیت تغییر یافت.", position: 'toast-bottom');
+            $this->success('رمز با موفقیت تغییر یافت.', position: 'toast-bottom');
         } finally {
             // #1912: هیچ رمز plaintextی نباید در snapshot برگردد. این ریست عمداً
             // در همهٔ شاخه‌ها (از جمله خطای اعتبارسنجی) اجرا می‌شود.
@@ -69,6 +85,7 @@ return new class extends Component {
 
     // #1719: ۵ حدس ناموفق رمز فعلی در هر ۱۵ دقیقه، به‌ازای هر حساب.
     protected const THROTTLE_MAX_ATTEMPTS = 5;
+
     protected const THROTTLE_DECAY = 900;
 
     protected function ensureIsNotRateLimited(): void
