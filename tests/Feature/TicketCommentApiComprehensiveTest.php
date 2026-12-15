@@ -161,6 +161,38 @@ class TicketCommentApiComprehensiveTest extends TestCase
         return $user;
     }
 
+    /**
+     * #2246: build a comment actor in the ticket's unit WITHOUT the admin role
+     * or any permission beyond the ones asked for. The old route gate
+     * (`permission:manage_unit_tickets`) was only ever exercised through the
+     * admin-role users above, which is how the gap stayed hidden.
+     *
+     * @param  list<string>  $permissions
+     * @return array{user: User, token: string}
+     */
+    protected function makeCommentActor(array $permissions): array
+    {
+        $nCode = (string) fake()->unique()->numerify('##########');
+
+        Person::create([
+            'n_code' => $nCode,
+            'f_name' => 'کاربر',
+            'l_name' => 'کامنت',
+            't_id' => $this->lookupIds['tId'],
+            'e_id' => $this->lookupIds['eId'],
+            's_id' => $this->lookupIds['sId'],
+            'r_id' => $this->lookupIds['rId'],
+            'u_id' => $this->unit->id,
+        ]);
+
+        $user = User::create(['n_code' => $nCode, 'password' => Hash::make('password')]);
+        $user->givePermissionTo($permissions);
+        app()[PermissionRegistrar::class]->forgetCachedPermissions();
+        $user->units()->attach($this->unit->id, ['role' => 'staff', 'is_primary' => true]);
+
+        return ['user' => $user, 'token' => $this->createApiToken($user, ['tickets:write'])];
+    }
+
     // ─── Index ───────────────────────────────────────────────────────────
 
     public function test_index_lists_only_root_comments(): void
@@ -668,6 +700,92 @@ class TicketCommentApiComprehensiveTest extends TestCase
         ], $this->authToken)->assertStatus(200)
             ->assertJsonPath('data.body', 'ویرایش درست')
             ->assertJsonMissingPath('data.body_html');
+    }
+
+    /**
+     * #2246: the route gate must be no narrower than the author rule the
+     * controller enforces (`canBeEditedBy`/`canBeDeletedBy`). An author with
+     * only `create_ticket` — no `manage_unit_tickets`, no admin role — reaches
+     * the controller and edits then deletes their own comment.
+     */
+    public function test_author_without_manage_can_edit_and_delete_own_comment(): void
+    {
+        $author = $this->makeCommentActor(['create_ticket']);
+        $comment = $this->makeComment(['user_id' => $author['user']->id]);
+        $base = "/api/tickets/{$this->ticket->id}/comments/{$comment->id}";
+
+        $this->apiPut($base, ['body' => 'ویرایش نویسنده'], $author['token'])
+            ->assertStatus(200)
+            ->assertJsonPath('data.body', 'ویرایش نویسنده');
+
+        $this->apiDelete($base, $author['token'])->assertStatus(200);
+
+        $this->assertSoftDeleted('ticket_comments', ['id' => $comment->id]);
+    }
+
+    /**
+     * #2246 negative control: a same-unit, in-scope `create_ticket` holder who
+     * is NOT the author passes the route gate and dies on the controller's
+     * author rule — the 403 message proves `canBeEditedBy`/`canBeDeletedBy`
+     * (not the unit-scope check) made the ruling.
+     */
+    public function test_non_author_with_create_ticket_gets_the_author_rule_403(): void
+    {
+        $other = $this->makeCommentActor(['create_ticket']);
+        $comment = $this->makeComment(['body' => 'بدنه اصلی']);
+        $base = "/api/tickets/{$this->ticket->id}/comments/{$comment->id}";
+
+        $this->apiPut($base, ['body' => 'دزدی'], $other['token'])
+            ->assertForbidden()
+            ->assertJsonPath('message', 'Cannot edit this comment.');
+
+        $this->apiDelete($base, $other['token'])
+            ->assertForbidden()
+            ->assertJsonPath('message', 'Cannot delete this comment.');
+
+        $this->assertSame('بدنه اصلی', $comment->fresh()->body);
+        $this->assertNotSoftDeleted('ticket_comments', ['id' => $comment->id]);
+    }
+
+    /**
+     * #2246: the OR is not a widening past the old contract — a manage-only
+     * holder (the #1867 scenario, no `create_ticket`) still deletes another
+     * user's comment, and can edit a comment they authored themselves.
+     */
+    public function test_manage_only_holder_keeps_its_delete_and_author_edit_access(): void
+    {
+        $manager = $this->makeCommentActor(['manage_unit_tickets']);
+
+        $theirs = $this->makeComment();
+        $this->apiDelete("/api/tickets/{$this->ticket->id}/comments/{$theirs->id}", $manager['token'])
+            ->assertStatus(200);
+        $this->assertSoftDeleted('ticket_comments', ['id' => $theirs->id]);
+
+        $own = $this->makeComment(['user_id' => $manager['user']->id]);
+        $this->apiPut("/api/tickets/{$this->ticket->id}/comments/{$own->id}", ['body' => 'ویرایش مدیر'], $manager['token'])
+            ->assertStatus(200)
+            ->assertJsonPath('data.body', 'ویرایش مدیر');
+    }
+
+    /**
+     * #2246: opening the route gate must not widen the edit window. An author
+     * with only `create_ticket` still gets the controller's 15-minute 403.
+     */
+    public function test_author_without_manage_after_15min_still_403(): void
+    {
+        $author = $this->makeCommentActor(['create_ticket']);
+        $comment = $this->makeComment(['user_id' => $author['user']->id]);
+        TicketComment::where('id', $comment->id)->update([
+            'created_at' => now()->subMinutes(16),
+        ]);
+
+        $this->apiPut("/api/tickets/{$this->ticket->id}/comments/{$comment->id}", [
+            'body' => 'ویرایش دیرهنگام',
+        ], $author['token'])
+            ->assertForbidden()
+            ->assertJsonPath('message', 'Cannot edit this comment.');
+
+        $this->assertSame('بدنه کامنت', $comment->fresh()->body);
     }
 
     /**

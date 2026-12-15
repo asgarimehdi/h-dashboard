@@ -8903,7 +8903,7 @@
             },
             "put": {
                 "operationId": "ticketComment.update",
-                "description": "Token ability: `tickets:write`. Required permission: `manage_unit_tickets`.",
+                "description": "Token ability: `tickets:write`. Required permissions: `create_ticket`, `manage_unit_tickets`.",
                 "summary": "Update a comment (author only, within 15 minutes)",
                 "tags": [
                     "TicketComment"
@@ -9017,12 +9017,13 @@
                     "tickets:write"
                 ],
                 "x-required-permissions": [
+                    "create_ticket",
                     "manage_unit_tickets"
                 ]
             },
             "patch": {
                 "operationId": "ticketComment.update.patch",
-                "description": "Token ability: `tickets:write`. Required permission: `manage_unit_tickets`.\n\nPATCH is accepted with the same body and semantics as PUT.",
+                "description": "Token ability: `tickets:write`. Required permissions: `create_ticket`, `manage_unit_tickets`.\n\nPATCH is accepted with the same body and semantics as PUT.",
                 "summary": "Update a comment (author only, within 15 minutes)",
                 "tags": [
                     "TicketComment"
@@ -9136,12 +9137,13 @@
                     "tickets:write"
                 ],
                 "x-required-permissions": [
+                    "create_ticket",
                     "manage_unit_tickets"
                 ]
             },
             "delete": {
                 "operationId": "ticketComment.destroy",
-                "description": "Token ability: `tickets:write`. Required permission: `manage_unit_tickets`.",
+                "description": "Token ability: `tickets:write`. Required permissions: `create_ticket`, `manage_unit_tickets`.",
                 "summary": "Soft delete a comment (author or admin)",
                 "tags": [
                     "TicketComment"
@@ -9218,6 +9220,7 @@
                     "tickets:write"
                 ],
                 "x-required-permissions": [
+                    "create_ticket",
                     "manage_unit_tickets"
                 ]
             }

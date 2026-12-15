@@ -533,17 +533,20 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
     });
 
     // Ticket comment writes — abilities:tickets:write, no read ability
-    // required (issue #895). Every `permission:*` gate is unchanged from before.
+    // required (issue #895). Store/react stay on `create_ticket`; update and
+    // destroy accept `create_ticket|manage_unit_tickets` because the author
+    // rule lives in the controller (#2246) and #1867's manage-only holders
+    // must keep their access.
     Route::middleware('abilities:tickets:write')->group(function () {
         Route::post('/tickets/{ticket}/comments', [TicketCommentController::class, 'store'])
             ->middleware('permission:create_ticket')
             ->where('ticket', '[0-9]{1,18}');
         Route::match(['put', 'patch'], '/tickets/{ticket}/comments/{comment}', [TicketCommentController::class, 'update'])
-            ->middleware('permission:manage_unit_tickets')
+            ->middleware('role_or_permission:create_ticket|manage_unit_tickets')
             ->where('ticket', '[0-9]{1,18}')
             ->where('comment', '[0-9]{1,18}');
         Route::delete('/tickets/{ticket}/comments/{comment}', [TicketCommentController::class, 'destroy'])
-            ->middleware('permission:manage_unit_tickets')
+            ->middleware('role_or_permission:create_ticket|manage_unit_tickets')
             ->where('ticket', '[0-9]{1,18}')
             ->where('comment', '[0-9]{1,18}');
         Route::post('/tickets/{ticket}/comments/{comment}/react', [TicketCommentController::class, 'react'])
