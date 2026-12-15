@@ -303,7 +303,20 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
             // committed while this refresh waited for the lock is therefore
             // what the rotated token carries. Reuse detection, the token-row
             // re-check and prune below are deliberately unchanged.
+            //
+            // #2252: parity with login (#2238) — a holder that was deactivated
+            // while this request waited for the lock must not mint. The guard
+            // normally rejects a trashed user's token, but a token row that
+            // survived (or a request that already passed the guard) must end
+            // here instead of refreshing against a trashed account.
             $freshUser = User::withTrashed()->find($userId);
+
+            if ($freshUser === null || $freshUser->trashed()) {
+                DB::rollBack();
+
+                return response()->json(['message' => 'Unauthenticated.'], 401);
+            }
+
             $abilities = $freshUser->getApiTokenAbilities();
 
             $locked = DB::table('personal_access_tokens')
@@ -332,7 +345,7 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
 
             $familyId = (string) $locked['family_id'];
 
-            $newToken = $user->createToken('flutter-app', $abilities, $newExpiresAt);
+            $newToken = $freshUser->createToken('flutter-app', $abilities, $newExpiresAt);
 
             // Inherit the lineage of the token being rotated. `family_id` is
             // server-generated and not mass assignable, so force-fill it.

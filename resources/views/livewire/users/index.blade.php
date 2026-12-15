@@ -283,8 +283,20 @@ return new class extends Component
         // today's UI (an admin cannot delete themselves, :251, and only an
         // admin may deactivate an admin, :259) — it keeps the invariant at the
         // write boundary if either check is ever relaxed.
+        //
+        // Issue #2252: lock the target AND every live admin in one
+        // `users.id`-ordered set before the guard or any write. The old
+        // other-admins lock here ran before the target write while
+        // `updateUser()` locked the target before the admins, so a concurrent
+        // edit/deactivation could deadlock (40P01). The guard counts the
+        // locked snapshot, and the writes below go through the locked row.
         \Illuminate\Support\Facades\DB::transaction(function () use ($user): void {
-            RoleGuard::assertAdminUserSurvives($user);
+            $locked = RoleGuard::lockAdminSurvivorSet($user);
+            $lockedUser = $locked->first(
+                static fn (User $lockedRow): bool => $lockedRow->is($user)
+            ) ?? $user;
+
+            RoleGuard::assertAdminUserSurvives($lockedUser, null, $locked);
 
             // Issue #2213: deactivation must also end the account's web
             // session. The epoch bump kills the current session on its next
@@ -293,12 +305,12 @@ return new class extends Component
             // written BEFORE the soft delete: `runSoftDelete()` stamps
             // `deleted_at` on this instance, so a later save() would be
             // scoped out and silently match zero rows.
-            $user->forceFill([
-                'session_epoch' => (int) $user->session_epoch + 1,
+            $lockedUser->forceFill([
+                'session_epoch' => (int) $lockedUser->session_epoch + 1,
                 'remember_token' => null,
             ])->save();
 
-            $user->delete();
+            $lockedUser->delete();
 
             // Issue #2210: deactivation is the strongest account action an
             // admin can take, so it must kill every API session — exactly like
@@ -306,7 +318,9 @@ return new class extends Component
             // silently re-arms every token minted before deactivation. It is
             // inside the same transaction as the soft delete, so a rolled-back
             // deactivation (#1663) never strands a half-revoked account.
-            $user->tokens()->delete();
+            // #2252: the token DELETE runs after the `users` row lock above,
+            // so refresh's `users → tokens` order serialises against it.
+            $lockedUser->tokens()->delete();
         });
         $this->warning("$user->name غیرفعال شد", 'غیرفعال شد!', position: 'toast-bottom');
     }
@@ -329,7 +343,17 @@ return new class extends Component
             abort(403, 'تنها مدیران می‌توانند کاربران مدیر را فعال کنند.');
         }
 
-        $user->restore();
+        // Issue #2252: restore is the last line of defence for a token minted
+        // by a path that raced deactivation. Lock the target row first
+        // (`users → tokens`), drop any surviving token, then restore — a
+        // re-activated account never inherits an API session, even one that
+        // slipped past `delete()`'s token cleanup.
+        \Illuminate\Support\Facades\DB::transaction(function () use ($userId): void {
+            $lockedUser = User::withTrashed()->lockForUpdate()->findOrFail($userId);
+            $lockedUser->tokens()->delete();
+            $lockedUser->restore();
+        });
+
         $this->success("$user->name فعال شد", 'کاربر برگشت!', position: 'toast-bottom');
     }
 
@@ -547,11 +571,18 @@ return new class extends Component
             // the password change must not leave a new password with live
             // tokens. `$passwordChanged` stays outside for the success message.
             $user = \Illuminate\Support\Facades\DB::transaction(function () use ($passwordChanged, $passwordHash): User {
-                // #2052: lock the user row FIRST, before `units()->sync()`
-                // touches the pivot. `setPrimaryUnit()` takes the same lock, so
-                // two concurrent edits serialize here instead of deadlocking
-                // mid-transaction (owner decision on #2052).
-                $user = User::withTrashed()->lockForUpdate()->findOrFail($this->editing_user_id);
+                // #2052/#2252: lock the target AND every live admin in one
+                // `users.id`-ordered set before `units()->sync()` touches the
+                // pivot and before the survival guard. The old target-first
+                // lock here plus the guard's other-admins lock could deadlock
+                // against `delete()`, which took the admins first; both paths
+                // now share `lockAdminSurvivorSet()`.
+                $user = User::withTrashed()->findOrFail($this->editing_user_id);
+
+                $lockedUsers = RoleGuard::lockAdminSurvivorSet($user);
+                $user = $lockedUsers->first(
+                    static fn (User $lockedRow): bool => $lockedRow->is($user)
+                ) ?? $user;
 
                 if ($user->hasRole('admin') && ! $this->actor()->hasRole('admin')) {
                     abort(403, 'تنها مدیران می‌توانند کاربران مدیر را ویرایش کنند.');
@@ -560,7 +591,7 @@ return new class extends Component
                 // Issue #1663: the sync below must not leave zero active
                 // admins. Before any write, inside the same transaction, so a
                 // 403 rolls back everything.
-                RoleGuard::assertAdminUserSurvives($user, $this->role_ids);
+                RoleGuard::assertAdminUserSurvives($user, $this->role_ids, $lockedUsers);
 
                 $data = ['n_code' => $this->n_code];
 

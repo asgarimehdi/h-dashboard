@@ -4,6 +4,7 @@ namespace App\Support;
 
 use App\Models\User;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Collection;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
 
@@ -226,12 +227,21 @@ final class RoleGuard
      * MUST run inside a DB transaction: the `FOR UPDATE` is what stops two
      * admins from deactivating each other concurrently. `count()` cannot carry
      * `FOR UPDATE` on Postgres ("FOR UPDATE is not allowed with aggregate
-     * functions"), hence `pluck()`.
+     * functions"), hence locking rows and counting the instances.
+     *
+     * Issue #2252: the lock is the shared `lockAdminSurvivorSet()` (target ∪
+     * every live admin, one `users.id` order), not an "other admins" query.
+     * Callers that already took it pass the locked instances in `$lockedUsers`
+     * so the count reads that same snapshot; a direct call locks the set here.
      *
      * @param  array<int|string>|null  $roleIdsAfter
+     * @param  Collection<int, User>|null  $lockedUsers
      */
-    public static function assertAdminUserSurvives(User $target, ?array $roleIdsAfter = null): void
-    {
+    public static function assertAdminUserSurvives(
+        User $target,
+        ?array $roleIdsAfter = null,
+        ?Collection $lockedUsers = null,
+    ): void {
         // A soft-deleted account cannot authenticate (EloquentUserProvider reads
         // through the SoftDeletes global scope), so it is not a live admin.
         if ($target->trashed() || ! $target->hasRole(self::ADMIN)) {
@@ -247,16 +257,52 @@ final class RoleGuard
             }
         }
 
-        $otherAdmins = User::query()
-            ->whereHas('roles', fn (Builder $query) => $query->where('roles.name', self::ADMIN))
-            ->whereKeyNot($target->getKey())
-            ->orderBy('users.id')
-            ->lockForUpdate()
-            ->pluck('users.id');
+        $otherAdmins = ($lockedUsers ?? self::lockAdminSurvivorSet($target))
+            ->filter(fn (User $user): bool => ! $user->is($target)
+                && ! $user->trashed()
+                && $user->hasRole(self::ADMIN));
 
         if ($otherAdmins->isEmpty()) {
             abort(403, 'این آخرین کاربر دارای نقش مدیر است؛ با این تغییر هیچ مدیر فعالی باقی نمی‌ماند.');
         }
+    }
+
+    /**
+     * Issue #2252 — lock every row the last-admin guard reads, in one
+     * deterministic order.
+     *
+     * The guard needs the target row plus every live `admin` holder. Taking
+     * those locks in a single `users.id` order is what keeps two concurrent
+     * admin writes from deadlocking: deactivation used to lock only the OTHER
+     * admins before writing the target, while `updateUser()` locked the target
+     * before the admins, so each transaction could hold the row the other
+     * wanted and Postgres aborted one with SQLSTATE 40P01. Locking the union up
+     * front serialises both paths instead of hiding the race behind a retry.
+     *
+     * Locking every admin on every edit/deactivation is deliberate: the set is
+     * small and the operation rare, and it also covers a concurrent promotion.
+     *
+     * MUST run inside the caller's transaction, before the guard and before any
+     * write. The returned instances are the locked rows — write through them
+     * and pass them to `assertAdminUserSurvives()` so the survivor count reads
+     * this snapshot.
+     *
+     * @return Collection<int, User>
+     */
+    public static function lockAdminSurvivorSet(User $target): Collection
+    {
+        return User::withTrashed()
+            ->with('roles')
+            ->where(function (Builder $query) use ($target): void {
+                $query->whereKey($target->getKey())
+                    ->orWhere(function (Builder $admins): void {
+                        $admins->whereNull('users.deleted_at')
+                            ->whereHas('roles', fn (Builder $role) => $role->where('roles.name', self::ADMIN));
+                    });
+            })
+            ->orderBy('users.id')
+            ->lockForUpdate()
+            ->get();
     }
 
     private static function assertRoleIsNotAdmin(Role $role): void
