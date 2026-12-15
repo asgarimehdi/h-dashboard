@@ -15,8 +15,7 @@ class RunRegistry
 {
     public function __construct(
         private readonly string $rootPath,
-    ) {
-    }
+    ) {}
 
     /**
      * @return array<string, mixed>
