@@ -83,6 +83,10 @@
 - [agents/triage-labels.md](agents/triage-labels.md)
 - [agents/zabbix.md](agents/zabbix.md)
 
+## استقرار (deployment)
+
+- [راهنمای TLS/443 و پایش انقضای گواهی](deployment/tls-443.md)
+
 ## API
 
 - [OpenAPI](api/openapi.json)
