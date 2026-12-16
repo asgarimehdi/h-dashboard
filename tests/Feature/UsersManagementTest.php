@@ -9,8 +9,10 @@ use App\Services\AccessService;
 use App\Support\RoleGuard;
 use Database\Seeders\PermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Session;
 use Livewire\Livewire;
 use ReflectionMethod;
@@ -869,6 +871,63 @@ test('#2210: the backfill migration only clears tokens of already-deactivated us
 
     expect($trashed->tokens()->count())->toBe(0);
     $this->assertDatabaseHas('personal_access_tokens', ['id' => $activeTokenId]);
+});
+
+// ──────────────────────────────────────────────
+// Issue #2252 — target-row lock, trashed refresh, defensive restore
+// ──────────────────────────────────────────────
+
+test('#2252: refresh refuses a trashed holder without minting a token', function () {
+    $target = users1030Target($this->unit, '2252000001');
+    $token = $target->createToken('flutter-app', ['notifications:read'])->accessToken;
+
+    // Inside the last hour of its 24h life, so the route accepts the row.
+    DB::table('personal_access_tokens')->where('id', $token->id)->update([
+        'created_at' => now()->subMinutes(1380),
+        'expires_at' => now()->addMinutes(60),
+    ]);
+
+    // Deactivate without going through delete(): the token row survives, which
+    // is exactly the state a token minted by a racing path would leave behind.
+    $target->delete();
+
+    $target = User::withTrashed()->findOrFail($target->id);
+    $target->withAccessToken($token->fresh());
+
+    $request = Request::create('/api/token/refresh', 'POST', server: [
+        'HTTP_ACCEPT' => 'application/json',
+    ]);
+    $request->setUserResolver(fn () => $target);
+
+    // The `auth:sanctum` guard normally rejects a soft-deleted holder, so this
+    // invokes the route closure directly to pin the defence-in-depth re-check
+    // that runs after the users-row lock and before the mint.
+    $route = collect(Route::getRoutes()->getRoutes())->first(
+        fn ($route): bool => $route->uri() === 'api/token/refresh'
+            && in_array('POST', $route->methods(), true)
+    );
+    expect($route)->not->toBeNull();
+
+    $response = app()->call($route->getAction('uses'), ['request' => $request]);
+
+    expect($response->getStatusCode())->toBe(401);
+    expect($target->tokens()->count())->toBe(1);
+});
+
+test('#2252: restore clears a token that survived on the trashed account', function () {
+    $target = users1030Target($this->unit, '2252000002');
+
+    // Soft-delete directly, bypassing delete()'s token cleanup, then mint on
+    // the trashed model: a token that raced (or outlived) deactivation.
+    $target->delete();
+    $target->createToken('flutter-app');
+    expect($target->tokens()->count())->toBe(1);
+
+    Livewire::actingAs($this->admin)->test('users.index')
+        ->call('restore', $target->id);
+
+    expect($target->fresh()->trashed())->toBeFalse();
+    expect($target->tokens()->count())->toBe(0);
 });
 
 // Issue #1028: the account-to-person binding itself is a scope boundary.
