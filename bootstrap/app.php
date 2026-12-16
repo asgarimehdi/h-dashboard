@@ -8,6 +8,7 @@ use App\Http\Middleware\SecurityHeaders;
 use App\Http\Middleware\ValidateSessionEpoch;
 use App\Http\Middleware\ValidateUnitContext;
 use App\Jobs\SyncZabbixJob;
+use App\Support\ApiError;
 use App\Support\CacheHeaders;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
@@ -231,7 +232,14 @@ return Application::configure(basePath: dirname(__DIR__))
 
         // Custom handling for NotFoundHttpException to return clean 404 responses
         $exceptions->render(function (NotFoundHttpException $e, $request) {
-            if ($request->is('api/*') || $request->expectsJson()) {
+            if ($request->is('api/*')) {
+                // #2287: every API 404 carries the same body so an out-of-scope
+                // read cannot be told apart from a missing record — never leak
+                // the exception message or class here, not even in debug.
+                return ApiError::notFound();
+            }
+
+            if ($request->expectsJson()) {
                 // In debug mode, return the full exception details
                 if (config('app.debug')) {
                     return response()->json([
@@ -249,7 +257,12 @@ return Application::configure(basePath: dirname(__DIR__))
 
         // Custom handling for ModelNotFoundException (route model binding 404s)
         $exceptions->render(function (ModelNotFoundException $e, $request) {
-            if ($request->is('api/*') || $request->expectsJson()) {
+            if ($request->is('api/*')) {
+                // #2287: same generic body as NotFoundHttpException above.
+                return ApiError::notFound();
+            }
+
+            if ($request->expectsJson()) {
                 // In debug mode, return the full exception details
                 if (config('app.debug')) {
                     return response()->json([

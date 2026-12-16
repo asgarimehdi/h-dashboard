@@ -7,6 +7,7 @@ use App\Http\Requests\UnitScopedRequest;
 use App\Models\Unit;
 use App\Rules\PerPage;
 use App\Services\CacheInvalidationServiceInterface;
+use App\Support\ApiError;
 use App\Support\ScopeCacheKey;
 use App\Support\UnitAncestry;
 use Illuminate\Http\JsonResponse;
@@ -156,8 +157,8 @@ class OrgChartController extends Controller
         $accessibleIds = $request->accessibleIds();
 
         if (! in_array($unitId, $accessibleIds)) {
-            // Read path: out-of-scope is a 404 (API audit).
-            return response()->json(['message' => 'Unit not accessible.'], 404);
+            // Read path: out-of-scope is a generic 404 (#2287).
+            return ApiError::notFound();
         }
 
         $scopeHash = ScopeCacheKey::hash($accessibleIds);

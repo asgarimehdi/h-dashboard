@@ -13,6 +13,7 @@ use App\Observers\HardwareAuditObserver;
 use App\Rules\PerPage;
 use App\Services\HardwareAuditScope;
 use App\Services\HardwareWriteService;
+use App\Support\ApiError;
 use App\Support\ExcelCell;
 use App\Support\HardwareAuditChange;
 use App\Support\JalaliDateFormatter;
@@ -85,7 +86,7 @@ class HardwareAuditController extends Controller
         $this->assertAccessible($request, $hardware, read: true);
 
         if ($audit->hardware_id !== $hardware->id) {
-            return response()->json(['message' => 'Audit not found for this hardware.'], 404);
+            return ApiError::notFound();
         }
 
         $audit->load('user.person:id,n_code,f_name,l_name');
@@ -103,7 +104,7 @@ class HardwareAuditController extends Controller
         $this->assertAccessible($request, $hardware);
 
         if ($audit->hardware_id !== $hardware->id) {
-            return response()->json(['message' => 'Audit not found for this hardware.'], 404);
+            return ApiError::notFound();
         }
 
         $allowed = (new Hardware)->getFillable();
@@ -585,7 +586,12 @@ class HardwareAuditController extends Controller
             : $hardware->person()->value('u_id');
 
         if (! $unitId || ! in_array($unitId, $accessibleIds)) {
-            abort($read ? 404 : 403, 'Hardware record not accessible.');
+            if ($read) {
+                // #2287: out-of-scope reads are a generic 404 (no oracle).
+                abort(404);
+            }
+
+            abort(403, 'Hardware record not accessible.');
         }
     }
 

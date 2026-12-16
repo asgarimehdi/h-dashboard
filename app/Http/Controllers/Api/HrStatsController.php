@@ -8,6 +8,7 @@ use App\Models\Person;
 use App\Models\Unit;
 use App\Rules\PerPage;
 use App\Services\CacheInvalidationServiceInterface;
+use App\Support\ApiError;
 use App\Support\ScopeCacheKey;
 use App\Traits\PersianNormalizer;
 use Illuminate\Http\JsonResponse;
@@ -266,8 +267,8 @@ class HrStatsController extends Controller
             ->first();
 
         if (! $person || ! in_array($person->u_id, $accessibleIds)) {
-            // Read path: out-of-scope is a 404 (API audit).
-            return response()->json(['message' => 'Person not accessible.'], 404);
+            // Read path: out-of-scope is a generic 404 (#2287).
+            return ApiError::notFound();
         }
 
         return response()->json(['data' => $person]);
