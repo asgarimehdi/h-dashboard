@@ -4,11 +4,10 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Http\Requests\UnitScopedRequest;
-use App\Models\Hardware;
 use App\Models\Person;
-use App\Models\User;
 use App\Rules\PerPage;
 use App\Rules\StrictInteger;
+use App\Services\PersonDeletionOutcome;
 use App\Services\PersonService;
 use App\Support\PersonRules;
 use App\Traits\PersianNormalizer;
@@ -227,32 +226,36 @@ class PersonController extends Controller
             return response()->json(['message' => 'Person not accessible.'], 403);
         }
 
-        // Issue #959: hardwares.n_code has no FK, so deleting the person
-        // would silently orphan every hardware row it owns. Refuse while any
-        // hardware exists — this is the only app-level guard for that hole.
-        if (Hardware::where('n_code', $person->n_code)->exists()) {
-            return response()->json([
-                'message' => 'Cannot delete person: hardware records exist for this n_code.',
-            ], 422);
-        }
+        // #959/#2274: hardwares.n_code has no FK, so the guard and the delete
+        // must run under the person row lock in PersonService — otherwise a
+        // concurrent hardware create/update commits between them and leaves an
+        // orphan row. The route scope check above stays as the fast path; the
+        // service re-checks scope, hardware and linked users under the lock.
+        try {
+            $outcome = app(PersonService::class)->delete($person, $accessibleIds);
+        } catch (\Throwable $e) {
+            // Issue #1720: an account can be created between the locked
+            // User::withTrashed() check and the DELETE; users.n_code is a
+            // RESTRICT FK, so the database refuses the delete. Mirror
+            // UnitController: 422 with the same reason, never a 500.
+            report($e);
 
-        // Issue #1720: users.n_code is a RESTRICT FK. Deactivated accounts keep
-        // their row (User uses SoftDeletes), so they still block the delete —
-        // hence withTrashed.
-        if (User::withTrashed()->where('n_code', $person->n_code)->exists()) {
             return response()->json([
                 'message' => 'Cannot delete person: a user account is linked to this n_code (deactivated accounts included).',
             ], 422);
         }
 
-        try {
-            $person->delete();
-        } catch (\Throwable $e) {
-            // Issue #1720: an account can be created between the check above
-            // and this DELETE. Mirror UnitController: 422 with the same reason,
-            // never a 500.
-            report($e);
+        if ($outcome === PersonDeletionOutcome::OutOfScope) {
+            return response()->json(['message' => 'Person not accessible.'], 403);
+        }
 
+        if ($outcome === PersonDeletionOutcome::HardwareExists) {
+            return response()->json([
+                'message' => 'Cannot delete person: hardware records exist for this n_code.',
+            ], 422);
+        }
+
+        if ($outcome === PersonDeletionOutcome::UserLinked) {
             return response()->json([
                 'message' => 'Cannot delete person: a user account is linked to this n_code (deactivated accounts included).',
             ], 422);

@@ -1,12 +1,12 @@
 <?php
 use App\Models\Estekhdam;
-use App\Models\Hardware;
 use App\Models\Person as PersonModel;
 use App\Models\Radif;
 use App\Models\Semat;
 use App\Models\Tahsil;
 use App\Models\Unit;
 use App\Services\AccessService;
+use App\Services\PersonDeletionOutcome;
 use App\Services\PersonService;
 use App\Support\PersonRules;
 use App\Support\SignedDownload;
@@ -179,17 +179,32 @@ return new class extends Component
             return;
         }
 
-        // #959: hardwares.n_code has no FK, so deleting the person would
-        // silently orphan every hardware row it owns (invisible to every
-        // unit, uneditable by anyone). Refuse while any hardware exists.
-        if (Hardware::where('n_code', $person->n_code)->exists()) {
-            $this->error('امکان حذف وجود ندارد زیرا برای این پرسنل سخت‌افزار ثبت شده است.', position: 'toast-bottom');
-
-            return;
-        }
-
+        // #959/#2274: hardwares.n_code has no FK, so the guard and the delete
+        // must run under the person row lock in PersonService — otherwise a
+        // concurrent hardware create/update commits between them and leaves an
+        // orphan row. The scope check above stays as the fast path; the service
+        // re-checks scope, hardware and linked users under the lock.
         try {
-            $person->delete();
+            $outcome = app(PersonService::class)->delete($person, $accessibleIds);
+
+            if ($outcome === PersonDeletionOutcome::HardwareExists) {
+                $this->error('امکان حذف وجود ندارد زیرا برای این پرسنل سخت‌افزار ثبت شده است.', position: 'toast-bottom');
+
+                return;
+            }
+
+            if ($outcome === PersonDeletionOutcome::OutOfScope) {
+                $this->error('شما مجاز به حذف این پرسنل نیستید.', position: 'toast-bottom');
+
+                return;
+            }
+
+            if ($outcome === PersonDeletionOutcome::UserLinked) {
+                $this->error('امکان حذف وجود ندارد زیرا در جدول دیگری استفاده شده است.', position: 'toast-bottom');
+
+                return;
+            }
+
             $this->warning("$person->f_name $person->l_name حذف شد", 'با موفقیت', position: 'toast-bottom');
         } catch (\Exception $e) {
             $this->error('امکان حذف وجود ندارد زیرا در جدول دیگری استفاده شده است.', position: 'toast-bottom');

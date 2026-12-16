@@ -371,19 +371,21 @@ return new class extends Component
 
         $this->validate(HardwareRules::webRules($accessibleIds));
 
-        $person = Person::where('n_code', $this->n_code)->firstOrFail();
-
-        if (! in_array($person->u_id, $accessibleIds)) {
+        // #2274: the write path locks the person row and re-checks existence
+        // and scope inside the transaction. The validation above is a
+        // snapshot; a concurrent person delete/transfer must not leave an
+        // orphan or out-of-scope hardware row behind.
+        try {
+            app(\App\Services\HardwareWriteService::class)->create($this->only([
+                'n_code', 'pc_name', 'type', 'os', 'ip_valid', 'ip_local', 'mac',
+                'net_type', 'switch', 'port', 'shutdown', 'vlan', 'motherboard',
+                'cpu', 'ram', 'hdd', 'comments', 'mark', 'clean_at',
+            ]), $accessibleIds);
+        } catch (\App\Exceptions\HardwareWriteException) {
             $this->error('شما به این پرسنل دسترسی ندارید.', position: 'toast-bottom');
 
             return;
         }
-
-        Hardware::create($this->only([
-            'n_code', 'pc_name', 'type', 'os', 'ip_valid', 'ip_local', 'mac',
-            'net_type', 'switch', 'port', 'shutdown', 'vlan', 'motherboard',
-            'cpu', 'ram', 'hdd', 'comments', 'mark', 'clean_at',
-        ]));
 
         $this->success("سخت افزار {$this->pc_name} ایجاد شد", 'با موفقیت', position: 'toast-bottom');
         $this->cancelEdit();
@@ -452,11 +454,24 @@ return new class extends Component
             return;
         }
 
-        $hw->update($this->only([
-            'n_code', 'pc_name', 'type', 'os', 'ip_valid', 'ip_local', 'mac',
-            'net_type', 'switch', 'port', 'shutdown', 'vlan', 'motherboard',
-            'cpu', 'ram', 'hdd', 'comments', 'mark', 'clean_at',
-        ]));
+        // #2274: lock and re-check both the current and destination person
+        // under the transaction; the checks above remain the fast path.
+        try {
+            app(\App\Services\HardwareWriteService::class)->update($hw, $this->only([
+                'n_code', 'pc_name', 'type', 'os', 'ip_valid', 'ip_local', 'mac',
+                'net_type', 'switch', 'port', 'shutdown', 'vlan', 'motherboard',
+                'cpu', 'ram', 'hdd', 'comments', 'mark', 'clean_at',
+            ]), $accessibleIds);
+        } catch (\App\Exceptions\HardwareWriteException $e) {
+            $this->error(
+                $e->forCurrentPerson || $e->reason === \App\Exceptions\HardwareWriteException::HARDWARE_MISSING
+                    ? 'شما به این سخت‌افزار دسترسی ندارید.'
+                    : 'شما به این پرسنل دسترسی ندارید.',
+                position: 'toast-bottom'
+            );
+
+            return;
+        }
 
         $this->success("سخت افزار {$this->pc_name} بروزرسانی شد", 'با موفقیت', position: 'toast-bottom');
         $this->cancelEdit();
