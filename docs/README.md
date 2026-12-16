@@ -59,6 +59,10 @@
 - [contracts/tests/laravel-fixture-adapter-implementation-plan-v1.md](contracts/tests/laravel-fixture-adapter-implementation-plan-v1.md)
 - [contracts/tests/runner/README.md](contracts/tests/runner/README.md)
 
+## عملیات (operations)
+
+- [operations/monitoring.md](operations/monitoring.md) — آمادگی (`/ready`)، هشدارها و فعال‌سازی Sentry
+
 ## تصمیم‌های معماری (ADR)
 
 - [adr/0001-architecture-overview.md](adr/0001-architecture-overview.md)

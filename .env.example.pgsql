@@ -128,3 +128,25 @@ ZABBIX_TOKEN=
 # Unset, the 5-minute sync records a failed run and the dashboard banner flags it.
 ZABBIX_OUT_ITEM_ID=<item-id>
 ZABBIX_IN_ITEM_ID=<item-id>
+
+# ── Sentry (production only) ──
+# Leave the DSN empty to keep Sentry disabled (no external traffic). See
+# install-guid.md §14 and docs/operations/monitoring.md before enabling it.
+SENTRY_LARAVEL_DSN=
+SENTRY_TRACES_SAMPLE_RATE=0.2
+SENTRY_PROFILES_SAMPLE_RATE=0.1
+
+# ── Monitoring alert thresholds (#2276) ──
+# Consumed by the external alert runner; see docs/operations/monitoring.md.
+MONITORING_FAILED_JOBS_ENABLED=true
+MONITORING_FAILED_JOBS_THRESHOLD=1
+MONITORING_FAILED_JOBS_WINDOW_MINUTES=15
+MONITORING_DISK_ENABLED=true
+MONITORING_DISK_PATH=
+MONITORING_DISK_WARN_PERCENT=85
+MONITORING_DISK_CRITICAL_PERCENT=95
+MONITORING_CERT_ENABLED=false
+MONITORING_CERT_HOST=
+MONITORING_CERT_PORT=443
+MONITORING_CERT_WARN_DAYS=21
+MONITORING_CERT_CRITICAL_DAYS=7
