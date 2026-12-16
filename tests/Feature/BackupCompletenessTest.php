@@ -1,5 +1,6 @@
 <?php
 
+use App\Console\Commands\PruneStaleCache;
 use App\Exceptions\BackupValidationException;
 use App\Models\Attachment;
 use App\Models\Person;
@@ -10,15 +11,19 @@ use App\Models\User;
 use App\Services\Backup\BackupImportValidator;
 use App\Services\Backup\BackupService;
 use App\Services\Backup\RestoreService;
+use App\Services\CacheInvalidationServiceInterface;
 use App\Support\Backup\ArchiveAttachments;
 use App\Support\Backup\TableRegistry;
 use Database\Seeders\PermissionSeeder;
 use Database\Seeders\RoleSeeder;
+use Illuminate\Filesystem\FilesystemAdapter;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use Spatie\Permission\PermissionRegistrar;
 use Tests\Support\Concerns\InteractsWithBackupFiles;
 use Tests\Support\Concerns\InteractsWithTestSetup;
 use Tests\TestCase;
@@ -160,6 +165,74 @@ test('a full restore brings every spatie grant and the attachment bytes back', f
     expect(User::find($user->id)?->can('view_all_tickets'))->toBeTrue();
 });
 
+test('a failed attachment write still deletes stale files and invalidates caches after commit', function (bool $throw) {
+    [, , $user, $ticket, $attachment] = seedBackupCompletenessGraph();
+
+    $archive = app(BackupService::class)->exportAll();
+
+    // A row and file written after the export are stale on restore.
+    $stalePath = 'attachments/stale-'.Str::lower(Str::random(10)).'.pdf';
+    Storage::disk('local')->put($stalePath, 'stale-bytes');
+    Attachment::create([
+        'ticket_id' => $ticket->id,
+        'user_id' => $user->id,
+        'file_path' => $stalePath,
+        'file_name' => 'stale.pdf',
+        'file_size' => 11,
+    ]);
+
+    // The restored payload is missing, so the restore tries to write it.
+    Storage::disk('local')->delete($attachment->file_path);
+
+    $cache = app(CacheInvalidationServiceInterface::class);
+    $before = [];
+    foreach (PruneStaleCache::NAMESPACES as $namespace) {
+        $before[$namespace] = $cache->getVersion($namespace);
+    }
+
+    $registrar = app(PermissionRegistrar::class);
+    $registrar->forgetCachedPermissions();
+    $registrar->getPermissions();
+    expect(Cache::has($registrar->cacheKey))->toBeTrue();
+
+    $realLocal = Storage::disk('local');
+    $failingLocal = new class($realLocal->getDriver(), $realLocal->getAdapter(), $realLocal->getConfig(), $throw) extends FilesystemAdapter
+    {
+        public function __construct($driver, $adapter, array $config, private readonly bool $throw)
+        {
+            parent::__construct($driver, $adapter, $config);
+        }
+
+        public function writeStream($path, $resource, array $options = [])
+        {
+            if ($this->throw) {
+                throw new RuntimeException('disk is read-only');
+            }
+
+            return false;
+        }
+    };
+    Storage::set('local', $failingLocal);
+
+    expect(fn () => app(RestoreService::class)->restoreArchive($archive->path))
+        ->toThrow(RuntimeException::class);
+
+    Storage::set('local', $realLocal);
+
+    Storage::disk('local')->assertMissing($stalePath);
+    expect(DB::table('attachments')->where('file_path', $stalePath)->count())->toBe(0);
+
+    foreach ($before as $namespace => $version) {
+        expect($cache->getVersion($namespace))
+            ->toBe($version + 1, "The «{$namespace}» namespace was not bumped after a failed attachment write.");
+    }
+
+    expect(Cache::has($registrar->cacheKey))->toBeFalse();
+})->with([
+    'writeStream returns false' => [false],
+    'writeStream throws' => [true],
+]);
+
 test('a per-table attachments backup carries and restores its payload', function () {
     [, , , , $attachment] = seedBackupCompletenessGraph();
 
@@ -228,6 +301,30 @@ test('an archive with an unsafe attachment entry is refused before any write', f
     Storage::disk('local')->assertMissing($attachment->file_path);
     expect(file_exists(storage_path('app/private/escape.pdf')))->toBeFalse();
     expect(file_exists(storage_path('framework/testing/disks/local/../escape.pdf')))->toBeFalse();
+});
+
+test('an archive with an attachment entry outside attachments/ is refused before any write', function () {
+    [, , $user, , $attachment] = seedBackupCompletenessGraph();
+
+    $archive = app(BackupService::class)->exportAll();
+    $entries = $this->backupZipEntries($archive->path);
+    $entries['files/outside/escape.pdf'] = 'escape';
+
+    $forged = $this->backupMakeZip(
+        storage_path('app/private/backup/outside-attachments-'.Str::random(8).'.zip'),
+        $entries
+    );
+
+    DB::table('model_has_roles')->where('model_id', $user->id)->delete();
+    Storage::disk('local')->delete($attachment->file_path);
+
+    expect(fn () => app(RestoreService::class)->restoreArchive($forged))
+        ->toThrow(BackupValidationException::class);
+
+    expect(DB::table('model_has_roles')->where('model_id', $user->id)->count())->toBe(0);
+    Storage::disk('local')->assertMissing($attachment->file_path);
+    expect(file_exists(storage_path('app/private/outside/escape.pdf')))->toBeFalse();
+    expect(file_exists(storage_path('framework/testing/disks/local/outside/escape.pdf')))->toBeFalse();
 });
 
 test('export skips missing and escaping attachment paths instead of failing', function () {

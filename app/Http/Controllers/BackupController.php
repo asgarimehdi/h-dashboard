@@ -46,7 +46,7 @@ class BackupController extends Controller
         // system tables and the Spatie tables stay out of every backup.
         abort_unless($this->registry->isRegistered($table), 404);
 
-        $archive = $this->backups->exportTable($table);
+        $archive = $this->backups->exportTable($table, bestEffortOffHost: true);
 
         ActivityLogService::log(
             'backup',
@@ -66,7 +66,7 @@ class BackupController extends Controller
     {
         $this->assertAdmin($request);
 
-        $archive = $this->backups->exportAll();
+        $archive = $this->backups->exportAll(bestEffortOffHost: true);
 
         ActivityLogService::log(
             'backup',

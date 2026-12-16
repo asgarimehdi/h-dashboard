@@ -1,10 +1,13 @@
 <?php
 
 use App\Models\BackupRun;
+use App\Models\User;
 use App\Services\Backup\BackupService;
+use Database\Seeders\PermissionSeeder;
 use Illuminate\Filesystem\FilesystemAdapter;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Tests\Support\Concerns\InteractsWithBackupFiles;
 use Tests\Support\Concerns\InteractsWithTestSetup;
@@ -137,3 +140,39 @@ test('a failed off-host copy fails backup:create and records the failure', funct
     expect($run->status)->toBe(BackupRun::STATUS_FAILURE);
     expect($run->message)->toContain('off-host');
 });
+
+test('a manual backup download still serves the local archive and logs when the off-host copy fails', function (string $route, array $parameters) {
+    $this->seed(PermissionSeeder::class);
+    $admin = User::factory()->create();
+    $admin->assignRole('admin');
+
+    $disk = Mockery::mock(FilesystemAdapter::class);
+    $disk->shouldReceive('put')->once()->andThrow(new RuntimeException('off-host unavailable'));
+    Storage::set('offhost_failing', $disk);
+
+    config([
+        'backup.offhost.disk' => 'offhost_failing',
+        'backup.offhost.path' => 'backups',
+    ]);
+
+    Log::spy();
+
+    $response = $this->actingAs($admin)
+        ->get($this->signedBackupUrl($route, $parameters));
+
+    $response->assertOk()->assertDownload();
+    expect($response->streamedContent())->toStartWith('PK');
+
+    // The local archive was served and removed; no orphan stays behind.
+    expect(glob(storage_path('app/private/backup').'/backup-*') ?: [])->toBe([]);
+
+    Log::shouldHaveReceived('warning')
+        ->once()
+        ->withArgs(function (string $message, array $context): bool {
+            return str_contains($message, 'off-host')
+                && isset($context['archive'], $context['error']);
+        });
+})->with([
+    'full' => ['backup.full', []],
+    'table' => ['backup.table', ['table' => 'users']],
+]);

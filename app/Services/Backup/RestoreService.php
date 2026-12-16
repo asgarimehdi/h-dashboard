@@ -252,14 +252,19 @@ class RestoreService
                 : [];
 
             // A rolled-back restore must not touch a file or a cache
-            // version: all three are outside the transaction.
+            // version: all three are outside the transaction. Cleanup and
+            // cache invalidation still run when a file write fails after the
+            // commit — otherwise a disk-full error would serve pre-restore
+            // grants and leave stale files behind.
             DB::afterCommit(function () use ($source, $restorePaths, $stale): void {
-                if ($restorePaths !== []) {
-                    $source->writeAttachments($restorePaths);
+                try {
+                    if ($restorePaths !== []) {
+                        $source->writeAttachments($restorePaths);
+                    }
+                } finally {
+                    AttachmentFiles::delete($stale);
+                    $this->invalidateCaches();
                 }
-
-                AttachmentFiles::delete($stale);
-                $this->invalidateCaches();
             });
 
             return new RestoreResult(
@@ -333,14 +338,19 @@ class RestoreService
             $restorePaths = $this->writableAttachmentPaths($pathsAfter);
 
             // A rolled-back restore must not touch a file or a cache
-            // version: all three are outside the transaction.
+            // version: all three are outside the transaction. Cleanup and
+            // cache invalidation still run when a file write fails after the
+            // commit — otherwise a disk-full error would serve pre-restore
+            // grants and leave stale files behind.
             DB::afterCommit(function () use ($source, $restorePaths, $stale): void {
-                if ($restorePaths !== []) {
-                    $source->writeAttachments($restorePaths);
+                try {
+                    if ($restorePaths !== []) {
+                        $source->writeAttachments($restorePaths);
+                    }
+                } finally {
+                    AttachmentFiles::delete($stale);
+                    $this->invalidateCaches();
                 }
-
-                AttachmentFiles::delete($stale);
-                $this->invalidateCaches();
             });
 
             return new RestoreResult(
@@ -672,9 +682,10 @@ class RestoreService
     /**
      * The restored attachment paths a crafted archive may write.
      *
-     * A path escaping the disk root is never passed to the writer; the
-     * normal reader already rejects such paths on export and restore, so
-     * this is a second, independent guard.
+     * Only paths under the `attachments/` prefix are attachment payloads, and
+     * a path escaping the disk root is never passed to the writer; both are
+     * independent guards against a crafted archive writing elsewhere under
+     * the private disk.
      *
      * @param  list<string>  $paths
      * @return list<string>
@@ -683,7 +694,7 @@ class RestoreService
     {
         return array_values(array_filter(
             $paths,
-            static fn (string $path): bool => ArchiveAttachments::isSafeRelativePath($path)
+            static fn (string $path): bool => ArchiveAttachments::isAttachmentPath($path)
         ));
     }
 

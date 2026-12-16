@@ -7,6 +7,7 @@ use App\Support\Backup\ArchiveAttachments;
 use App\Support\Backup\BackupArchive;
 use App\Support\Backup\TableRegistry;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
@@ -67,9 +68,13 @@ class BackupService
     /**
      * Back up one table.
      *
+     * `$bestEffortOffHost` lets the manual download path keep serving the
+     * completed local archive when the optional off-host copy fails; the
+     * scheduled path keeps failing loudly instead.
+     *
      * @throws InvalidArgumentException when the table is not part of the registry.
      */
-    public function exportTable(string $table): BackupArchive
+    public function exportTable(string $table, bool $bestEffortOffHost = false): BackupArchive
     {
         if (! $this->registry->isRegistered($table)) {
             throw new InvalidArgumentException("جدول «{$table}» در رجیستری بک‌آپ نیست.");
@@ -95,7 +100,7 @@ class BackupService
             // A one-table archive stays a PER-TABLE archive: it carries no
             // manifest, so the reader does not mistake it for a full backup.
             $path = $this->writeArchive($directory, $filename, [$table.'.json' => $temp], null, $attachments);
-            $this->copyToOffHost($path, $filename);
+            $this->copyToOffHostOrReport($path, $filename, $bestEffortOffHost);
 
             return new BackupArchive($path, $filename, $manifestTables);
         } finally {
@@ -110,8 +115,12 @@ class BackupService
      * (issue #2056) while the manual download path keeps `backupPath()` — the
      * staged files and the finished archive live together, so neither path can
      * see the other's leftovers.
+     *
+     * `$bestEffortOffHost` is passed by the manual download path only: a
+     * temporary off-host outage must not block the admin from downloading the
+     * completed local archive.
      */
-    public function exportAll(?string $directory = null): BackupArchive
+    public function exportAll(?string $directory = null, bool $bestEffortOffHost = false): BackupArchive
     {
         $tables = $this->registry->tables();
         $filename = $this->archiveFilename('backup-full');
@@ -140,7 +149,7 @@ class BackupService
             });
 
             $path = $this->writeArchive($directory, $filename, $files, $this->manifest($manifestTables), $attachments);
-            $this->copyToOffHost($path, $filename);
+            $this->copyToOffHostOrReport($path, $filename, $bestEffortOffHost);
 
             return new BackupArchive($path, $filename, $manifestTables);
         } finally {
@@ -754,6 +763,31 @@ class BackupService
         }
 
         return $path;
+    }
+
+    /**
+     * Copy to the off-host disk, or log and continue on the manual-download
+     * path.
+     *
+     * The local archive is already complete when this runs, so an unavailable
+     * off-host disk must not turn an admin's manual download into a 500 (and
+     * leave the archive orphaned). `backup:create` keeps the strict behaviour
+     * and records a failed run.
+     */
+    private function copyToOffHostOrReport(string $archivePath, string $filename, bool $bestEffort): void
+    {
+        try {
+            $this->copyToOffHost($archivePath, $filename);
+        } catch (Throwable $exception) {
+            if (! $bestEffort) {
+                throw $exception;
+            }
+
+            Log::warning('Manual backup off-host copy failed; serving the local archive.', [
+                'archive' => $filename,
+                'error' => $exception->getMessage(),
+            ]);
+        }
     }
 
     /**

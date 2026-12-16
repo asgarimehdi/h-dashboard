@@ -23,6 +23,12 @@ final class ArchiveAttachments
     public const PREFIX = 'files/';
 
     /**
+     * Prefix of every relative path an attachment may live under on the
+     * private `local` disk.
+     */
+    public const ATTACHMENTS_DIRECTORY = 'attachments/';
+
+    /**
      * Is this an attachment payload entry rather than a table document?
      */
     public static function isEntry(string $entryName): bool
@@ -32,7 +38,8 @@ final class ArchiveAttachments
 
     /**
      * The relative path carried by an attachment archive entry, or `null`
-     * when the entry would escape the disk root or is otherwise unsafe.
+     * when the entry would escape the disk root, is outside `attachments/`,
+     * or is otherwise unsafe.
      */
     public static function relativePathFromEntry(string $entryName): ?string
     {
@@ -42,7 +49,7 @@ final class ArchiveAttachments
 
         $relative = substr($entryName, strlen(self::PREFIX));
 
-        return self::isSafeRelativePath($relative) ? $relative : null;
+        return self::isAttachmentPath($relative) ? $relative : null;
     }
 
     /**
@@ -63,7 +70,16 @@ final class ArchiveAttachments
     {
         $path = AttachmentPath::normalize((string) ($raw ?? ''));
 
-        return self::isSafeRelativePath($path) ? $path : null;
+        return self::isAttachmentPath($path) ? $path : null;
+    }
+
+    /**
+     * A safe relative path under the attachment directory.
+     */
+    public static function isAttachmentPath(string $path): bool
+    {
+        return str_starts_with($path, self::ATTACHMENTS_DIRECTORY)
+            && self::isSafeRelativePath($path);
     }
 
     /**
