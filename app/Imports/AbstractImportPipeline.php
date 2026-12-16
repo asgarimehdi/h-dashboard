@@ -340,6 +340,14 @@ abstract class AbstractImportPipeline
     }
 
     /**
+     * Hook for subclasses that must acquire row locks (or re-validate against
+     * locked rows) after dedupe and before the first chunk write.
+     *
+     * Runs inside the sheet-wide transaction opened by maatwebsite/excel.
+     */
+    protected function beforeFlushWrites(): void {}
+
+    /**
      * Dedupe the queued creates, write both queues in chunks, then let the
      * entity bump its cache namespaces.
      *
@@ -360,6 +368,8 @@ abstract class AbstractImportPipeline
 
         $this->dedupePendingCreates();
         $hasAfterDedupe = ! empty($this->pendingCreates) || ! empty($this->pendingUpdates);
+
+        $this->beforeFlushWrites();
 
         foreach (array_chunk($this->pendingCreates, static::CHUNK_SIZE) as $chunk) {
             $this->insertCreateChunk($chunk);

@@ -12,6 +12,7 @@ use App\Services\PersonService;
 use App\Support\PersonRules;
 use App\Traits\PersianNormalizer;
 use Dedoc\Scramble\Attributes\QueryParameter;
+use Illuminate\Database\QueryException;
 use Illuminate\Http\JsonResponse;
 
 class PersonController extends Controller
@@ -233,11 +234,18 @@ class PersonController extends Controller
         // service re-checks scope, hardware and linked users under the lock.
         try {
             $outcome = app(PersonService::class)->delete($person, $accessibleIds);
-        } catch (\Throwable $e) {
+        } catch (QueryException $e) {
             // Issue #1720: an account can be created between the locked
             // User::withTrashed() check and the DELETE; users.n_code is a
-            // RESTRICT FK, so the database refuses the delete. Mirror
-            // UnitController: 422 with the same reason, never a 500.
+            // RESTRICT FK, so the database refuses the delete (SQLSTATE 23503).
+            // Mirror UnitController: 422 with the same reason, never a 500.
+            // Any other database error (deadlock 40P01, lock timeout, dropped
+            // connection) is infrastructure, not "a user account is linked" —
+            // rethrow so it surfaces as a 500 / retry instead of a misleading 422.
+            if (($e->errorInfo[0] ?? (string) $e->getCode()) !== '23503') {
+                throw $e;
+            }
+
             report($e);
 
             return response()->json([

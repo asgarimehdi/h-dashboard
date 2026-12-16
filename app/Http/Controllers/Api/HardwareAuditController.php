@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Exceptions\HardwareWriteException;
 use App\Exports\HardwareAuditsExport;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\UnitScopedRequest;
@@ -11,6 +12,7 @@ use App\Models\Person;
 use App\Observers\HardwareAuditObserver;
 use App\Rules\PerPage;
 use App\Services\HardwareAuditScope;
+use App\Services\HardwareWriteService;
 use App\Support\ExcelCell;
 use App\Support\HardwareAuditChange;
 use App\Support\JalaliDateFormatter;
@@ -145,6 +147,7 @@ class HardwareAuditController extends Controller
 
         // Parse the old value back to its original type
         $restoredValue = $this->parseValueForRestore($oldValue, $request->field);
+        $accessibleIds = $request->accessibleIds();
 
         // Verify target unit is accessible when restoring n_code
         if ($request->field === 'n_code' && $restoredValue !== null) {
@@ -152,7 +155,6 @@ class HardwareAuditController extends Controller
             if (! $person) {
                 return response()->json(['message' => 'Person not found.'], 422);
             }
-            $accessibleIds = $request->accessibleIds();
             if (! in_array($person->u_id, $accessibleIds, true)) {
                 return response()->json(['message' => 'Cannot restore hardware to a person in an inaccessible unit.'], 403);
             }
@@ -168,27 +170,42 @@ class HardwareAuditController extends Controller
         // was written. bulk_delete rows store a sentinel in `new`, not a value.
         $guardApplies = $audit->action !== 'bulk_delete';
 
-        $outcome = DB::transaction(function () use ($hardware, $request, $restoredValue, $newValue, $rollbackChanges, $guardApplies): string {
-            $locked = Hardware::query()->whereKey($hardware->getKey())->lockForUpdate()->first();
+        try {
+            $outcome = DB::transaction(function () use ($hardware, $request, $restoredValue, $newValue, $rollbackChanges, $guardApplies, $accessibleIds): string {
+                $locked = Hardware::query()->whereKey($hardware->getKey())->lockForUpdate()->first();
 
-            if ($locked === null) {
-                return 'missing';
+                if ($locked === null) {
+                    return 'missing';
+                }
+
+                if ($guardApplies
+                    && HardwareAuditChange::storedForm($locked->getAttribute($request->field))
+                        !== HardwareAuditChange::storedForm($newValue)) {
+                    return 'stale';
+                }
+
+                // #2274: locking hardware first then the destination person
+                // keeps update()'s lock order and serializes this write with
+                // PersonService::delete() (the pre-check above is a snapshot).
+                if ($request->field === 'n_code' && $restoredValue !== null) {
+                    app(HardwareWriteService::class)->lockAccessiblePerson((string) $restoredValue, $accessibleIds);
+                }
+
+                $locked->update([$request->field => $restoredValue]);
+
+                // Log the rollback as a new audit entry (same transaction).
+                app(HardwareAuditObserver::class)
+                    ->recordRollbackAudit($locked, $rollbackChanges, $request->user()?->id);
+
+                return 'ok';
+            });
+        } catch (HardwareWriteException $e) {
+            if ($e->reason === HardwareWriteException::PERSON_MISSING) {
+                return response()->json(['message' => 'Person not found.'], 422);
             }
 
-            if ($guardApplies
-                && HardwareAuditChange::storedForm($locked->getAttribute($request->field))
-                    !== HardwareAuditChange::storedForm($newValue)) {
-                return 'stale';
-            }
-
-            $locked->update([$request->field => $restoredValue]);
-
-            // Log the rollback as a new audit entry (same transaction).
-            app(HardwareAuditObserver::class)
-                ->recordRollbackAudit($locked, $rollbackChanges, $request->user()?->id);
-
-            return 'ok';
-        });
+            return response()->json(['message' => 'Cannot restore hardware to a person in an inaccessible unit.'], 403);
+        }
 
         if ($outcome !== 'ok') {
             return response()->json([
@@ -270,7 +287,15 @@ class HardwareAuditController extends Controller
         );
 
         try {
-            $hardware = DB::transaction(function () use ($restoreData, $rollbackChanges, $user): Hardware {
+            $hardware = DB::transaction(function () use ($restoreData, $rollbackChanges, $user, $request): Hardware {
+                // #2274: lock the referenced person before inserting so a
+                // concurrent PersonService::delete() either commits first
+                // (this fails) or sees the restored hardware and refuses.
+                $nCode = $restoreData['n_code'] ?? null;
+                if ($nCode !== null) {
+                    app(HardwareWriteService::class)->lockAccessiblePerson((string) $nCode, $request->accessibleIds());
+                }
+
                 $hardware = new Hardware;
                 $hardware->forceFill($restoreData)->save();
 
@@ -306,6 +331,12 @@ class HardwareAuditController extends Controller
             // Caught OUTSIDE the transaction: catching inside would leave the
             // Postgres transaction aborted (25P02).
             return response()->json(['message' => 'This hardware record still exists — use rollback instead.'], 422);
+        } catch (HardwareWriteException $e) {
+            if ($e->reason === HardwareWriteException::PERSON_MISSING) {
+                return response()->json(['message' => 'Person not found.'], 422);
+            }
+
+            return response()->json(['message' => 'Cannot restore hardware to a person in an inaccessible unit.'], 403);
         }
 
         return response()->json([

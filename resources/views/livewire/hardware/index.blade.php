@@ -297,7 +297,7 @@ return new class extends Component
         ]);
     }
 
-    /** Explicit allowlist of client-supplied property names. */
+    /** @var list<string> Explicit allowlist of client-supplied property names. */
     private const TOGGLE_FILTER_ALLOWLIST = [
         'filterType',
         'filterOs',
@@ -381,8 +381,13 @@ return new class extends Component
                 'net_type', 'switch', 'port', 'shutdown', 'vlan', 'motherboard',
                 'cpu', 'ram', 'hdd', 'comments', 'mark', 'clean_at',
             ]), $accessibleIds);
-        } catch (\App\Exceptions\HardwareWriteException) {
-            $this->error('شما به این پرسنل دسترسی ندارید.', position: 'toast-bottom');
+        } catch (\App\Exceptions\HardwareWriteException $e) {
+            $this->error(
+                $e->reason === \App\Exceptions\HardwareWriteException::PERSON_MISSING
+                    ? 'این پرسنل دیگر وجود ندارد.'
+                    : 'شما به این پرسنل دسترسی ندارید.',
+                position: 'toast-bottom'
+            );
 
             return;
         }

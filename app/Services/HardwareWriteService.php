@@ -86,9 +86,15 @@ final class HardwareWriteService
     }
 
     /**
+     * Lock the person row for `$nCode` FOR UPDATE and re-check existence and
+     * organizational scope. Must be called inside a transaction. Shared by
+     * every direct writer of `hardwares.n_code` (audit rollback/restore and
+     * bulk import as well as create/update) so all of them serialize with
+     * `PersonService::delete()`.
+     *
      * @param  list<int>  $accessibleUnitIds
      */
-    private function lockAccessiblePerson(string $nCode, array $accessibleUnitIds): Person
+    public function lockAccessiblePerson(string $nCode, array $accessibleUnitIds): Person
     {
         $person = Person::query()
             ->where('n_code', $nCode)
@@ -99,12 +105,78 @@ final class HardwareWriteService
             throw HardwareWriteException::personMissing();
         }
 
-        $accessible = array_map('intval', $accessibleUnitIds);
-
-        if (! in_array((int) $person->u_id, $accessible, true)) {
+        if (! in_array((int) $person->u_id, array_map('intval', $accessibleUnitIds), true)) {
             throw HardwareWriteException::personOutOfScope();
         }
 
         return $person;
+    }
+
+    /**
+     * Lock a batch of person rows in deterministic (sorted n_code) order and
+     * re-check every one exists and is in scope. Must be called inside a
+     * transaction. Used by the bulk importer, which writes many hardware rows
+     * in one sheet-wide transaction.
+     *
+     * @param  list<string>  $nCodes
+     * @param  list<int>  $accessibleUnitIds
+     */
+    public function lockAccessiblePersons(array $nCodes, array $accessibleUnitIds): void
+    {
+        $nCodes = array_values(array_unique(array_filter(
+            array_map('strval', $nCodes),
+            static fn (string $nCode): bool => $nCode !== '',
+        )));
+        sort($nCodes);
+
+        if ($nCodes === []) {
+            return;
+        }
+
+        $persons = Person::query()
+            ->whereIn('n_code', $nCodes)
+            ->orderBy('n_code')
+            ->lockForUpdate()
+            ->get()
+            ->keyBy(static fn (Person $person): string => (string) $person->n_code);
+
+        $accessible = array_map('intval', $accessibleUnitIds);
+
+        foreach ($nCodes as $nCode) {
+            $person = $persons->get($nCode);
+
+            if ($person === null) {
+                throw HardwareWriteException::personMissing();
+            }
+
+            if (! in_array((int) $person->u_id, $accessible, true)) {
+                throw HardwareWriteException::personOutOfScope();
+            }
+        }
+    }
+
+    /**
+     * Lock existing hardware rows FOR UPDATE in ascending id order.
+     *
+     * `update()` locks the hardware row before any person row; the bulk
+     * importer does the same before taking person locks so the global lock
+     * order stays uniform (hardware -> person sorted by n_code).
+     *
+     * @param  list<int>  $ids
+     */
+    public function lockHardwareRows(array $ids): void
+    {
+        $ids = array_values(array_unique(array_map('intval', $ids)));
+        sort($ids);
+
+        if ($ids === []) {
+            return;
+        }
+
+        Hardware::query()
+            ->whereIn('id', $ids)
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->get(['id']);
     }
 }

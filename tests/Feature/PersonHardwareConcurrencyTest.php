@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\Hardware;
+use App\Models\HardwareAudit;
 use App\Models\Person;
 use App\Models\Unit;
 use App\Models\User;
@@ -10,6 +11,7 @@ use Illuminate\Contracts\Process\InvokedProcess;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Process;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\PermissionRegistrar;
@@ -218,6 +220,143 @@ $kernel->terminate($request, $response);
 touch($done.'.done');
 PHP;
 
+    private const API_AUDIT_ROLLBACK_CHILD = <<<'PHP'
+$base = $argv[1];
+require $base.'/vendor/autoload.php';
+$app = require $base.'/bootstrap/app.php';
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+
+$hardwareId = (int) $argv[2];
+$auditId = (int) $argv[3];
+$token = (string) $argv[4];
+$done = (string) $argv[5];
+
+file_put_contents($done.'.pid', (string) Illuminate\Support\Facades\DB::selectOne('select pg_backend_pid() as pid')->pid);
+
+$request = Illuminate\Http\Request::create(
+    '/api/hardware/'.$hardwareId.'/audits/'.$auditId.'/rollback',
+    'POST',
+    ['field' => 'n_code'],
+    [], [],
+    [
+        'HTTP_AUTHORIZATION' => 'Bearer '.$token,
+        'HTTP_ACCEPT' => 'application/json',
+    ]
+);
+
+$kernel = $app->make(Illuminate\Contracts\Http\Kernel::class);
+$response = $kernel->handle($request);
+echo $response->getStatusCode();
+$kernel->terminate($request, $response);
+touch($done.'.done');
+PHP;
+
+    private const LIVEWIRE_AUDIT_ROLLBACK_CHILD = <<<'PHP'
+$base = $argv[1];
+require $base.'/vendor/autoload.php';
+$app = require $base.'/bootstrap/app.php';
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+
+$hardwareId = (int) $argv[2];
+$auditId = (int) $argv[3];
+$actorId = (int) $argv[4];
+$unitId = (int) $argv[5];
+$done = (string) $argv[6];
+
+file_put_contents($done.'.pid', (string) Illuminate\Support\Facades\DB::selectOne('select pg_backend_pid() as pid')->pid);
+
+session(['current_unit_id' => $unitId]);
+$actor = App\Models\User::findOrFail($actorId);
+Livewire\Livewire::actingAs($actor);
+Livewire\Livewire::test('hardware.index')
+    ->call('loadHistory', $hardwareId)
+    ->call('rollbackHistoryField', $auditId, 'n_code');
+echo 'ok';
+touch($done.'.done');
+PHP;
+
+    private const API_RESTORE_RECORD_CHILD = <<<'PHP'
+$base = $argv[1];
+require $base.'/vendor/autoload.php';
+$app = require $base.'/bootstrap/app.php';
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+
+$auditId = (int) $argv[2];
+$token = (string) $argv[3];
+$done = (string) $argv[4];
+
+file_put_contents($done.'.pid', (string) Illuminate\Support\Facades\DB::selectOne('select pg_backend_pid() as pid')->pid);
+
+$request = Illuminate\Http\Request::create(
+    '/api/hardware/audits/'.$auditId.'/restore-record',
+    'POST',
+    [], [], [],
+    [
+        'HTTP_AUTHORIZATION' => 'Bearer '.$token,
+        'HTTP_ACCEPT' => 'application/json',
+    ]
+);
+
+$kernel = $app->make(Illuminate\Contracts\Http\Kernel::class);
+$response = $kernel->handle($request);
+echo $response->getStatusCode();
+$kernel->terminate($request, $response);
+touch($done.'.done');
+PHP;
+
+    private const LIVEWIRE_RESTORE_RECORD_CHILD = <<<'PHP'
+$base = $argv[1];
+require $base.'/vendor/autoload.php';
+$app = require $base.'/bootstrap/app.php';
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+
+$auditId = (int) $argv[2];
+$actorId = (int) $argv[3];
+$unitId = (int) $argv[4];
+$done = (string) $argv[5];
+
+file_put_contents($done.'.pid', (string) Illuminate\Support\Facades\DB::selectOne('select pg_backend_pid() as pid')->pid);
+
+session(['current_unit_id' => $unitId]);
+$actor = App\Models\User::findOrFail($actorId);
+Livewire\Livewire::actingAs($actor);
+Livewire\Livewire::test('hardware.index')->call('restoreRecord', $auditId);
+echo 'ok';
+touch($done.'.done');
+PHP;
+
+    private const IMPORT_HARDWARE_JOB_CHILD = <<<'PHP'
+$base = $argv[1];
+require $base.'/vendor/autoload.php';
+$app = require $base.'/bootstrap/app.php';
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+
+$path = (string) $argv[2];
+$action = (string) $argv[3];
+$unitId = (int) $argv[4];
+$userId = (int) $argv[5];
+$done = (string) $argv[6];
+
+file_put_contents($done.'.pid', (string) Illuminate\Support\Facades\DB::selectOne('select pg_backend_pid() as pid')->pid);
+
+$job = new App\Jobs\ImportHardwareJob(
+    path: $path,
+    compareKey: 'pc_name',
+    selectedActions: ['row_2' => $action],
+    accessibleUnitIds: [$unitId],
+    userId: $userId,
+    source: 'import',
+);
+
+try {
+    $job->handle();
+    echo 'ok';
+} catch (Throwable $e) {
+    echo 'rejected';
+}
+touch($done.'.done');
+PHP;
+
     public function test_api_person_delete_racing_hardware_create_leaves_no_orphan_hardware(): void
     {
         $fixture = $this->createFixture();
@@ -342,6 +481,308 @@ PHP;
             $this->cleanUp($fixture, [$hardware->id]);
             $this->removeDir($dir);
         }
+    }
+
+    public function test_api_audit_n_code_rollback_racing_person_delete_leaves_no_orphan_hardware(): void
+    {
+        $fixture = $this->createFixture();
+        $hardware = Hardware::create([
+            'n_code' => $fixture['target']->n_code,
+            'pc_name' => 'RACE_ROLLBACK_TARGET',
+            'shutdown' => false,
+            'mark' => false,
+        ]);
+        $hardware->update(['n_code' => $fixture['actorPerson']->n_code]);
+        $audit = HardwareAudit::where('hardware_id', $hardware->id)
+            ->where('action', 'updated')
+            ->latest('id')
+            ->firstOrFail();
+        $dir = $this->makeDir('api-rollback-race');
+        $processes = [];
+
+        try {
+            $delete = Process::env($this->childEnvironment())->path(base_path())->timeout(60)->start([
+                PHP_BINARY, '-r', self::API_DELETE_CHILD, base_path(), $fixture['target']->n_code, $fixture['token'], $dir.'/delete',
+            ]);
+            $processes[] = $delete;
+
+            $this->awaitFile($dir.'/delete.paused', 'person delete pre-check pause');
+
+            $rollback = Process::env($this->childEnvironment())->path(base_path())->timeout(60)->start([
+                PHP_BINARY, '-r', self::API_AUDIT_ROLLBACK_CHILD, base_path(), (string) $hardware->id, (string) $audit->id, $fixture['token'], $dir.'/rollback',
+            ]);
+            $processes[] = $rollback;
+
+            $this->awaitDoneOrWaitingOn($dir.'/rollback', 'persons');
+
+            touch($dir.'/delete.proceed');
+
+            $deleteResult = $delete->wait();
+            $rollbackResult = $rollback->wait();
+
+            $this->assertSame(0, $deleteResult->exitCode(), 'Delete child failed: '.$deleteResult->errorOutput());
+            $this->assertSame(0, $rollbackResult->exitCode(), 'Rollback child failed: '.$rollbackResult->errorOutput());
+            $this->assertSame('200', trim($deleteResult->output()));
+            $this->assertNotSame('200', trim($rollbackResult->output()), 'Audit rollback must not commit against a deleted person.');
+
+            $this->assertSame(0, $this->orphanHardwareCount($fixture['target']->n_code));
+            $this->assertSame($fixture['actorPerson']->n_code, $hardware->fresh()->n_code);
+        } finally {
+            $this->stopProcesses($processes);
+            $this->cleanUp($fixture, [$hardware->id]);
+            $this->removeDir($dir);
+        }
+    }
+
+    public function test_livewire_audit_n_code_rollback_racing_person_delete_leaves_no_orphan_hardware(): void
+    {
+        $fixture = $this->createFixture();
+        $hardware = Hardware::create([
+            'n_code' => $fixture['target']->n_code,
+            'pc_name' => 'RACE_LW_ROLLBACK_TARGET',
+            'shutdown' => false,
+            'mark' => false,
+        ]);
+        $hardware->update(['n_code' => $fixture['actorPerson']->n_code]);
+        $audit = HardwareAudit::where('hardware_id', $hardware->id)
+            ->where('action', 'updated')
+            ->latest('id')
+            ->firstOrFail();
+        $dir = $this->makeDir('livewire-rollback-race');
+        $processes = [];
+
+        try {
+            $delete = Process::env($this->childEnvironment())->path(base_path())->timeout(60)->start([
+                PHP_BINARY, '-r', self::LIVEWIRE_DELETE_CHILD, base_path(), (string) $fixture['target']->id, (string) $fixture['user']->id, (string) $fixture['unit']->id, $dir.'/delete',
+            ]);
+            $processes[] = $delete;
+
+            $this->awaitFile($dir.'/delete.paused', 'Livewire person delete pre-check pause');
+
+            $rollback = Process::env($this->childEnvironment())->path(base_path())->timeout(60)->start([
+                PHP_BINARY, '-r', self::LIVEWIRE_AUDIT_ROLLBACK_CHILD, base_path(), (string) $hardware->id, (string) $audit->id, (string) $fixture['user']->id, (string) $fixture['unit']->id, $dir.'/rollback',
+            ]);
+            $processes[] = $rollback;
+
+            $this->awaitDoneOrWaitingOn($dir.'/rollback', 'persons');
+
+            touch($dir.'/delete.proceed');
+
+            $deleteResult = $delete->wait();
+            $rollbackResult = $rollback->wait();
+
+            $this->assertSame(0, $deleteResult->exitCode(), 'Livewire delete child failed: '.$deleteResult->errorOutput());
+            $this->assertSame(0, $rollbackResult->exitCode(), 'Livewire rollback child failed: '.$rollbackResult->errorOutput());
+            $this->assertSame('ok', trim($deleteResult->output()));
+            $this->assertSame('ok', trim($rollbackResult->output()));
+
+            $this->assertSame(0, $this->orphanHardwareCount($fixture['target']->n_code));
+            $this->assertSame($fixture['actorPerson']->n_code, $hardware->fresh()->n_code);
+        } finally {
+            $this->stopProcesses($processes);
+            $this->cleanUp($fixture, [$hardware->id]);
+            $this->removeDir($dir);
+        }
+    }
+
+    public function test_api_restore_record_racing_person_delete_leaves_no_orphan_hardware(): void
+    {
+        $fixture = $this->createFixture();
+        $hardware = Hardware::create([
+            'n_code' => $fixture['target']->n_code,
+            'pc_name' => 'RACE_RESTORE_TARGET',
+            'shutdown' => false,
+            'mark' => false,
+        ]);
+        $hardwareId = $hardware->id;
+        $audit = HardwareAudit::where('hardware_id', $hardwareId)
+            ->where('action', 'created')
+            ->firstOrFail();
+        $hardware->delete();
+        $dir = $this->makeDir('api-restore-race');
+        $processes = [];
+
+        try {
+            $delete = Process::env($this->childEnvironment())->path(base_path())->timeout(60)->start([
+                PHP_BINARY, '-r', self::API_DELETE_CHILD, base_path(), $fixture['target']->n_code, $fixture['token'], $dir.'/delete',
+            ]);
+            $processes[] = $delete;
+
+            $this->awaitFile($dir.'/delete.paused', 'person delete pre-check pause');
+
+            $restore = Process::env($this->childEnvironment())->path(base_path())->timeout(60)->start([
+                PHP_BINARY, '-r', self::API_RESTORE_RECORD_CHILD, base_path(), (string) $audit->id, $fixture['token'], $dir.'/restore',
+            ]);
+            $processes[] = $restore;
+
+            $this->awaitDoneOrWaitingOn($dir.'/restore', 'persons');
+
+            touch($dir.'/delete.proceed');
+
+            $deleteResult = $delete->wait();
+            $restoreResult = $restore->wait();
+
+            $this->assertSame(0, $deleteResult->exitCode(), 'Delete child failed: '.$deleteResult->errorOutput());
+            $this->assertSame(0, $restoreResult->exitCode(), 'Restore child failed: '.$restoreResult->errorOutput());
+            $this->assertSame('200', trim($deleteResult->output()));
+            $this->assertNotSame('200', trim($restoreResult->output()), 'Restore must not commit against a deleted person.');
+
+            $this->assertSame(0, $this->orphanHardwareCount($fixture['target']->n_code));
+            $this->assertFalse(Hardware::whereKey($hardwareId)->exists());
+        } finally {
+            $this->stopProcesses($processes);
+            $this->cleanUp($fixture, [$hardwareId]);
+            $this->removeDir($dir);
+        }
+    }
+
+    public function test_livewire_restore_record_racing_person_delete_leaves_no_orphan_hardware(): void
+    {
+        $fixture = $this->createFixture();
+        $hardware = Hardware::create([
+            'n_code' => $fixture['target']->n_code,
+            'pc_name' => 'RACE_LW_RESTORE_TARGET',
+            'shutdown' => false,
+            'mark' => false,
+        ]);
+        $hardwareId = $hardware->id;
+        $audit = HardwareAudit::where('hardware_id', $hardwareId)
+            ->where('action', 'created')
+            ->firstOrFail();
+        $hardware->delete();
+        $dir = $this->makeDir('livewire-restore-race');
+        $processes = [];
+
+        try {
+            $delete = Process::env($this->childEnvironment())->path(base_path())->timeout(60)->start([
+                PHP_BINARY, '-r', self::LIVEWIRE_DELETE_CHILD, base_path(), (string) $fixture['target']->id, (string) $fixture['user']->id, (string) $fixture['unit']->id, $dir.'/delete',
+            ]);
+            $processes[] = $delete;
+
+            $this->awaitFile($dir.'/delete.paused', 'Livewire person delete pre-check pause');
+
+            $restore = Process::env($this->childEnvironment())->path(base_path())->timeout(60)->start([
+                PHP_BINARY, '-r', self::LIVEWIRE_RESTORE_RECORD_CHILD, base_path(), (string) $audit->id, (string) $fixture['user']->id, (string) $fixture['unit']->id, $dir.'/restore',
+            ]);
+            $processes[] = $restore;
+
+            $this->awaitDoneOrWaitingOn($dir.'/restore', 'persons');
+
+            touch($dir.'/delete.proceed');
+
+            $deleteResult = $delete->wait();
+            $restoreResult = $restore->wait();
+
+            $this->assertSame(0, $deleteResult->exitCode(), 'Livewire delete child failed: '.$deleteResult->errorOutput());
+            $this->assertSame(0, $restoreResult->exitCode(), 'Livewire restore child failed: '.$restoreResult->errorOutput());
+            $this->assertSame('ok', trim($deleteResult->output()));
+            $this->assertSame('ok', trim($restoreResult->output()));
+
+            $this->assertSame(0, $this->orphanHardwareCount($fixture['target']->n_code));
+            $this->assertFalse(Hardware::whereKey($hardwareId)->exists());
+        } finally {
+            $this->stopProcesses($processes);
+            $this->cleanUp($fixture, [$hardwareId]);
+            $this->removeDir($dir);
+        }
+    }
+
+    public function test_hardware_import_create_racing_person_delete_leaves_no_orphan_hardware(): void
+    {
+        $fixture = $this->createFixture();
+        $path = 'imports/race-create-'.Str::random(10).'.csv';
+        Storage::disk('local')->put($path, $this->hardwareImportCsv($fixture['target']->n_code, 'RACE_IMPORT_CREATE'));
+        $dir = $this->makeDir('import-create-race');
+        $processes = [];
+
+        try {
+            $delete = Process::env($this->childEnvironment())->path(base_path())->timeout(60)->start([
+                PHP_BINARY, '-r', self::API_DELETE_CHILD, base_path(), $fixture['target']->n_code, $fixture['token'], $dir.'/delete',
+            ]);
+            $processes[] = $delete;
+
+            $this->awaitFile($dir.'/delete.paused', 'person delete pre-check pause');
+
+            $import = Process::env($this->childEnvironment())->path(base_path())->timeout(60)->start([
+                PHP_BINARY, '-r', self::IMPORT_HARDWARE_JOB_CHILD, base_path(), $path, 'create', (string) $fixture['unit']->id, (string) $fixture['user']->id, $dir.'/import',
+            ]);
+            $processes[] = $import;
+
+            $this->awaitDoneOrWaitingOn($dir.'/import', 'persons');
+
+            touch($dir.'/delete.proceed');
+
+            $deleteResult = $delete->wait();
+            $importResult = $import->wait();
+
+            $this->assertSame(0, $deleteResult->exitCode(), 'Delete child failed: '.$deleteResult->errorOutput());
+            $this->assertSame(0, $importResult->exitCode(), 'Import child failed: '.$importResult->errorOutput());
+            $this->assertSame('200', trim($deleteResult->output()));
+            $this->assertSame('rejected', trim($importResult->output()), 'Import must not commit hardware against a deleted person.');
+
+            $this->assertSame(0, $this->orphanHardwareCount($fixture['target']->n_code));
+            $this->assertSame(0, Hardware::where('pc_name', 'RACE_IMPORT_CREATE')->count());
+        } finally {
+            $this->stopProcesses($processes);
+            Storage::disk('local')->delete($path);
+            $this->cleanUp($fixture);
+            $this->removeDir($dir);
+        }
+    }
+
+    public function test_hardware_import_update_racing_person_delete_leaves_no_orphan_hardware(): void
+    {
+        $fixture = $this->createFixture();
+        $hardware = Hardware::create([
+            'n_code' => $fixture['actorPerson']->n_code,
+            'pc_name' => 'RACE_IMPORT_UPDATE',
+            'shutdown' => false,
+            'mark' => false,
+        ]);
+        $path = 'imports/race-update-'.Str::random(10).'.csv';
+        Storage::disk('local')->put($path, $this->hardwareImportCsv($fixture['target']->n_code, 'RACE_IMPORT_UPDATE'));
+        $dir = $this->makeDir('import-update-race');
+        $processes = [];
+
+        try {
+            $delete = Process::env($this->childEnvironment())->path(base_path())->timeout(60)->start([
+                PHP_BINARY, '-r', self::API_DELETE_CHILD, base_path(), $fixture['target']->n_code, $fixture['token'], $dir.'/delete',
+            ]);
+            $processes[] = $delete;
+
+            $this->awaitFile($dir.'/delete.paused', 'person delete pre-check pause');
+
+            $import = Process::env($this->childEnvironment())->path(base_path())->timeout(60)->start([
+                PHP_BINARY, '-r', self::IMPORT_HARDWARE_JOB_CHILD, base_path(), $path, 'update', (string) $fixture['unit']->id, (string) $fixture['user']->id, $dir.'/import',
+            ]);
+            $processes[] = $import;
+
+            $this->awaitDoneOrWaitingOn($dir.'/import', 'persons');
+
+            touch($dir.'/delete.proceed');
+
+            $deleteResult = $delete->wait();
+            $importResult = $import->wait();
+
+            $this->assertSame(0, $deleteResult->exitCode(), 'Delete child failed: '.$deleteResult->errorOutput());
+            $this->assertSame(0, $importResult->exitCode(), 'Import child failed: '.$importResult->errorOutput());
+            $this->assertSame('200', trim($deleteResult->output()));
+            $this->assertSame('rejected', trim($importResult->output()), 'Import update must not commit hardware against a deleted person.');
+
+            $this->assertSame(0, $this->orphanHardwareCount($fixture['target']->n_code));
+            $this->assertSame($fixture['actorPerson']->n_code, $hardware->fresh()->n_code);
+        } finally {
+            $this->stopProcesses($processes);
+            Storage::disk('local')->delete($path);
+            $this->cleanUp($fixture, [$hardware->id]);
+            $this->removeDir($dir);
+        }
+    }
+
+    private function hardwareImportCsv(string $nCode, string $pcName): string
+    {
+        return "n_code\tpc_name\ttype\tos\tcpu\tram\thdd\tmac\n"
+            ."{$nCode}\t{$pcName}\tpc\tWindows 11\tIntel i7\t16384\tSSD 512GB\t11:22:33:44:55:66\n";
     }
 
     /**
