@@ -336,6 +336,25 @@ test('#1663: an admin-role holder can still save the admin role unchanged', func
 
 /*
  * ---------------------------------------------------------------------------
+ * Regression — `roles.label` is nullable in the schema (and therefore NULL on
+ * rows that predate the column), so opening the edit modal must not assign
+ * null into the component's typed string.
+ * ---------------------------------------------------------------------------
+ */
+test('editRole tolerates a role stored without a label', function () {
+    $this->user->givePermissionTo('manage_roles');
+    $adminRole = Role::where('name', 'admin')->firstOrFail();
+    $adminRole->forceFill(['label' => null])->saveQuietly();
+
+    Livewire::actingAs($this->user)
+        ->test('roles/index')
+        ->call('editRole', $adminRole->id)
+        ->assertSet('label', '')
+        ->assertSet('name', 'admin');
+});
+
+/*
+ * ---------------------------------------------------------------------------
  * Issue #2075 — step-up authentication on role CRUD (owner decisions #3/#4)
  * ---------------------------------------------------------------------------
  * `createRole` is always gated (a new role's current set is ∅); `updateRole`

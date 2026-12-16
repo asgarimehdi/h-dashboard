@@ -293,6 +293,84 @@ PHP;
     }
 
     /**
+     * #2257: a replay of the consumed token A must not miss the successor a
+     * concurrent refresh of the live token B mints.
+     *
+     * The holder reproduces the exact state a refresh leaves between its mint
+     * and its commit (`users` row locked, then B, successor C inserted, B
+     * soft-revoked) and refuses to commit until the replay is provably blocked
+     * on it, so no sleep decides the interleaving. Against the unfixed hook the
+     * family UPDATE is the only statement that waits: it re-checks B (now
+     * revoked, so skipped) and never sees C, which was inserted after its
+     * snapshot — the family revokes zero rows and C stays live. With the hook
+     * serialised on the same `users → tokens` locks the refresh takes, the
+     * replay either sees C or the refresh drops out.
+     */
+    public function test_a_replay_concurrent_with_a_refresh_cannot_leave_the_successor_live(): void
+    {
+        $fixture = $this->createFixture();
+
+        $family = (string) DB::table('personal_access_tokens')
+            ->where('id', $fixture['tokenId'])
+            ->value('family_id');
+
+        // B is the live member a successful rotation left in the family; the
+        // bystander is another login family of the same user that must survive.
+        $live = $fixture['user']->createToken('flutter-app', ['notifications:read'], now()->addMinutes(1440));
+        DB::table('personal_access_tokens')->where('id', $live->accessToken->id)->update(['family_id' => $family]);
+
+        $bystander = $fixture['user']->createToken('flutter-app', ['notifications:read'], now()->addMinutes(1440));
+
+        // A is consumed but still inside its 24h window, which is what makes
+        // Sanctum hand it to the callback as reuse rather than expiry.
+        DB::table('personal_access_tokens')->where('id', $fixture['tokenId'])->update([
+            'rotated_at' => now(),
+            'revoked_at' => now(),
+        ]);
+
+        $holder = null;
+
+        try {
+            $holder = $this->startStagedRefreshHolder(
+                $fixture['user'],
+                (int) $live->accessToken->id,
+                $family,
+            );
+            $holder->start();
+
+            $this->awaitHolderOutput($holder, 'staged');
+
+            // Blocks on the holder's locks and resumes only after its commit.
+            $this->apiGet('/api/user', $fixture['plain'])->assertUnauthorized();
+
+            $this->assertStringContainsString(
+                'waiting',
+                $holder->getOutput(),
+                'The replay never blocked on the staged refresh, so the race was not exercised: '
+                    .$holder->getErrorOutput(),
+            );
+            $this->assertSame(0, $holder->wait(), 'The staged refresh failed: '.$holder->getErrorOutput());
+
+            // NO active member of the replayed family may survive, including
+            // the successor the refresh minted while the replay waited.
+            $this->assertSame(
+                0,
+                DB::table('personal_access_tokens')->where('family_id', $family)->whereNull('revoked_at')->count(),
+                'The successor minted by the concurrent refresh escaped the family revocation.',
+            );
+
+            // The unrelated login family of the same user is untouched.
+            $this->assertSame(1, $this->liveTokenCount($fixture['user']));
+            $this->assertNotNull(
+                DB::table('personal_access_tokens')->where('id', $bystander->accessToken->id)->whereNull('revoked_at')->first()
+            );
+        } finally {
+            $holder?->stop(1);
+            $this->cleanUp($fixture);
+        }
+    }
+
+    /**
      * @return array{user: User, person: Person, unit: Unit, plain: string, tokenId: int, permissionIds: list<int>, emptyLookupTables: list<string>}
      */
     private function createFixture(): array
@@ -451,6 +529,112 @@ PHP;
             ->path(base_path())
             ->timeout(60)
             ->start([PHP_BINARY, '-r', $code, base_path(), $ready, $go, $token]);
+    }
+
+    /**
+     * Runs a refresh-shaped transaction in a child process that stops right
+     * before commit: it locks the holder's `users` row, then token B, inserts
+     * the successor C into the same family, soft-revokes B, and only commits
+     * once the replay is provably blocked on one of its locks.
+     */
+    private function startStagedRefreshHolder(User $user, int $tokenId, string $family): Process
+    {
+        $holderCode = <<<'PHP'
+$pdo = new PDO(
+    sprintf('pgsql:host=%s;port=%s;dbname=%s', $argv[1], $argv[2], $argv[3]),
+    $argv[4],
+    $argv[5],
+    [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION],
+);
+
+$pdo->beginTransaction();
+
+// Same order a real refresh uses: `users` first, then the token row.
+$pdo->prepare('select id from users where id = ? for update')->execute([$argv[6]]);
+$pdo->prepare('select id from personal_access_tokens where id = ? for update')->execute([$argv[7]]);
+
+// The successor a successful refresh mints, in the rotated token's family.
+$pdo->prepare('insert into personal_access_tokens (tokenable_type, tokenable_id, name, token, abilities, created_at, updated_at, expires_at, family_id) values (?, ?, ?, ?, ?, now(), now(), ?, ?)')
+    ->execute([
+        $argv[8],
+        (int) $argv[6],
+        'flutter-app',
+        hash('sha256', random_bytes(32)),
+        '["notifications:read"]',
+        date('Y-m-d H:i:s', time() + 86400),
+        $argv[9],
+    ]);
+$pdo->prepare('update personal_access_tokens set rotated_at = now(), revoked_at = now(), updated_at = now() where id = ?')->execute([$argv[7]]);
+
+echo "staged\n";
+flush();
+
+// Commit ONLY after another backend is blocked by this one — the interleaving
+// is proven, not timed. `pg_blocking_pids()` is the `pg_locks` view of the
+// same wait.
+$blocked = $pdo->prepare(
+    'select count(*) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() and pg_backend_pid() = any(pg_blocking_pids(pid))'
+);
+$deadline = microtime(true) + 20;
+$seen = 0;
+
+while (microtime(true) < $deadline) {
+    $blocked->execute();
+    $seen = (int) $blocked->fetchColumn();
+
+    if ($seen > 0) {
+        break;
+    }
+
+    usleep(20_000);
+}
+
+echo $seen > 0 ? "waiting\n" : "nowait\n";
+flush();
+
+$pdo->commit();
+PHP;
+
+        $connection = config('database.connections.pgsql');
+
+        $holder = new Process([
+            PHP_BINARY,
+            '-r',
+            $holderCode,
+            (string) $connection['host'],
+            (string) $connection['port'],
+            (string) $connection['database'],
+            (string) $connection['username'],
+            (string) $connection['password'],
+            (string) $user->id,
+            (string) $tokenId,
+            User::class,
+            $family,
+        ], base_path());
+        $holder->setTimeout(30);
+
+        return $holder;
+    }
+
+    private function awaitHolderOutput(Process $holder, string $needle): void
+    {
+        $deadline = microtime(true) + 20;
+
+        while (microtime(true) < $deadline) {
+            if (str_contains($holder->getOutput(), $needle)) {
+                return;
+            }
+
+            if (! $holder->isRunning()) {
+                break;
+            }
+
+            usleep(20_000);
+        }
+
+        $this->fail(
+            "The staged refresh never reached \"{$needle}\": ".$holder->getOutput().$holder->getErrorOutput()
+        );
     }
 
     private function awaitBarrier(string $dir, int $expected): void
