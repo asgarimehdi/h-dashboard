@@ -7,6 +7,7 @@ use App\Models\Ticket;
 use App\Models\Todo;
 use App\Models\Unit;
 use App\Models\User;
+use App\Rules\TicketTargetUnit;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -30,7 +31,9 @@ use Illuminate\Support\Facades\DB;
  *  - Lock order: one ticket lock per transition, plus at most one ordered
  *    parent-task lock (#1990), always taken AFTER the ticket lock and in
  *    ascending id order. The completed branch of `submitAction()` used to take
- *    two ticket locks; this service takes one.
+ *    two ticket locks; this service takes one. `forward()` additionally locks
+ *    the destination unit row (#2307) AFTER the ticket lock — the inbox bulk
+ *    branch takes the same two locks in the same order via `lockTargetUnit()`.
  *  - The parent-task decision lives in `completableTaskIds()`. Every path that
  *    closes tickets must call it (after writing the status) instead of
  *    re-spelling the open-sibling count.
@@ -232,18 +235,26 @@ final class TicketTransitionService
      * Forward a ticket to another unit. Both single-ticket web paths (the
      * `forward()` method and the forward branch of `submitAction()`) and
      * `POST /api/tickets/{id}/forward` share this method (#2143). The bulk
-     * path is out of scope.
+     * branch does its set-based move itself but shares the destination lock
+     * and predicate via `lockTargetUnit()` / `TicketTargetUnit::isEligible()`
+     * (#2307).
      *
      * Status rule: only the closed guard (#929) applies — forwarding is
      * deliberately allowed from every open status, matching the web paths this
      * replaces. The destination's eligibility (`is_active` and
-     * `can_receive_tickets`) is the adapter's `TicketTargetUnit` rule.
+     * `can_receive_tickets`) is the adapter's `TicketTargetUnit` rule — AND, as
+     * of #2307, re-applied here on the LOCKED destination row: the adapter
+     * validated before this transaction, so a concurrent
+     * `toggleTicketCapability`/deactivation could otherwise commit in the
+     * window and the ticket would land in a unit that no longer accepts
+     * tickets. The lock also serialises the move against that toggle.
      *
-     * The destination name is resolved here from the database, never taken
-     * from the caller (#818): it lands in the activity description. The
-     * destination unit is notified inside the same transaction, and the
-     * attachments the adapter already stored are recorded against the new
-     * activity row. No `ActivityLog` and no creator notification.
+     * The destination name is resolved here from the locked row, never taken
+     * from the caller (#818) and never from the adapter's preload (#2307): it
+     * lands in the activity description. The destination unit is notified
+     * inside the same transaction, and the attachments the adapter already
+     * stored are recorded against the new activity row. No `ActivityLog` and no
+     * creator notification.
      *
      * @param  list<array{path: string, file_name: string, file_size: int}>  $attachments
      */
@@ -265,7 +276,22 @@ final class TicketTransitionService
                 return TicketTransitionResult::failed([TicketTransitionFailure::Closed]);
             }
 
-            $targetUnitName = (string) (Unit::query()->whereKey($targetUnitId)->value('name') ?? '');
+            // #2307 (audit #2266 F-12): the adapter's `TicketTargetUnit`
+            // validation ran before this transaction. Lock the destination row
+            // and re-apply the shared predicate on the locked read, so a
+            // concurrent toggle/deactivation cannot commit between the check
+            // and the move, and read the name from that same row.
+            $targetUnit = self::lockTargetUnit($targetUnitId);
+
+            if ($targetUnit === null) {
+                return TicketTransitionResult::failed([TicketTransitionFailure::MissingTargetUnit]);
+            }
+
+            if (! TicketTargetUnit::isEligible($targetUnit)) {
+                return TicketTransitionResult::failed([TicketTransitionFailure::IneligibleTarget]);
+            }
+
+            $targetUnitName = (string) $targetUnit->name;
 
             $ticket->update([
                 'unit_id' => $targetUnitId,
@@ -447,6 +473,27 @@ final class TicketTransitionService
         );
 
         return $locked[0] ?? null;
+    }
+
+    /**
+     * #2307: the destination-unit lock shared by `forward()` and the inbox's
+     * bulk forward branch. Callers MUST already be inside a transaction, and
+     * MUST re-apply `TicketTargetUnit::isEligible()` to the returned row — the
+     * adapter's validation ran before the transaction, so the row it saw is
+     * only a hint. Lock order is tickets first, then this unit row, on every
+     * path (the same order the ticket locks are already taken in).
+     *
+     * Eloquent `lockForUpdate()` on purpose, not the raw `DB::select` spelling
+     * `lockTicket()` uses: the test harnesses answer EVERY raw `FOR UPDATE`
+     * probe with a fabricated ticket row, so a raw unit lock would be served
+     * that fixture instead of the unit.
+     */
+    public static function lockTargetUnit(int $targetUnitId): ?Unit
+    {
+        return Unit::query()
+            ->whereKey($targetUnitId)
+            ->lockForUpdate()
+            ->first();
     }
 
     /**

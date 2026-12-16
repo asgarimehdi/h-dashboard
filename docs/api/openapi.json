@@ -8297,7 +8297,7 @@
             "post": {
                 "operationId": "ticket.forward",
                 "description": "Token ability: `tickets:write`. Required permission: `manage_unit_tickets`.",
-                "summary": "#2143: forward a ticket to another unit. `unit_id` uses the same\n`TicketTargetUnit` eligibility rule as the web inbox (its validation\nmessages are Persian and land under `errors.unit_id`); `note` is\noptional. Failures are the 422 accept/complete style, and the source\nunit's scope check is the 403",
+                "summary": "#2143: forward a ticket to another unit. `unit_id` uses the same\n`TicketTargetUnit` eligibility rule as the web inbox (its validation\nmessages are Persian and land under `errors.unit_id`); `note` is\noptional. Failures are the 422 accept/complete style, and the source\nunit's scope check is the 403. #2307: the destination is re-checked on\nits locked row inside the transition transaction, so a destination that\nstops being eligible between validation and the lock is still a 422",
                 "tags": [
                     "Ticket"
                 ],

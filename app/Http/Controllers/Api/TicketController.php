@@ -689,7 +689,9 @@ class TicketController extends Controller
      * `TicketTargetUnit` eligibility rule as the web inbox (its validation
      * messages are Persian and land under `errors.unit_id`); `note` is
      * optional. Failures are the 422 accept/complete style, and the source
-     * unit's scope check is the 403.
+     * unit's scope check is the 403. #2307: the destination is re-checked on
+     * its locked row inside the transition transaction, so a destination that
+     * stops being eligible between validation and the lock is still a 422.
      */
     public function forward(UnitScopedRequest $request, Ticket $ticket): JsonResponse
     {
@@ -718,6 +720,16 @@ class TicketController extends Controller
         if (! $transition->ok) {
             if ($transition->has(TicketTransitionFailure::Missing)) {
                 return response()->json(['message' => 'Ticket no longer exists.'], 422);
+            }
+
+            // #2307: the destination changed between validation and the
+            // locked re-check inside the transition transaction.
+            if ($transition->has(TicketTransitionFailure::MissingTargetUnit)) {
+                return response()->json(['message' => TicketTargetUnit::MISSING_REFUSAL], 422);
+            }
+
+            if ($transition->has(TicketTransitionFailure::IneligibleTarget)) {
+                return response()->json(['message' => TicketTargetUnit::INELIGIBLE_REFUSAL], 422);
             }
 
             return response()->json(['message' => 'Closed tickets cannot be forwarded.'], 422);

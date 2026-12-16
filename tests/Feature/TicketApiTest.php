@@ -11,6 +11,7 @@ use App\Models\TicketComment;
 use App\Models\Todo;
 use App\Models\Unit;
 use App\Models\User;
+use App\Rules\TicketTargetUnit;
 use Database\Seeders\PermissionSeeder;
 use Illuminate\Database\DatabaseManager;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -2630,6 +2631,55 @@ class TicketApiTest extends TestCase
             ->assertJsonPath('errors.unit_id.0', 'این واحد امکان دریافت تیکت ندارد.');
 
         $this->assertSame($unit->id, $ticket->fresh()->unit_id);
+    }
+
+    /**
+     * #2307 (audit #2266 F-12): the adapter's `TicketTargetUnit` validation runs
+     * before the transition transaction. A concurrent
+     * `toggleTicketCapability`/deactivation that commits in that window used to
+     * be lost — the forward still moved the ticket. The service re-checks the
+     * locked destination row, and the API maps that to the same 422 the
+     * validator produces.
+     *
+     * Seam: the flip lands on the ticket lock the service takes first, i.e.
+     * after validation and before the destination lock.
+     */
+    public function test_forward_returns_422_when_destination_stops_being_eligible_before_the_lock(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+        $target = Unit::factory()->create(['is_active' => true, 'can_receive_tickets' => true]);
+        $ticket = $this->createAssignedTicket($user, $unit, 'created');
+
+        $flipped = false;
+        DB::listen(function ($query) use ($target, &$flipped): void {
+            if ($flipped) {
+                return;
+            }
+
+            if (! str_contains($query->sql, 'FROM tickets') || ! str_contains($query->sql, 'FOR UPDATE')) {
+                return;
+            }
+
+            $flipped = true;
+            DB::table('units')->where('id', $target->id)->update(['can_receive_tickets' => false]);
+        });
+
+        $token = $this->createApiToken($user, ['tickets:write']);
+        $response = $this->apiPost("/api/tickets/{$ticket->id}/forward", [
+            'unit_id' => $target->id,
+        ], $token);
+
+        $this->assertTrue($flipped, 'the flip must have happened between validation and the destination lock');
+
+        $response->assertStatus(422)
+            ->assertJson(['message' => TicketTargetUnit::INELIGIBLE_REFUSAL]);
+
+        $fresh = $ticket->fresh();
+        $this->assertSame($unit->id, $fresh->unit_id);
+        $this->assertSame('created', $fresh->status);
+        $this->assertSame($user->id, $fresh->current_assignee_id);
+        $this->assertSame(0, DB::table('task_activities')->where('ticket_id', $ticket->id)->count());
+        $this->assertSame(0, DB::table('notifications')->where('type', 'ticket_forwarded')->count());
     }
 
     /**
