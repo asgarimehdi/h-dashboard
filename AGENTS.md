@@ -178,3 +178,13 @@ Single-context Laravel app - no `CONTEXT.md`; vocabulary and decision records li
 ### Hermes session rules
 
 Read `docs/agents/hermes-session-rules.md` before the first commit of a session.
+
+## Contracts docs (#2258)
+
+- Preserve existing behavior; test before and after changes.
+- Never weaken CI or quality gates (tests, Pint, PHPStan, coverage, mutation, E2E).
+- Destructive or architectural changes need explicit owner permission.
+- Separate contract (desired) from implementation (current): never present contracts docs as current truth without reconciliation with code.
+- Update docs when a contract changes.
+- Current implementation: Laravel + Livewire modular monolith. Rust, Flutter and an independent backend are future targets only; no Flutter app exists.
+- Index: [docs/README.md](docs/README.md) · Traceability: [docs/contracts-traceability.md](docs/contracts-traceability.md) · Conflicts: [docs/contracts-conflicts.md](docs/contracts-conflicts.md)

@@ -205,3 +205,8 @@ composer test
 ### مشارکت
 
 راهنمای توسعه: [AGENTS.md](AGENTS.md)
+
+## مستندات
+
+- [ایندکس مرکزی اسناد](docs/README.md)
+- [ماتریس ردیابی اسناد contracts](docs/contracts-traceability.md)
