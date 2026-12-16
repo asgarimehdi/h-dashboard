@@ -12,9 +12,20 @@ use Livewire\WithPagination;
  */
 return new class extends Component
 {
+    use \Mary\Traits\Toast;
     use WithPagination;
 
-    use \Mary\Traits\Toast;
+    /**
+     * Issue #2288 (#2265 audit, finding 1): this component has no route of its
+     * own — it is rendered inside `tickets.inbox`, whose gate is
+     * `view_assigned_tickets`. Without this guard its `ticket()`/`comments()`
+     * computeds stayed readable on `/livewire/update` after a mid-session
+     * revoke. `boot()` runs on mount AND hydrate, before every public method.
+     */
+    public function boot(): void
+    {
+        $this->authorize('view_assigned_tickets');
+    }
 
     /**
      * #2072: roots are paginated 20 per page (API parity,

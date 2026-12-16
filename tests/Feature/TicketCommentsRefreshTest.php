@@ -48,7 +48,7 @@ class TicketCommentsRefreshTest extends TestCase
         Person::create(['n_code' => $nCode, 'f_name' => 'علی', 'l_name' => 'محمدی', 't_id' => $tId, 'e_id' => $eId, 's_id' => $sId, 'r_id' => $rId, 'u_id' => $this->unit->id]);
         $this->user = User::create(['n_code' => $nCode, 'password' => Hash::make('password')]);
         $this->user->units()->attach($this->unit->id, ['role' => 'staff', 'is_primary' => true]);
-        $this->user->givePermissionTo('create_ticket');
+        $this->user->givePermissionTo(['create_ticket', 'view_assigned_tickets']);
         Session::put('current_unit_id', $this->unit->id);
         $this->actingAs($this->user);
 

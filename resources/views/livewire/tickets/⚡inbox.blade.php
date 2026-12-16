@@ -32,6 +32,17 @@ new class extends Component
     use WithFileUploads;
     use WithPagination;
 
+    /**
+     * Issue #2288 (#2265 audit, finding 1): the route gate
+     * (`role_or_permission:view_assigned_tickets`) does not run on
+     * `/livewire/update`. `boot()` re-authorizes on mount AND hydrate, before
+     * every public method and render.
+     */
+    public function boot(): void
+    {
+        $this->authorize('view_assigned_tickets');
+    }
+
     #[Url]
     public string $search = '';
 

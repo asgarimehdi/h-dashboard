@@ -23,6 +23,16 @@ return new class extends Component
     use Toast;
     use WithPagination;
 
+    /**
+     * Issue #2288 (#2265 audit, finding 1): `mount()` alone is not enough —
+     * it does not run on `/livewire/update`. `boot()` re-authorizes on mount
+     * AND hydrate, before every public method and render.
+     */
+    public function boot(): void
+    {
+        $this->authorize('manage_users');
+    }
+
     public array $expanded = [];
 
     public string $search = '';

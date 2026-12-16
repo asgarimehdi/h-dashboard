@@ -57,7 +57,7 @@ class TicketCommentsLivewireTest extends TestCase
         ]);
         $this->user = User::create(['n_code' => $nCode, 'password' => Hash::make('password')]);
         $this->user->units()->attach($this->unit->id, ['role' => 'staff', 'is_primary' => true]);
-        $this->user->givePermissionTo('create_ticket');
+        $this->user->givePermissionTo(['create_ticket', 'view_assigned_tickets']);
         Session::put('current_unit_id', $this->unit->id);
         $this->actingAs($this->user);
 

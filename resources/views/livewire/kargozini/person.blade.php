@@ -30,6 +30,17 @@ return new class extends Component
     use Toast;
     use WithPagination;
 
+    /**
+     * Issue #2288 (#2265 audit, finding 1): the route accepts EITHER half of
+     * `kargozini|manage_personnel`; the read/render path re-checked neither
+     * after a mid-session revoke. `boot()` runs on mount AND hydrate, before
+     * every public method and render.
+     */
+    public function boot(): void
+    {
+        abort_unless(auth()->user()?->canAny(['kargozini', 'manage_personnel']), 403);
+    }
+
     public bool $showHelpModal = false;
 
     public $n_code;
