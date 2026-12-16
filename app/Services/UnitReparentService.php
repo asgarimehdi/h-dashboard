@@ -10,6 +10,9 @@ use Illuminate\Support\Facades\DB;
 /**
  * #2273 (audit #2266 F-02): the ONE write path for a unit reparent.
  *
+ * The bulk units importer (#2316) is the other `parent_id` writer; its
+ * confirmed pass takes the same lock via {@see lockHierarchy()}.
+ *
  * The descendant-cycle check and the `parent_id` write used to be two
  * autocommit steps. Under READ COMMITTED two opposite reparents (X under Y and
  * Y under X) could each run the check while the other's move was uncommitted,
@@ -43,6 +46,19 @@ class UnitReparentService
     private const int HIERARCHY_LOCK_KEY = 2273;
 
     /**
+     * Take the hierarchy advisory lock for the rest of the current transaction.
+     *
+     * Public because the bulk units importer is the second `parent_id` writer
+     * (#2316): its confirmed pass takes this lock inside the sheet transaction
+     * before it reads the tree, so its path→id snapshot and bulk writes are
+     * serialized with every reparent and with any other import.
+     */
+    public static function lockHierarchy(): void
+    {
+        DB::statement('SELECT pg_advisory_xact_lock(?)', [self::HIERARCHY_LOCK_KEY]);
+    }
+
+    /**
      * Apply an update to a unit inside one transaction, re-checking the
      * descendant cycle under the hierarchy lock.
      *
@@ -61,7 +77,7 @@ class UnitReparentService
 
         return DB::transaction(function () use ($unit, $attributes, $hasParent, $parentId): Unit {
             if ($hasParent) {
-                DB::statement('SELECT pg_advisory_xact_lock(?)', [self::HIERARCHY_LOCK_KEY]);
+                self::lockHierarchy();
             }
 
             $unitId = (int) $unit->getKey();
