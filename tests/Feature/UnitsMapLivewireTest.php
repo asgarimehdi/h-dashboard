@@ -7,6 +7,7 @@ use Database\Seeders\PermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Livewire\Features\SupportTesting\Testable;
 use Livewire\Livewire;
 use Spatie\Permission\PermissionRegistrar;
 use Tests\Support\Concerns\InteractsWithTestSetup;
@@ -68,6 +69,25 @@ class UnitsMapLivewireTest extends TestCase
                 ]],
             ],
         ]);
+    }
+
+    private function toastTypeContaining(Testable $component, string $needle): ?string
+    {
+        $expressions = array_column($component->effects['xjs'] ?? [], 'expression');
+
+        foreach ($expressions as $expression) {
+            if (! is_string($expression) || ! str_starts_with($expression, 'toast(')) {
+                continue;
+            }
+
+            $inner = json_decode(substr($expression, strlen('toast('), -1), true);
+
+            if (is_array($inner) && str_contains($inner['toast']['title'] ?? '', $needle)) {
+                return $inner['toast']['type'] ?? null;
+            }
+        }
+
+        return null;
     }
 
     // ==================== S1: Guest 302 ====================
@@ -505,6 +525,43 @@ class UnitsMapLivewireTest extends TestCase
 
         $this->assertDatabaseHas('boundaries', ['id' => $boundaryId]);
         $this->assertEquals($boundaryId, $unit->fresh()->boundary_id);
+    }
+
+    // ==================== #2295: atomic boundary save ====================
+
+    public function test_save_failure_after_boundary_create_rolls_back_and_reports_error(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['organization']);
+        $this->actingAs($user);
+
+        $thrown = false;
+        Unit::updating(function (Unit $updating) use ($unit, &$thrown): void {
+            if ($updating->id === $unit->id) {
+                $thrown = true;
+                throw new \RuntimeException('simulated boundary link failure');
+            }
+        });
+
+        try {
+            $component = Livewire::test('units.map', ['id' => $unit->id])
+                ->call('saveBoundary', $this->makePolygonGeoJson());
+        } finally {
+            Unit::getEventDispatcher()->forget('eloquent.updating: '.Unit::class);
+        }
+
+        $this->assertTrue($thrown, 'The injected failure never fired.');
+
+        $component
+            ->assertNotDispatched('boundaryUpdated')
+            ->assertSet('hasBoundary', false);
+
+        $this->assertSame(
+            'error',
+            $this->toastTypeContaining($component, 'ذخیره مرز ناموفق بود.'),
+            'A rolled-back save must report an error toast.',
+        );
+        $this->assertDatabaseCount('boundaries', 0);
+        $this->assertNull($unit->fresh()->boundary_id);
     }
 
     // ==================== #1419: boundary writes roll the `maps` namespace ====================
