@@ -8575,18 +8575,20 @@
                         }
                     },
                     {
-                        "name": "per_page",
-                        "in": "query",
-                        "schema": {
-                            "type": "string"
-                        }
-                    },
-                    {
                         "name": "threaded",
                         "in": "query",
                         "schema": {
                             "type": "boolean",
                             "default": false
+                        }
+                    },
+                    {
+                        "name": "per_page",
+                        "in": "query",
+                        "description": "Number of results per page (1-100). Defaults to 20.",
+                        "schema": {
+                            "type": "integer",
+                            "default": 20
                         }
                     }
                 ],
@@ -9613,8 +9615,10 @@
                     {
                         "name": "per_page",
                         "in": "query",
+                        "description": "Number of results per page (1-100). Defaults to 15.",
                         "schema": {
-                            "type": "string"
+                            "type": "integer",
+                            "default": 15
                         }
                     },
                     {
@@ -11443,7 +11447,7 @@
                 "type": "object",
                 "properties": {
                     "id": {
-                        "type": "string"
+                        "type": "integer"
                     },
                     "n_code": {
                         "type": "string"

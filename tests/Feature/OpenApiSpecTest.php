@@ -365,6 +365,8 @@ class OpenApiSpecTest extends TestCase
             '/hr/analytics/vacancy-trend' => ['months', 12],
             '/reports/todos' => ['days', 30],
             '/reports/tickets' => ['days', 30],
+            '/tickets/{ticket}/comments' => ['per_page', 20],
+            '/todos' => ['per_page', 15],
         ];
 
         foreach ($expected as $path => [$name, $default]) {
@@ -382,6 +384,42 @@ class OpenApiSpecTest extends TestCase
             $this->assertSame('integer', $parameter['schema']['type'] ?? null, "{$path} `{$name}` must be an integer.");
             $this->assertSame($default, $parameter['schema']['default'] ?? null, "{$path} `{$name}` must document its default.");
         }
+    }
+
+    public function test_ticket_actor_schema_matches_runtime_types(): void
+    {
+        $schema = $this->spec()['components']['schemas']['TicketActorResource'] ?? null;
+
+        $this->assertIsArray($schema);
+        $properties = $schema['properties'] ?? [];
+
+        $this->assertSame('integer', $properties['id']['type'] ?? null, 'TicketActorResource.id is an int at runtime.');
+        $this->assertSame('string', $properties['n_code']['type'] ?? null);
+        $this->assertSame(['string', 'null'], $properties['name']['type'] ?? null);
+        $this->assertSame('boolean', $properties['is_active']['type'] ?? null);
+        $this->assertSame(['id', 'n_code', 'name', 'is_active'], $schema['required'] ?? null);
+    }
+
+    public function test_every_per_page_query_parameter_is_an_integer_with_a_default(): void
+    {
+        $seen = 0;
+
+        foreach ($this->operations() as [$method, $path, $operation]) {
+            foreach ($operation['parameters'] ?? [] as $parameter) {
+                if (! is_array($parameter) || ($parameter['in'] ?? null) !== 'query' || ($parameter['name'] ?? null) !== 'per_page') {
+                    continue;
+                }
+
+                $seen++;
+                $label = strtoupper($method).' '.$path;
+
+                $this->assertSame('integer', $parameter['schema']['type'] ?? null, "{$label} `per_page` must be an integer.");
+                $this->assertIsInt($parameter['schema']['default'] ?? null, "{$label} `per_page` must document its default.");
+                $this->assertNotSame('', $parameter['description'] ?? '', "{$label} `per_page` needs a description.");
+            }
+        }
+
+        $this->assertGreaterThan(0, $seen, 'No `per_page` query parameter was found in the OpenAPI document.');
     }
 
     public function test_authentication_operations_are_tagged(): void

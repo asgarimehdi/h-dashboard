@@ -4,6 +4,7 @@ namespace App\Http\Requests;
 
 use App\Rules\PerPage;
 use Carbon\Carbon;
+use Dedoc\Scramble\Attributes\QueryParameter;
 use Illuminate\Validation\Validator;
 
 /**
@@ -23,6 +24,7 @@ use Illuminate\Validation\Validator;
  * - never combined with `date`/`month`/`year`: two start-date windows in one
  *   request have no obvious meaning, so the ambiguity is refused.
  */
+#[QueryParameter('per_page', type: 'integer', description: 'Number of results per page (1-100). Defaults to 15.', default: 15, infer: false)]
 class TodoIndexRequest extends UnitScopedRequest
 {
     /**
