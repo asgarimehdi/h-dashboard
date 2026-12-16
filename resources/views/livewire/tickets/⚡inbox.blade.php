@@ -433,11 +433,12 @@ new class extends Component
         ]);
 
         $destinationId = $this->bulkAction === 'forward' ? (int) $this->bulkTargetUnitId : null;
-        // #818: the client-supplied `bulkTargetUnitName` is display state only;
-        // the name written to audit/notification text is re-read from the DB.
-        $destinationName = $destinationId
-            ? (string) Unit::query()->whereKey($destinationId)->value('name')
-            : '';
+        // #818: the client-supplied `bulkTargetUnitName` is display state only.
+        // #2307: the destination's name is no longer preloaded here either —
+        // the adapter's `bulkTargetUnitId` validation ran BEFORE the
+        // transaction, so the lock, the eligibility re-check and the name all
+        // move inside it and the refusal is captured by reference.
+        $destinationRefusal = null;
 
         $now = now();
         $userId = auth()->id();
@@ -454,7 +455,7 @@ new class extends Component
         // bulk. `lockForUpdate()` closes the check-then-act window a
         // concurrent single-ticket transition would otherwise open between
         // resolution and the set-based UPDATE.
-        [$ticketIds, $skippedCount] = DB::transaction(function () use ($accessibleIds, $now, $userId, $bulkNote, $destinationId, $destinationName) {
+        [$ticketIds, $skippedCount] = DB::transaction(function () use ($accessibleIds, $now, $userId, $bulkNote, $destinationId, &$destinationRefusal) {
             // ۱. یک کوئری برای همه تیکت‌ها - فیلتر تیکت‌های پایانی (completed/rejected/آرشیوشده) + محدوده سازمانی
             //
             // #1040: «انتخاب همه» is NOT the whole accessible pool any more —
@@ -477,6 +478,35 @@ new class extends Component
                 ->whereIn('unit_id', $accessibleIds)
                 ->lockForUpdate()
                 ->get(['id', 'status', 'current_assignee_id']);
+
+            // #2307 (audit #2266 F-12): the destination was validated before
+            // this transaction. Lock its row — the same lock
+            // `TicketTransitionService::forward()` takes for a single ticket,
+            // after the ticket lock — and re-apply the shared
+            // `TicketTargetUnit` predicate, so a concurrent
+            // `toggleTicketCapability`/deactivation cannot commit between the
+            // check and the move. The name written to the activity rows and the
+            // notification is read from THIS locked row. Nothing has been
+            // written yet, so the early return commits no change.
+            $destinationName = '';
+
+            if ($this->bulkAction === 'forward') {
+                $destinationUnit = \App\Services\TicketTransitionService::lockTargetUnit((int) $destinationId);
+
+                if ($destinationUnit === null) {
+                    $destinationRefusal = TicketTargetUnit::MISSING_REFUSAL;
+
+                    return [collect(), 0];
+                }
+
+                if (! TicketTargetUnit::isEligible($destinationUnit)) {
+                    $destinationRefusal = TicketTargetUnit::INELIGIBLE_REFUSAL;
+
+                    return [collect(), 0];
+                }
+
+                $destinationName = (string) $destinationUnit->name;
+            }
 
             // #1686: bulk `complete` mirrors the single-ticket completion rule —
             // `TicketsInboxFlow::submitAction()` (:655-672) requires the LOCKED
@@ -650,6 +680,14 @@ new class extends Component
 
             return [$ticketIds, $skippedCount];
         });
+
+        // #2307: the destination failed the in-transaction re-check; the
+        // transaction wrote nothing and the operator picks another unit.
+        if ($destinationRefusal !== null) {
+            $this->dispatch('swal', ['title' => $destinationRefusal, 'icon' => 'error']);
+
+            return;
+        }
 
         if ($ticketIds->isEmpty()) {
             $this->dispatch('swal', [

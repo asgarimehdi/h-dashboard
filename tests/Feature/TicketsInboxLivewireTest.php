@@ -10,6 +10,7 @@ use App\Models\Ticket;
 use App\Models\Todo;
 use App\Models\Unit;
 use App\Models\User;
+use App\Rules\TicketTargetUnit;
 use App\Services\CacheInvalidationServiceInterface;
 use Database\Seeders\PermissionSeeder;
 use Illuminate\Database\DatabaseManager;
@@ -1405,6 +1406,136 @@ class TicketsInboxLivewireTest extends TestCase
 
         $ticket->refresh();
         $this->assertSame($originalUnitId, $ticket->unit_id);
+    }
+
+    /**
+     * #2307 (audit #2266 F-12): the adapter validates the destination before
+     * the transition transaction. Flip the unit off on the ticket lock the
+     * service takes first — the exact window between validation and the
+     * destination lock — and the forward must be refused with the shared
+     * destination message instead of moving the ticket.
+     */
+    private function flipTargetOnNextTicketLock(Unit $target, bool &$flipped): void
+    {
+        DB::listen(function ($query) use ($target, &$flipped): void {
+            if ($flipped) {
+                return;
+            }
+
+            $sql = strtolower($query->sql);
+
+            if (! str_contains($sql, 'for update')) {
+                return;
+            }
+
+            if (! str_contains($sql, 'from "tickets"') && ! str_contains($sql, 'from tickets')) {
+                return;
+            }
+
+            $flipped = true;
+            DB::table('units')->where('id', $target->id)->update(['can_receive_tickets' => false]);
+        });
+    }
+
+    public function test_forward_refuses_a_destination_toggled_off_before_the_lock(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['view_assigned_tickets', 'manage_unit_tickets']);
+        $this->actingAs($user);
+
+        $target = $this->createTargetUnit('واحد مقصد مسابقه');
+        $ticket = $this->createTicket(['status' => 'created']);
+        $originalUnitId = $ticket->unit_id;
+
+        $flipped = false;
+        $this->flipTargetOnNextTicketLock($target, $flipped);
+
+        Livewire::test('tickets.inbox')
+            ->call('showTicket', $ticket->id)
+            ->set('targetUnitId', $target->id)
+            ->set('forwardNote', 'یادداشت')
+            ->call('forward')
+            ->assertDispatched('swal', fn ($name, $params) => ($params[0]['title'] ?? '') === TicketTargetUnit::INELIGIBLE_REFUSAL);
+
+        $this->assertTrue($flipped);
+
+        $ticket->refresh();
+        $this->assertSame($originalUnitId, $ticket->unit_id);
+        $this->assertSame('created', $ticket->status);
+        $this->assertDatabaseMissing('task_activities', [
+            'ticket_id' => $ticket->id,
+            'action' => 'forwarded',
+        ]);
+        $this->assertSame(0, DB::table('notifications')->where('type', 'ticket_forwarded')->count());
+    }
+
+    public function test_submit_action_forward_refuses_a_destination_toggled_off_before_the_lock(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['view_assigned_tickets', 'manage_unit_tickets']);
+        $this->actingAs($user);
+
+        $target = $this->createTargetUnit('واحد مقصد مسابقه دو');
+        $ticket = $this->createTicket(['status' => 'accepted']);
+        $originalUnitId = $ticket->unit_id;
+
+        $flipped = false;
+        $this->flipTargetOnNextTicketLock($target, $flipped);
+
+        $component = Livewire::test('tickets.inbox')
+            ->call('openCompletionModal', $ticket->id)
+            ->set('targetUnitId', $target->id)
+            ->set('completionNote', 'ارسال به مقصد')
+            ->call('submitAction')
+            ->assertHasErrors(['completionNote']);
+
+        $this->assertTrue($flipped);
+        $this->assertSame(
+            TicketTargetUnit::INELIGIBLE_REFUSAL,
+            $component->errors()->first('completionNote'),
+        );
+
+        $ticket->refresh();
+        $this->assertSame($originalUnitId, $ticket->unit_id);
+        $this->assertSame('accepted', $ticket->status);
+        $this->assertDatabaseMissing('task_activities', [
+            'ticket_id' => $ticket->id,
+            'action' => 'forwarded',
+        ]);
+    }
+
+    public function test_bulk_forward_refuses_a_destination_toggled_off_before_the_lock(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['view_assigned_tickets', 'manage_unit_tickets']);
+        $this->actingAs($user);
+
+        $target = $this->createTargetUnit('واحد مقصد مسابقه سه');
+        $recipient = $this->createUserOnUnit($target);
+        $ticket = $this->createTicket(['status' => 'created', 'current_assignee_id' => $user->id]);
+        $originalUnitId = $ticket->unit_id;
+
+        $flipped = false;
+        $this->flipTargetOnNextTicketLock($target, $flipped);
+
+        Livewire::test('tickets.inbox')
+            ->set('selectedTickets', [$ticket->id])
+            ->set('bulkAction', 'forward')
+            ->set('bulkTargetUnitId', $target->id)
+            ->call('executeBulkAction')
+            ->assertDispatched('swal', fn ($name, $params) => ($params[0]['title'] ?? '') === TicketTargetUnit::INELIGIBLE_REFUSAL);
+
+        $this->assertTrue($flipped);
+
+        $ticket->refresh();
+        $this->assertSame($originalUnitId, $ticket->unit_id);
+        $this->assertSame('created', $ticket->status);
+        $this->assertSame($user->id, $ticket->current_assignee_id);
+        $this->assertDatabaseMissing('task_activities', [
+            'ticket_id' => $ticket->id,
+            'action' => 'forwarded',
+        ]);
+        $this->assertSame(0, DB::table('notifications')
+            ->where('user_id', $recipient->id)
+            ->where('type', 'ticket_forwarded')
+            ->count());
     }
 
     public function test_forward_records_target_unit_in_activity(): void
