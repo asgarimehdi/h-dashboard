@@ -182,6 +182,70 @@ describe('contract runner validation', () => {
         expect(stderr).toBe('');
         expect(JSON.parse(stdout).mode).toBe('validation-only');
     });
+
+    it('rejects bindings with an unsupported schema version during validation', async () => {
+        const dir = await makeWorkspace({
+            bindings: { ...baseBindings(), schema_version: '0.9.0' },
+        });
+
+        await expect(validateContractSuite({ env: envFor(dir) })).rejects.toThrow(
+            /schema version/i,
+        );
+    });
+
+    it('rejects a capability profile with an unsupported schema version during validation', async () => {
+        const dir = await makeWorkspace({
+            profile: { ...baseProfile(), schema_version: '0.9.0' },
+        });
+
+        await expect(validateContractSuite({ env: envFor(dir) })).rejects.toThrow(
+            /schema version/i,
+        );
+    });
+
+    it('flags malformed binding structure during validation', async () => {
+        const malformedBindings = [
+            { method: 42, path: '/api/v1/me' },
+            { method: 'GET', path: ['/api/v1/me'] },
+            { method: 'GET', path: '/api/v1/me', assertions: { type: 'json_exists' } },
+            { method: 'GET', path: '/api/v1/me', headers: ['not-an-object'] },
+        ];
+
+        for (const malformed of malformedBindings) {
+            const bindings = baseBindings();
+            bindings.bindings['auth.me'] = malformed;
+            const dir = await makeWorkspace({ bindings });
+            const { summary, exitCode } = await validateContractSuite({
+                env: envFor(dir),
+            });
+
+            expect(exitCode).toBe(2);
+            expect(summary.bound_operations).toBe(0);
+            expect(summary.invalid_bindings.length).toBeGreaterThan(0);
+        }
+    });
+
+    it('flags bindings that reference missing variables during validation', async () => {
+        const bindings = baseBindings();
+        bindings.bindings['auth.me'] = {
+            method: 'GET',
+            path: '/api/v1/me/${MISSING_VAR}',
+        };
+        const dir = await makeWorkspace({ bindings });
+        const { summary, exitCode } = await validateContractSuite({
+            env: envFor(dir),
+        });
+
+        expect(exitCode).toBe(2);
+        expect(summary.invalid_bindings).toEqual([
+            expect.objectContaining({
+                operation: 'auth.me',
+                issues: expect.arrayContaining([
+                    expect.stringContaining('Missing variable: MISSING_VAR'),
+                ]),
+            }),
+        ]);
+    });
 });
 
 describe('contract runner blocked outcomes', () => {
@@ -288,6 +352,65 @@ describe('contract runner blocked outcomes', () => {
         expect(report.cases[0].reason).toContain('FIXTURE_ADAPTER_URL/FIXTURE_ADAPTER_TOKEN are not supported');
         expect(fetchImpl).not.toHaveBeenCalled();
     });
+
+    it.each([
+        ['absolute URL', 'https://evil.example/steal'],
+        ['protocol-relative URL', '//evil.example/steal'],
+    ])(
+        'blocks a cross-origin binding.path (%s) and never sends credentials',
+        async (_label, path) => {
+            const bindings = baseBindings();
+            bindings.bindings['auth.me'] = {
+                method: 'GET',
+                path,
+                auth_env: 'API_ACCESS_TOKEN',
+            };
+            const dir = await makeWorkspace({ bindings });
+            const fetchImpl = vi.fn(async () => ({
+                status: 200,
+                headers: new Headers(),
+                text: async () => '{}',
+            }));
+            const secret = 'super-secret-cross-origin-token';
+            const { report, exitCode } = await runContractSuite({
+                env: envFor(dir, {
+                    API_BASE_URL: 'http://127.0.0.1:9',
+                    API_ACCESS_TOKEN: secret,
+                }),
+                fetchImpl,
+            });
+
+            expect(exitCode).toBe(1);
+            expect(report.passed).toBe(0);
+            expect(report.blocked).toBe(1);
+            expect(report.cases[0]).toMatchObject({ id: 'T-01', status: 'blocked' });
+            expect(report.cases[0].reason).toMatch(/origin/i);
+            expect(fetchImpl).not.toHaveBeenCalled();
+            expect(JSON.stringify(report)).not.toContain(secret);
+        },
+    );
+
+    it('blocks a binding with malformed assertions instead of crashing the runner', async () => {
+        const bindings = baseBindings();
+        bindings.bindings['auth.me'] = {
+            method: 'GET',
+            path: '/api/v1/me',
+            assertions: { type: 'json_exists', path: 'data.account.id' },
+        };
+        const dir = await makeWorkspace({ bindings });
+        const fetchImpl = vi.fn();
+        const { report, exitCode } = await runContractSuite({
+            env: envFor(dir, { API_BASE_URL: 'http://127.0.0.1:9' }),
+            fetchImpl,
+        });
+
+        expect(exitCode).toBe(1);
+        expect(report.passed).toBe(0);
+        expect(report.blocked).toBe(1);
+        expect(report.cases[0]).toMatchObject({ id: 'T-01', status: 'blocked' });
+        expect(report.cases[0].reason).toContain('assertions');
+        expect(fetchImpl).not.toHaveBeenCalled();
+    });
 });
 
 describe('contract runner semantic assertions', () => {
@@ -327,6 +450,81 @@ describe('contract runner semantic assertions', () => {
         expect(failures[1]).toContain('Expected data.id');
         expect(failures[2]).toContain('Header missing');
         expect(failures[3]).toContain('Unsupported assertion type');
+    });
+
+    it('reports malformed assertions without throwing', () => {
+        const failures = evaluateAssertions(
+            { type: 'json_exists', path: 'data.account.id' },
+            { body: { data: { account: { id: 'acc-1' } } }, headers: {} },
+        );
+
+        expect(failures).toHaveLength(1);
+        expect(failures[0]).toContain('assertions');
+    });
+
+    it('defaults Content-Type to application/json for a JSON body and interpolates query/body variables', async () => {
+        const received = [];
+        const server = createServer((request, response) => {
+            let rawBody = '';
+            request.on('data', (chunk) => {
+                rawBody += chunk;
+            });
+            request.on('end', () => {
+                received.push({
+                    method: request.method,
+                    url: request.url,
+                    contentType: request.headers['content-type'],
+                    authorization: request.headers.authorization,
+                    body: rawBody,
+                });
+                response.writeHead(200, { 'content-type': 'application/json' });
+                response.end(JSON.stringify({ data: { ok: true } }));
+            });
+        });
+        await listen(server);
+        const address = server.address();
+        const baseUrl = `http://127.0.0.1:${address.port}`;
+
+        const bindings = {
+            schema_version: '1.0.0',
+            implementation: 'php',
+            variables: { ACCOUNT_ID: 'acc-1' },
+            bindings: {
+                'auth.me': {
+                    method: 'POST',
+                    path: '/api/v1/accounts',
+                    query: { filter: '${ACCOUNT_ID}' },
+                    body: { account: '${ACCOUNT_ID}' },
+                    auth_env: 'API_ACCESS_TOKEN',
+                    assertions: [{ type: 'json_exists', path: 'data.ok' }],
+                },
+            },
+        };
+        const dir = await makeWorkspace({ bindings });
+
+        try {
+            const secret = 'super-secret-body-token';
+            const { report, exitCode } = await runContractSuite({
+                env: envFor(dir, {
+                    API_BASE_URL: baseUrl,
+                    API_ACCESS_TOKEN: secret,
+                }),
+            });
+
+            expect(exitCode).toBe(0);
+            expect(report.passed).toBe(1);
+            expect(received).toEqual([
+                {
+                    method: 'POST',
+                    url: '/api/v1/accounts?filter=acc-1',
+                    contentType: 'application/json',
+                    authorization: `Bearer ${secret}`,
+                    body: JSON.stringify({ account: 'acc-1' }),
+                },
+            ]);
+        } finally {
+            await close(server);
+        }
     });
 
     it('passes against a local stub without byte-for-byte comparison or leaking tokens', async () => {

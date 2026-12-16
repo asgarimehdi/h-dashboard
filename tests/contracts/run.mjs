@@ -168,6 +168,9 @@ function headerValue(headers, name) {
 }
 
 export function evaluateAssertions(assertions = [], { body = null, headers = null } = {}) {
+    if (!Array.isArray(assertions)) {
+        return ["Invalid assertions: expected an array"];
+    }
     const failures = [];
     for (const check of assertions) {
         if (!check || typeof check !== "object" || !SUPPORTED_ASSERTIONS.has(check.type)) {
@@ -314,8 +317,15 @@ async function loadInputs({ env = process.env, args = {} } = {}) {
         jsonFile(paths.capabilityProfilePath, "capability profile"),
     ]);
 
-    if (fixture?.schema_version !== SCHEMA_VERSION || scenarios?.schema_version !== SCHEMA_VERSION) {
-        throw new Error("Unsupported fixture/scenario schema version");
+    for (const [label, value] of [
+        ["fixture", fixture],
+        ["scenarios", scenarios],
+        ["bindings", bindings],
+        ["capability profile", profile],
+    ]) {
+        if (value?.schema_version !== SCHEMA_VERSION) {
+            throw new Error(`Unsupported ${label} schema version`);
+        }
     }
 
     const cases = scenarioCases(scenarios);
@@ -338,19 +348,85 @@ function hasUsableBinding(binding) {
     return Boolean(binding?.path && binding?.method);
 }
 
+function bindingVars(bindings, binding) {
+    return {
+        ...(bindings?.variables ?? {}),
+        ...(binding?.variables ?? {}),
+    };
+}
+
+function bindingShapeIssues(binding) {
+    if (!binding || typeof binding !== "object" || Array.isArray(binding)) {
+        return ["binding must be an object"];
+    }
+    const issues = [];
+    if (typeof binding.method !== "string" || binding.method.trim().length === 0) {
+        issues.push("binding.method must be a non-empty string");
+    }
+    if (typeof binding.path !== "string" || binding.path.trim().length === 0) {
+        issues.push("binding.path must be a non-empty string");
+    }
+    if (binding.assertions !== undefined && !Array.isArray(binding.assertions)) {
+        issues.push("binding.assertions must be an array");
+    }
+    if (
+        binding.headers !== undefined &&
+        (binding.headers === null ||
+            typeof binding.headers !== "object" ||
+            Array.isArray(binding.headers))
+    ) {
+        issues.push("binding.headers must be an object");
+    }
+    return issues;
+}
+
+function bindingInterpolationIssues(binding, vars) {
+    try {
+        interpolate(binding.path, vars);
+        interpolate(binding.query ?? {}, vars);
+        if (binding.body !== undefined) interpolate(binding.body, vars);
+    } catch (error) {
+        return [error.message];
+    }
+    return [];
+}
+
 export async function validateContractSuite({ env = process.env, args = {} } = {}) {
     const { fixture, scenarios, bindings, cases, exclusions } = await loadInputs({ env, args });
-    const missing = cases.filter((test) => !hasUsableBinding(bindingFor(bindings, test.request?.operation)));
+    const missing = [];
+    const invalidBindings = [];
+    let bound = 0;
+    for (const test of cases) {
+        const operation = test.request?.operation;
+        const binding = bindingFor(bindings, operation);
+        if (!hasUsableBinding(binding)) {
+            missing.push(test);
+            continue;
+        }
+        const issues = [
+            ...bindingShapeIssues(binding),
+            ...bindingInterpolationIssues(binding, bindingVars(bindings, binding)),
+        ];
+        if (issues.length > 0) {
+            invalidBindings.push({ operation: operation ?? null, issues });
+        } else {
+            bound += 1;
+        }
+    }
     const summary = {
         fixture_aliases: fixtureAliasCount(fixture),
         contract_cases: cases.length,
         e2e_cases: Array.isArray(scenarios.e2e) ? scenarios.e2e.length : 0,
-        bound_operations: cases.length - missing.length,
+        bound_operations: bound,
         missing_operations: [...new Set(missing.map((test) => test.request?.operation ?? null))],
+        invalid_bindings: invalidBindings,
         excluded_aliases: exclusions,
         mode: "validation-only",
     };
-    return { summary, exitCode: missing.length > 0 ? 2 : 0 };
+    return {
+        summary,
+        exitCode: missing.length > 0 || invalidBindings.length > 0 ? 2 : 0,
+    };
 }
 
 function blockedResult(test, reasons) {
@@ -373,10 +449,7 @@ async function executeScenarioCase({
 }) {
     const operation = test.request?.operation;
     const binding = bindingFor(bindings, operation);
-    const vars = {
-        ...(bindings?.variables ?? {}),
-        ...(binding?.variables ?? {}),
-    };
+    const vars = bindingVars(bindings, binding);
     const blockerValues = [test, binding ?? {}, vars];
 
     const blockers = [];
@@ -395,8 +468,12 @@ async function executeScenarioCase({
         }
     }
 
-    if (!hasUsableBinding(binding)) {
+    if (!binding || typeof binding !== "object" || Array.isArray(binding)) {
         blockers.push("endpoint binding missing");
+    } else {
+        const shapeIssues = bindingShapeIssues(binding);
+        if (shapeIssues.length > 0) blockers.push(...shapeIssues);
+        if (!hasUsableBinding(binding)) blockers.push("endpoint binding missing");
     }
 
     if (blockers.length > 0) return blockedResult(test, blockers);
@@ -405,6 +482,12 @@ async function executeScenarioCase({
     let requestBody;
     try {
         url = new URL(interpolate(binding.path, vars), baseUrl);
+        const baseOrigin = new URL(baseUrl).origin;
+        if (url.origin !== baseOrigin) {
+            return blockedResult(test, [
+                `binding.path resolves to origin ${url.origin}, which does not match API_BASE_URL origin ${baseOrigin}`,
+            ]);
+        }
         const query = interpolate(binding.query ?? {}, vars);
         for (const [key, value] of Object.entries(query)) {
             url.searchParams.set(key, String(value));
@@ -417,6 +500,9 @@ async function executeScenarioCase({
     }
 
     const headers = { Accept: "application/json", ...(binding.headers ?? {}) };
+    if (requestBody !== undefined && headerValue(headers, "content-type") === undefined) {
+        headers["Content-Type"] = "application/json";
+    }
     if (binding.auth_env) {
         const token = env[binding.auth_env];
         if (!token) return blockedResult(test, [`Missing env ${binding.auth_env}`]);
