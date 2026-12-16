@@ -1,0 +1,310 @@
+<?php
+
+use App\Exceptions\BackupValidationException;
+use App\Models\Attachment;
+use App\Models\Person;
+use App\Models\Ticket;
+use App\Models\Unit;
+use App\Models\UnitType;
+use App\Models\User;
+use App\Services\Backup\BackupImportValidator;
+use App\Services\Backup\BackupService;
+use App\Services\Backup\RestoreService;
+use App\Support\Backup\ArchiveAttachments;
+use App\Support\Backup\TableRegistry;
+use Database\Seeders\PermissionSeeder;
+use Database\Seeders\RoleSeeder;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
+use Tests\Support\Concerns\InteractsWithBackupFiles;
+use Tests\Support\Concerns\InteractsWithTestSetup;
+use Tests\TestCase;
+
+/**
+ * Issue #2270 — a backup that omits the Spatie role/permission tables and the
+ * attachment bytes is not a complete backup: a full restore used to bring
+ * accounts back without roles and rows back whose files no longer existed.
+ */
+uses(TestCase::class, RefreshDatabase::class, InteractsWithTestSetup::class, InteractsWithBackupFiles::class);
+
+beforeEach(function () {
+    $this->seed(PermissionSeeder::class);
+    $this->seed(RoleSeeder::class);
+    $this->seedLookupTables();
+
+    $this->useIsolatedBackupStorage();
+    File::ensureDirectoryExists(storage_path('framework/testing/disks/local'));
+    Storage::fake('local');
+});
+
+afterEach(function () {
+    $this->removeIsolatedBackupStorage();
+});
+
+/**
+ * Smallest complete graph the restore service requires, with a real direct
+ * user permission so every Spatie table carries at least one row.
+ *
+ * @return array{0: Unit, 1: Person, 2: User, 3: Ticket, 4: Attachment}
+ */
+function seedBackupCompletenessGraph(): array
+{
+    $unitType = UnitType::create(['name' => 'بیمارستان']);
+    $unit = Unit::create(['name' => 'واحد کامل بودن بک‌آپ', 'unit_type_id' => $unitType->id]);
+    $person = Person::factory()->create(['n_code' => '1234567890', 'u_id' => $unit->id]);
+
+    $user = User::factory()->create(['id' => 1901, 'n_code' => $person->n_code]);
+    $user->assignRole('admin');
+    $user->givePermissionTo('view_all_tickets');
+
+    $ticket = Ticket::create([
+        'ticket_code' => 'T-2270-'.Str::upper(Str::random(8)),
+        'user_id' => $user->id,
+        'unit_id' => $unit->id,
+        'subject' => 'تیکت پیوست بک‌آپ',
+        'content' => 'متن',
+        'priority' => 'normal',
+        'status' => 'created',
+    ]);
+
+    $path = 'attachments/'.Str::lower(Str::random(10)).'.pdf';
+    $bytes = "PDF\x00\x01binary-\xFF-bytes";
+
+    Storage::disk('local')->put($path, $bytes);
+
+    $attachment = Attachment::create([
+        'ticket_id' => $ticket->id,
+        'user_id' => $user->id,
+        'file_path' => $path,
+        'file_name' => 'report.pdf',
+        'file_size' => strlen($bytes),
+    ]);
+
+    return [$unit, $person, $user, $ticket, $attachment];
+}
+
+/**
+ * @return array<string, int>
+ */
+function backupCompletenessTableCounts(): array
+{
+    $counts = [];
+
+    foreach (app(TableRegistry::class)->tables() as $table) {
+        $counts[$table] = DB::table($table)->count();
+    }
+
+    return $counts;
+}
+
+test('a full export carries every spatie table and the attachment bytes', function () {
+    [, , , , $attachment] = seedBackupCompletenessGraph();
+
+    $archive = app(BackupService::class)->exportAll();
+    $entries = $this->backupZipEntries($archive->path);
+
+    foreach (['permissions', 'roles', 'model_has_roles', 'model_has_permissions', 'role_has_permissions'] as $table) {
+        expect($entries)->toHaveKey($table.'.json');
+        expect($this->backupZipJson($archive->path, $table.'.json'))->not->toBeEmpty();
+    }
+
+    $entry = ArchiveAttachments::entryName($attachment->file_path);
+    expect($entries)->toHaveKey($entry);
+    expect($entries[$entry])->toBe(Storage::disk('local')->get($attachment->file_path));
+});
+
+test('a full restore brings every spatie grant and the attachment bytes back', function () {
+    [, , $user, , $attachment] = seedBackupCompletenessGraph();
+
+    $before = backupCompletenessTableCounts();
+    $bytes = Storage::disk('local')->get($attachment->file_path);
+    $archive = app(BackupService::class)->exportAll();
+
+    // Simulate losing the grants and the attachment file after the backup.
+    DB::table('model_has_permissions')->delete();
+    DB::table('model_has_roles')->delete();
+    DB::table('role_has_permissions')->delete();
+    DB::table('roles')->delete();
+    DB::table('permissions')->delete();
+    Storage::disk('local')->delete($attachment->file_path);
+    Storage::disk('local')->assertMissing($attachment->file_path);
+
+    expect(DB::table('model_has_roles')->count())->toBe(0);
+    expect(DB::table('role_has_permissions')->count())->toBe(0);
+
+    app(RestoreService::class)->restoreArchive($archive->path);
+
+    foreach ($before as $table => $count) {
+        expect(DB::table($table)->count())->toBe($count, "Table «{$table}» was not restored to its backed-up row count.");
+    }
+
+    expect(DB::table('model_has_roles')
+        ->where('model_type', User::class)
+        ->where('model_id', $user->id)
+        ->count())->toBe(1);
+    expect(DB::table('model_has_permissions')
+        ->where('model_type', User::class)
+        ->where('model_id', $user->id)
+        ->count())->toBe(1);
+    expect(DB::table('role_has_permissions')->count())->toBeGreaterThan(0);
+
+    expect(Storage::disk('local')->get($attachment->file_path))->toBe($bytes);
+    expect(DB::table('attachments')->where('id', $attachment->id)->value('file_path'))->toBe($attachment->file_path);
+
+    // The restoration cleared Spatie's permission cache: restored grants take
+    // effect immediately instead of waiting for the cache TTL.
+    expect(User::find($user->id)?->hasRole('admin'))->toBeTrue();
+    expect(User::find($user->id)?->can('view_all_tickets'))->toBeTrue();
+});
+
+test('a per-table attachments backup carries and restores its payload', function () {
+    [, , , , $attachment] = seedBackupCompletenessGraph();
+
+    $bytes = Storage::disk('local')->get($attachment->file_path);
+    $archive = app(BackupService::class)->exportTable('attachments');
+    $entries = $this->backupZipEntries($archive->path);
+
+    $entry = ArchiveAttachments::entryName($attachment->file_path);
+    expect($entries)->toHaveKey($entry);
+    expect($entries[$entry])->toBe($bytes);
+
+    Storage::disk('local')->delete($attachment->file_path);
+    Storage::disk('local')->assertMissing($attachment->file_path);
+
+    app(RestoreService::class)->restoreArchive($archive->path);
+
+    expect(Storage::disk('local')->get($attachment->file_path))->toBe($bytes);
+    expect(DB::table('attachments')->where('file_path', $attachment->file_path)->count())->toBe(1);
+});
+
+test('an archive entry not referenced by any restored attachment row is never written', function () {
+    [, , , , $attachment] = seedBackupCompletenessGraph();
+
+    $archive = app(BackupService::class)->exportAll();
+    $entries = $this->backupZipEntries($archive->path);
+    $entries['files/attachments/unreferenced.pdf'] = 'must-not-be-written';
+
+    $forged = $this->backupMakeZip(
+        storage_path('app/private/backup/forged-'.Str::random(8).'.zip'),
+        $entries
+    );
+
+    Storage::disk('local')->delete($attachment->file_path);
+    Storage::disk('local')->assertMissing($attachment->file_path);
+    Storage::disk('local')->assertMissing('attachments/unreferenced.pdf');
+
+    app(RestoreService::class)->restoreArchive($forged);
+
+    expect(Storage::disk('local')->get($attachment->file_path))->toBe(
+        $this->backupZipEntries($archive->path)[ArchiveAttachments::entryName($attachment->file_path)]
+    );
+    Storage::disk('local')->assertMissing('attachments/unreferenced.pdf');
+});
+
+test('an archive with an unsafe attachment entry is refused before any write', function () {
+    [, , $user, , $attachment] = seedBackupCompletenessGraph();
+
+    $archive = app(BackupService::class)->exportAll();
+    $entries = $this->backupZipEntries($archive->path);
+    $entries['files/../escape.pdf'] = 'escape';
+
+    $forged = $this->backupMakeZip(
+        storage_path('app/private/backup/unsafe-'.Str::random(8).'.zip'),
+        $entries
+    );
+
+    // Changes after the archive was created: a rejected restore must not
+    // touch either the database or the disk.
+    DB::table('model_has_roles')->where('model_id', $user->id)->delete();
+    Storage::disk('local')->delete($attachment->file_path);
+
+    expect(fn () => app(RestoreService::class)->restoreArchive($forged))
+        ->toThrow(BackupValidationException::class);
+
+    expect(DB::table('model_has_roles')->where('model_id', $user->id)->count())->toBe(0);
+    Storage::disk('local')->assertMissing($attachment->file_path);
+    expect(file_exists(storage_path('app/private/escape.pdf')))->toBeFalse();
+    expect(file_exists(storage_path('framework/testing/disks/local/../escape.pdf')))->toBeFalse();
+});
+
+test('export skips missing and escaping attachment paths instead of failing', function () {
+    [, , $user, $ticket, $attachment] = seedBackupCompletenessGraph();
+
+    Attachment::create([
+        'ticket_id' => $ticket->id,
+        'user_id' => $user->id,
+        'file_path' => 'attachments/missing-file.pdf',
+        'file_name' => 'missing.pdf',
+        'file_size' => 5,
+    ]);
+
+    Attachment::create([
+        'ticket_id' => $ticket->id,
+        'user_id' => $user->id,
+        'file_path' => '../outside.pdf',
+        'file_name' => 'outside.pdf',
+        'file_size' => 7,
+    ]);
+
+    $archive = app(BackupService::class)->exportAll();
+    $entries = $this->backupZipEntries($archive->path);
+
+    expect($entries)->toHaveKey(ArchiveAttachments::entryName($attachment->file_path));
+    expect(array_keys($entries))->not->toContain('files/attachments/missing-file.pdf');
+    foreach (array_keys($entries) as $entry) {
+        expect(str_contains($entry, '..'))->toBeFalse("Archive entry «{$entry}» must not carry a traversal segment.");
+    }
+});
+
+test('per-table composite-key spatie tables restore exactly', function (string $table) {
+    seedBackupCompletenessGraph();
+
+    $keys = app(TableRegistry::class)->primaryKey($table);
+    $keyOf = static function (array $row) use ($keys): string {
+        return implode('|', array_map(static fn (string $key): string => (string) ($row[$key] ?? ''), $keys));
+    };
+
+    $expected = [];
+    foreach (DB::table($table)->get() as $row) {
+        $row = (array) $row;
+        $expected[$keyOf($row)] = $row;
+    }
+    expect($expected)->not->toBeEmpty();
+
+    $archive = app(BackupService::class)->exportTable($table);
+
+    DB::table($table)->delete();
+    expect(DB::table($table)->count())->toBe(0);
+
+    app(RestoreService::class)->restoreArchive($archive->path);
+
+    $actual = [];
+    foreach (DB::table($table)->get() as $row) {
+        $row = (array) $row;
+        $actual[$keyOf($row)] = $row;
+    }
+
+    expect(array_keys($actual))->toEqualCanonicalizing(array_keys($expected));
+    foreach ($expected as $key => $row) {
+        expect($actual[$key])->toEqual($row);
+    }
+})->with([
+    'permissions' => ['permissions'],
+    'roles' => ['roles'],
+    'model_has_roles' => ['model_has_roles'],
+    'model_has_permissions' => ['model_has_permissions'],
+    'role_has_permissions' => ['role_has_permissions'],
+]);
+
+test('a duplicate composite key row is reported by the validator', function () {
+    seedBackupCompletenessGraph();
+
+    $rows = DB::table('model_has_roles')->get()->map(static fn (object $row): array => (array) $row)->all();
+    expect($rows)->not->toBeEmpty();
+
+    expect(fn () => app(BackupImportValidator::class)->validateTable('model_has_roles', [...$rows, $rows[0]]))
+        ->toThrow(BackupValidationException::class);
+});

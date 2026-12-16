@@ -182,6 +182,11 @@ MAP_GEOCODING_PATH=/nominatim
 # Optional tile override (public OSM or a same-origin proxy). Leave EMPTY to
 # use the shared Gateway; only a non-empty value overrides it.
 TILE_URL_TEMPLATE=
+
+# Off-host backup copy (#2270) — a disk name from config/filesystems.php;
+# empty = local-only. Credentials stay in the disk's own env vars.
+BACKUP_OFFHOST_DISK=
+BACKUP_OFFHOST_PATH=backups
 ```
 
 `ZABBIX_OUT_ITEM_ID` / `ZABBIX_IN_ITEM_ID` feed the 5-minute traffic sync; with
@@ -543,6 +548,34 @@ API: `POST /api/login`, `routes/api.php:30-38`).
 
 After logging in, open a few pages — especially `/hr-dashboard`, which
 exercises Livewire view compilation.
+
+### Backup, off-host copy and restore drill (#2270)
+
+A full backup covers all 37 registered tables (including the five Spatie
+role/permission tables) plus the attachment bytes, written to
+`storage/app/private/backup/scheduled/`. To copy every completed archive to
+another host/object store, set the off-host disk in `.env`:
+
+```ini
+BACKUP_OFFHOST_DISK=s3          # any disk defined in config/filesystems.php
+BACKUP_OFFHOST_PATH=h-dashboard/backups
+```
+
+Leave `BACKUP_OFFHOST_DISK` empty for local-only backups. Credentials belong
+only in the disk's own environment variables or secret store — never in
+`config/backup.php` or the repository. Verify the copy with a manual run:
+
+```bash
+php artisan config:clear
+php artisan backup:create
+# then confirm the reported archive filename exists under the off-host path
+```
+
+After enabling it, and before go-live, run a restore drill against a throwaway
+PostgreSQL database and temporary storage path — never production. The
+procedure, verification queries and cleanup steps are in
+`docs/operations/backup-restore-drill.md`; the automated drill is
+`TMPDIR="$PWD/storage/framework/testing/tmp" composer test -- tests/Feature/BackupRestoreDrillTest.php`.
 
 ---
 

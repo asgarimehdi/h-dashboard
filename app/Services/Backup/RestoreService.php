@@ -8,6 +8,7 @@ use App\Models\User;
 use App\Services\CacheInvalidationServiceInterface;
 use App\Support\AttachmentFiles;
 use App\Support\AttachmentPath;
+use App\Support\Backup\ArchiveAttachments;
 use App\Support\Backup\RestoreResult;
 use App\Support\Backup\TableRegistry;
 use Illuminate\Cache\RedisStore;
@@ -18,6 +19,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Session;
 use RuntimeException;
+use Spatie\Permission\PermissionRegistrar;
 
 /**
  * Restores a backup file.
@@ -42,35 +44,38 @@ use RuntimeException;
  * belong to a later one). The ids are staged in a transaction-local temp
  * table and the delete is an anti-join.
  *
- * ## Revoking the grants and the web sessions of the replaced accounts
- * (owner decision Q2-(a), issue #1979)
+ * ## Revoking tokens and sessions, and restoring the role/permission tables
+ * (owner decision Q2-(a), issue #1979; expanded by issue #2270)
  *
- * Replacing the `users` table replaces the ACCOUNTS, while the tables that
- * point at an account are NOT part of the backup and have no foreign key to
- * `users`:
+ * Replacing the `users` table replaces the ACCOUNTS, while two kinds of rows
+ * that point at an account have no foreign key to `users`:
  *
- * - `model_has_roles` / `model_has_permissions` — polymorphic (`model_type` +
- *   `model_id`), so the database cannot cascade a replaced account,
- * - `personal_access_tokens` — polymorphic as well (`tokenable_type` +
- *   `tokenable_id`), so no FK protects a token either,
+ * - `personal_access_tokens` — polymorphic (`tokenable_type` +
+ *   `tokenable_id`), so no FK protects a token,
  * - the web session — the `sessions` table (and the file/redis stores) are
  *   outside {@see TableRegistry}, and `AuthenticateSession` only compares the
  *   password hash, so a session survives a replaced account whose hash did
  *   not change.
  *
  * Left alone, those rows keep the numeric id and re-bind to whoever holds
- * that id after the restore — a former staff member's mobile token, their
- * browser session, or a credential leaked from another instance, becomes a
- * live session for a different account (an admin one, when the ids line up).
- * A restore therefore REVOKES the grants AND the web sessions of every
- * account that existed BEFORE it: every one of those ids is either
- * re-upserted from the file or deleted by it, and neither may keep a token,
- * a role or a browser session it did not carry.
+ * that id after the restore — a former staff member's mobile token or their
+ * browser session becomes a live session for a different account (an admin
+ * one, when the ids line up). A restore therefore REVOKES the API tokens AND
+ * the web sessions of every account that existed BEFORE it: every one of
+ * those ids is either re-upserted from the file or deleted by it, and neither
+ * may keep a token or a browser session it did not carry.
  *
- * The set is deliberately the PRE-restore ids, not only the ids in the file.
- * Role re-sync stays out of scope (Q2-(a)): no role is backfilled, so the
- * admin assigns roles again after a `users` restore, and both the Flutter app
- * and the browser have to log in again to mint a new token or session.
+ * `model_has_roles` and `model_has_permissions` are now part of the backup
+ * registry, together with `permissions`, `roles` and `role_has_permissions`
+ * (issue #2270). A full restore deletes and re-inserts those tables in
+ * topological order, so the archive's grants return with its users. A
+ * per-table `users` restore still revokes the pre-restore accounts' grants
+ * because its file carries no grant tables; an admin must assign them again
+ * (the UI warning says so).
+ *
+ * The revoked set is deliberately the PRE-restore ids, not only the ids in
+ * the file. Both the Flutter app and the browser have to log in again to
+ * mint a new token or session.
  *
  * The session currently running the restore is EXCLUDED, so the admin who
  * confirmed the warning is not logged out mid-request. If the file also drops
@@ -102,22 +107,30 @@ use RuntimeException;
  * {@see TableRegistry}, this revocation has to be re-examined — restoring
  * back-up tokens would re-open the re-binding hazard it closes.
  *
- * ## Files and caches (issue #1776)
+ * ## Files and caches (issue #1776, attachments in #2270)
  *
  * The replacement stays RAW on purpose. A model-driven delete would fire
  * `HardwareAuditObserver` — writing phantom `hardware_audits` rows after that
  * table has already been emptied — and `Ticket::deleting` would delete the
  * files of the rows the SAME file is about to re-insert.
  *
- * So only the files that lost their last row are removed: the set difference
+ * Full and `attachments` archives carry their attachment bytes under the
+ * reserved `files/` namespace (issue #2270). A restore writes those bytes back
+ * to the private `local` disk for the attachment rows it restores, after the
+ * transaction commits. Only paths referenced by the restored `attachments`
+ * rows (and validated as safe relative paths) are written, so a crafted
+ * archive cannot drop arbitrary files.
+ *
+ * Only the files that lost their last row are removed: the set difference
  * between the paths before the replace and the paths the restored rows still
  * reference. That is what keeps a full restore from destroying the files its
  * own rows return with.
  *
- * The cleanup and the cache invalidation run in `DB::afterCommit`: files and
- * caches are not transactional, and a rolled-back restore must touch neither.
- * All registered namespaces are bumped (over-invalidation is harmless;
- * under-invalidation is the bug this closes).
+ * The restored-file writes, cleanup and cache invalidation run in
+ * `DB::afterCommit`: files and caches are not transactional, and a
+ * rolled-back restore must touch neither. All registered namespaces are
+ * bumped (over-invalidation is harmless; under-invalidation is the bug this
+ * closes).
  *
  * `attachments:prune-orphans` remains a MANUAL sweep — it is still not
  * scheduled — and this path only covers the rows a restore itself drops.
@@ -162,7 +175,7 @@ class RestoreService
      *
      * The `$table` argument FORCES the per-table path: the settings page
      * knows which table the admin picked, and a full archive uploaded by
-     * mistake must not replace all 32 tables.
+     * mistake must not replace all 37 tables.
      *
      * @throws BackupValidationException
      */
@@ -200,6 +213,10 @@ class RestoreService
     {
         $source = $rows instanceof BackupSource ? $rows : new ArrayBackupSource([$table => $rows]);
 
+        // Validate reserved attachment entries before the transaction: an
+        // unsafe archive path is refused before a single row is touched.
+        $source->attachmentPaths();
+
         if ($table === 'users') {
             // Outside the transaction: an unrevocable session store refuses
             // the restore before the first write, so a failure can never
@@ -225,11 +242,22 @@ class RestoreService
             $rowCount = $this->replaceRows($table, $source);
             $this->resyncSequence($table);
 
-            $stale = $this->attachmentPathsRemovedBy($pathsBefore);
+            $pathsAfter = $this->attachmentPaths();
+            $stale = $this->attachmentPathsRemovedBy($pathsBefore, $pathsAfter);
+
+            // Only a full or attachments archive carries payloads, and only
+            // paths still referenced by restored rows may be written.
+            $restorePaths = $table === 'attachments'
+                ? $this->writableAttachmentPaths($pathsAfter)
+                : [];
 
             // A rolled-back restore must not touch a file or a cache
-            // version: both are outside the transaction.
-            DB::afterCommit(function () use ($stale): void {
+            // version: all three are outside the transaction.
+            DB::afterCommit(function () use ($source, $restorePaths, $stale): void {
+                if ($restorePaths !== []) {
+                    $source->writeAttachments($restorePaths);
+                }
+
                 AttachmentFiles::delete($stale);
                 $this->invalidateCaches();
             });
@@ -257,6 +285,9 @@ class RestoreService
     {
         $source = $tables instanceof BackupSource ? $tables : new ArrayBackupSource($tables);
         $order = $this->registry->topologicalOrder();
+
+        // See restoreTable(): validate reserved entries before the transaction.
+        $source->attachmentPaths();
 
         if (in_array('users', $order, true)) {
             // See restoreTable(): refuse before the transaction.
@@ -297,11 +328,17 @@ class RestoreService
                 $this->resyncSequence($table);
             }
 
-            $stale = $this->attachmentPathsRemovedBy($pathsBefore);
+            $pathsAfter = $this->attachmentPaths();
+            $stale = $this->attachmentPathsRemovedBy($pathsBefore, $pathsAfter);
+            $restorePaths = $this->writableAttachmentPaths($pathsAfter);
 
             // A rolled-back restore must not touch a file or a cache
-            // version: both are outside the transaction.
-            DB::afterCommit(function () use ($stale): void {
+            // version: all three are outside the transaction.
+            DB::afterCommit(function () use ($source, $restorePaths, $stale): void {
+                if ($restorePaths !== []) {
+                    $source->writeAttachments($restorePaths);
+                }
+
                 AttachmentFiles::delete($stale);
                 $this->invalidateCaches();
             });
@@ -618,16 +655,35 @@ class RestoreService
      * delete the files the restored rows still use.
      *
      * @param  list<string>  $before
+     * @param  list<string>  $after
      * @return list<string>
      */
-    private function attachmentPathsRemovedBy(array $before): array
+    private function attachmentPathsRemovedBy(array $before, array $after): array
     {
-        $after = array_fill_keys($this->attachmentPaths(), true);
+        $afterSet = array_fill_keys($after, true);
 
         return array_values(array_filter(
             $before,
-            static fn (string $path): bool => ! isset($after[$path])
+            static fn (string $path): bool => ! isset($afterSet[$path])
                 && ! in_array('..', explode('/', $path), true)
+        ));
+    }
+
+    /**
+     * The restored attachment paths a crafted archive may write.
+     *
+     * A path escaping the disk root is never passed to the writer; the
+     * normal reader already rejects such paths on export and restore, so
+     * this is a second, independent guard.
+     *
+     * @param  list<string>  $paths
+     * @return list<string>
+     */
+    private function writableAttachmentPaths(array $paths): array
+    {
+        return array_values(array_filter(
+            $paths,
+            static fn (string $path): bool => ArchiveAttachments::isSafeRelativePath($path)
         ));
     }
 
@@ -649,10 +705,21 @@ class RestoreService
                 $cache->increment($namespace);
             }
         });
+
+        // The Spatie authorization tables are part of the backup since
+        // #2270. Their permission/role cache is keyed outside the versioned
+        // namespaces and is only cleared by model events, which a raw restore
+        // bypasses — clear it so restored grants take effect immediately
+        // instead of serving the pre-restore map for up to 24 hours.
+        app(PermissionRegistrar::class)->forgetCachedPermissions();
     }
 
     /**
      * Make the table hold exactly the rows of the file.
+     *
+     * The primary key may be a single column or a composite tuple (the
+     * Spatie pivots), so every part of the replace is keyed by the registry
+     * metadata rather than an assumed `id`.
      *
      * @return int The number of rows the file carried.
      *
@@ -660,30 +727,41 @@ class RestoreService
      */
     private function replaceRows(string $table, BackupSource $source): int
     {
+        $keys = $this->registry->primaryKey($table);
+
+        if ($keys === []) {
+            throw new BackupValidationException("جدول «{$table}» کلید اصلی ندارد و جایگزینی ردیف‌های آن ممکن نیست.");
+        }
+
         $temp = '_restore_ids_'.bin2hex(random_bytes(6));
+        $quotedKeys = implode(', ', array_map($this->quoteIdentifier(...), $keys));
 
         // Transaction-local: the single-transaction guarantee is unchanged,
         // and the table is dropped by the commit (or the rollback).
         DB::statement(
-            'CREATE TEMP TABLE "'.$temp.'" ON COMMIT DROP '
-            .'AS SELECT id FROM "'.$table.'" WITH NO DATA'
+            'CREATE TEMP TABLE '.$this->quoteIdentifier($temp).' ON COMMIT DROP '
+            .'AS SELECT '.$quotedKeys.' FROM '.$this->quoteIdentifier($table).' WITH NO DATA'
         );
 
         try {
-            $this->stageIds($table, $source, $temp);
+            $this->stageKeys($table, $source, $temp, $keys);
 
-            // An empty id set compiles to "NOT EXISTS over nothing", which is
-            // true for every row — the right answer for a file that carries
-            // no rows at all. Chunking this statement is NOT an option: the
-            // first chunk would remove rows that the later chunks keep.
+            // An empty key set compiles to "NOT EXISTS over nothing", which
+            // is true for every row — the right answer for a file that
+            // carries no rows at all. Chunking this statement is NOT an
+            // option: the first chunk would remove rows that the later
+            // chunks keep.
             DB::table($table)
-                ->whereRaw('NOT EXISTS (SELECT 1 FROM "'.$temp.'" WHERE "'.$temp.'".id = "'.$table.'".id)')
+                ->whereRaw(
+                    'NOT EXISTS (SELECT 1 FROM '.$this->quoteIdentifier($temp)
+                    .' WHERE '.$this->keyComparisonSql($temp, $table, $keys).')'
+                )
                 ->delete();
 
-            return $this->writeRows($table, $source);
+            return $this->writeRows($table, $source, $keys);
         } finally {
             try {
-                DB::statement('DROP TABLE IF EXISTS "'.$temp.'"');
+                DB::statement('DROP TABLE IF EXISTS '.$this->quoteIdentifier($temp));
             } catch (\Throwable) {
                 // The transaction is already aborted; its rollback removes
                 // the temp table with it.
@@ -692,49 +770,60 @@ class RestoreService
     }
 
     /**
-     * Stage the file's ids in the transaction-local temp table.
+     * Stage the file's primary-key tuples in the transaction-local table.
      *
-     * The id is the key of the replace: without it both the delete set and
-     * the upsert are undefined. The validator catches a missing `id` column
-     * first, but this method is the last gate before the writes and has to
-     * fail closed on its own.
+     * The key columns are the key of the replace: without them both the
+     * delete set and the upsert are undefined. The validator catches a
+     * missing key column first, but this method is the last gate before the
+     * writes and has to fail closed on its own.
+     *
+     * @param  list<string>  $keys
      *
      * @throws BackupValidationException
      */
-    private function stageIds(string $table, BackupSource $source, string $temp): void
+    private function stageKeys(string $table, BackupSource $source, string $temp, array $keys): void
     {
-        $ids = [];
+        $tuples = [];
         $index = 0;
 
         foreach ($source->rows($table) as $row) {
-            if (! array_key_exists('id', $row) || $row['id'] === null) {
-                throw new BackupValidationException(
-                    'ساختار فایل بک‌آپ نامعتبر است: ردیف شماره '.($index + 1)." جدول «{$table}» مقدار معتبری برای ستون «id» ندارد."
-                );
+            $tuple = [];
+
+            foreach ($keys as $key) {
+                $value = $row[$key] ?? null;
+
+                if ($value === null || (! is_int($value) && ! is_string($value) && ! is_float($value))) {
+                    throw new BackupValidationException(
+                        'ساختار فایل بک‌آپ نامعتبر است: ردیف شماره '.($index + 1)." جدول «{$table}» مقدار معتبری برای ستون «{$key}» ندارد."
+                    );
+                }
+
+                $tuple[$key] = $value;
             }
 
-            $ids[] = ['id' => $row['id']];
+            $tuples[] = $tuple;
             $index++;
 
-            if (count($ids) >= self::ID_CHUNK_SIZE) {
-                DB::table($temp)->insert($ids);
-                $ids = [];
+            if (count($tuples) >= self::ID_CHUNK_SIZE) {
+                DB::table($temp)->insert($tuples);
+                $tuples = [];
             }
         }
 
-        if ($ids !== []) {
-            DB::table($temp)->insert($ids);
+        if ($tuples !== []) {
+            DB::table($temp)->insert($tuples);
         }
     }
 
     /**
      * Stream the rows into buffered upsert statements.
      *
+     * @param  list<string>  $keys
      * @return int The number of rows written.
      */
-    private function writeRows(string $table, BackupSource $source): int
+    private function writeRows(string $table, BackupSource $source, array $keys): int
     {
-        $columns = $this->updatableColumns($table);
+        $updateColumns = $this->updatableColumns($table);
         $chunkSize = $this->chunkSize($table);
         $buffer = [];
         $count = 0;
@@ -744,16 +833,35 @@ class RestoreService
             $count++;
 
             if (count($buffer) >= $chunkSize) {
-                DB::table($table)->upsert($buffer, ['id'], $columns);
+                DB::table($table)->upsert($buffer, $keys, $updateColumns);
                 $buffer = [];
             }
         }
 
         if ($buffer !== []) {
-            DB::table($table)->upsert($buffer, ['id'], $columns);
+            DB::table($table)->upsert($buffer, $keys, $updateColumns);
         }
 
         return $count;
+    }
+
+    /**
+     * The quoted column comparison joining the temp table to the target.
+     *
+     * @param  list<string>  $keys
+     */
+    private function keyComparisonSql(string $temp, string $table, array $keys): string
+    {
+        return implode(' AND ', array_map(
+            fn (string $key): string => $this->quoteIdentifier($temp).'.'.$this->quoteIdentifier($key)
+                .' = '.$this->quoteIdentifier($table).'.'.$this->quoteIdentifier($key),
+            $keys
+        ));
+    }
+
+    private function quoteIdentifier(string $identifier): string
+    {
+        return '"'.str_replace('"', '""', $identifier).'"';
     }
 
     /**
@@ -798,13 +906,25 @@ class RestoreService
     /**
      * The columns an `upsert` may update — every column but the primary key.
      *
+     * A pure pivot table (`role_has_permissions`) has only key columns, so
+     * one key column is passed as a no-op update target instead: Laravel's
+     * `upsert` with an empty update list falls back to a plain insert, which
+     * would collide with the row the anti-join deliberately kept.
+     *
      * @return list<string>
      */
     private function updatableColumns(string $table): array
     {
-        $columns = array_values(array_diff($this->registry->columns($table), ['id']));
+        $keys = $this->registry->primaryKey($table);
+        $columns = array_values(array_diff($this->registry->columns($table), $keys));
 
-        return $columns === [] ? $this->registry->columns($table) : $columns;
+        if ($columns !== []) {
+            return $columns;
+        }
+
+        $fallback = $keys[0] ?? $this->registry->columns($table)[0] ?? null;
+
+        return $fallback === null ? [] : [$fallback];
     }
 
     /**
@@ -845,6 +965,11 @@ class RestoreService
     private function resyncSequence(string $table): void
     {
         if (DB::connection()->getDriverName() !== 'pgsql') {
+            return;
+        }
+
+        // Composite-key pivots have no `id` and no sequence to move.
+        if (! in_array('id', $this->registry->primaryKey($table), true)) {
             return;
         }
 

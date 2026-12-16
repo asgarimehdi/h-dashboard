@@ -31,4 +31,20 @@ final readonly class ArrayBackupSource implements BackupSource
     {
         return $this->tables[$table] ?? [];
     }
+
+    /**
+     * @return list<string>
+     */
+    public function attachmentPaths(): array
+    {
+        return [];
+    }
+
+    /**
+     * @param  list<string>  $onlyPaths
+     */
+    public function writeAttachments(array $onlyPaths): int
+    {
+        return 0;
+    }
 }

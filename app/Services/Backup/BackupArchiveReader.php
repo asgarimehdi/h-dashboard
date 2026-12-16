@@ -3,9 +3,12 @@
 namespace App\Services\Backup;
 
 use App\Exceptions\BackupValidationException;
+use App\Support\Backup\ArchiveAttachments;
 use App\Support\Backup\TableRegistry;
 use Generator;
+use Illuminate\Support\Facades\Storage;
 use JsonException;
+use RuntimeException;
 use ZipArchive;
 
 /**
@@ -52,6 +55,14 @@ class BackupArchiveReader
                     $hasManifest = true;
                     $contents = $zip->getFromIndex($index);
                     $this->assertValidJson($contents === false ? '' : $contents, $name);
+
+                    continue;
+                }
+
+                if (ArchiveAttachments::isEntry($name)) {
+                    if (ArchiveAttachments::relativePathFromEntry($name) === null) {
+                        throw new BackupValidationException("مسیر فایل پیوست در آرشیو نامعتبر است: «{$name}».");
+                    }
 
                     continue;
                 }
@@ -118,6 +129,113 @@ class BackupArchiveReader
         } finally {
             $zip->close();
         }
+    }
+
+    /**
+     * The attachment payload paths inside the archive (issue #2270).
+     *
+     * The result is the relative path under the private `local` disk, not
+     * the `files/` archive entry prefix; unsafe entries are rejected.
+     *
+     * @return list<string>
+     *
+     * @throws BackupValidationException
+     */
+    public function attachmentPaths(string $path): array
+    {
+        $zip = $this->open($path);
+        $paths = [];
+
+        try {
+            for ($index = 0; $index < $zip->numFiles; $index++) {
+                $name = (string) $zip->getNameIndex($index);
+
+                if (! ArchiveAttachments::isEntry($name)) {
+                    continue;
+                }
+
+                $relative = ArchiveAttachments::relativePathFromEntry($name);
+
+                if ($relative === null) {
+                    throw new BackupValidationException("مسیر فایل پیوست در آرشیو نامعتبر است: «{$name}».");
+                }
+
+                $paths[] = $relative;
+            }
+        } finally {
+            $zip->close();
+        }
+
+        return array_values(array_unique($paths));
+    }
+
+    /**
+     * Write the archive's attachment files whose relative paths are allowed
+     * onto the private `local` disk (issue #2270).
+     *
+     * Only paths referenced by the restored `attachments` rows are passed in,
+     * so a crafted archive cannot drop arbitrary files into the disk root.
+     *
+     * @param  list<string>  $onlyPaths
+     * @return int how many entries were written
+     *
+     * @throws BackupValidationException
+     */
+    public function writeAttachments(string $path, array $onlyPaths): int
+    {
+        // Validate every reserved entry BEFORE writing the first one: an
+        // unsafe path later in the archive must not leave a half-written set.
+        $this->attachmentPaths($path);
+
+        if ($onlyPaths === []) {
+            return 0;
+        }
+
+        $allowed = array_fill_keys($onlyPaths, true);
+        $zip = $this->open($path);
+        $written = 0;
+
+        try {
+            for ($index = 0; $index < $zip->numFiles; $index++) {
+                $name = (string) $zip->getNameIndex($index);
+
+                if (! ArchiveAttachments::isEntry($name)) {
+                    continue;
+                }
+
+                $relative = ArchiveAttachments::relativePathFromEntry($name);
+
+                if ($relative === null) {
+                    throw new BackupValidationException("مسیر فایل پیوست در آرشیو نامعتبر است: «{$name}».");
+                }
+
+                if (! isset($allowed[$relative])) {
+                    continue;
+                }
+
+                $stream = $zip->getStreamIndex($index);
+
+                if ($stream === false) {
+                    throw new BackupValidationException("محتوای فایل پیوست «{$relative}» در آرشیو خوانده نشد.");
+                }
+
+                try {
+                    $ok = Storage::disk('local')->writeStream($relative, $stream);
+                } finally {
+                    fclose($stream);
+                }
+
+                if ($ok === false) {
+                    throw new RuntimeException("فایل پیوست «{$relative}» روی دیسک نوشته نشد.");
+                }
+
+                $written++;
+            }
+        } finally {
+            $zip->close();
+        }
+
+        return $written;
     }
 
     /**

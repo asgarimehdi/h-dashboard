@@ -71,7 +71,7 @@ class BackupController extends Controller
         ActivityLogService::log(
             'backup',
             null,
-            "بک‌آپ کامل تهیه شد: {$archive->rowCount()} ردیف در ۳۲ جدول."
+            "بک‌آپ کامل تهیه شد: {$archive->rowCount()} ردیف در ۳۷ جدول."
         );
 
         return response()
