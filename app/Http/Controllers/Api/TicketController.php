@@ -313,12 +313,14 @@ class TicketController extends Controller
             'content' => 'required|string|max:20000',
             'priority' => ['required', Rule::in(Ticket::PRIORITIES)],
             'unit_id' => [
-                // #2173: `integer` must stop validation before the custom rule
-                // runs; without `bail` Laravel runs every rule and the custom
-                // rule used to reach the DB with the raw value.
+                // #2173: the type rule must stop validation before the custom
+                // rule runs; without `bail` Laravel runs every rule and the
+                // custom rule used to reach the DB with the raw value.
+                // #2281: `StrictInteger` rejects JSON `true` (which `integer`
+                // accepted as id=1) before `TicketTargetUnit`.
                 'bail',
                 'required',
-                'integer',
+                new StrictInteger,
                 new TicketTargetUnit,
                 // #2139: same rule as the web picker — you cannot open a
                 // ticket on your own unit. Sending to another eligible unit
@@ -505,10 +507,12 @@ class TicketController extends Controller
             return $result;
         }
 
-        // #2192: `integer` gates `exists` (the raw value used to reach the
+        // #2192: the type rule gates `exists` (the raw value used to reach the
         // verifier and 500); `bail` keeps the 422 to one message.
+        // #2281: `StrictInteger` rejects JSON `true` (which `integer` accepted
+        // as user id=1) before `exists`.
         $validated = $request->validate([
-            'assignee_id' => ['bail', 'required', 'integer', Rule::exists('users', 'id')->whereNull('deleted_at')],
+            'assignee_id' => ['bail', 'required', new StrictInteger, Rule::exists('users', 'id')->whereNull('deleted_at')],
         ]);
 
         $assignee = User::find($validated['assignee_id']);
@@ -701,12 +705,13 @@ class TicketController extends Controller
         }
 
         // #2173: `forward()` had no type rule at all. `bail` keeps the 422 to a
-        // single message and `integer` rejects an array before the raw value can
-        // reach `TicketTargetUnit`/`whereKey()`. Keep this note above
-        // `validate()`: Scramble exports a comment sitting on a rule array as
-        // that field's OpenAPI description.
+        // single message and the type rule rejects an array before the raw value
+        // can reach `TicketTargetUnit`/`whereKey()`. #2281: `StrictInteger`
+        // also rejects JSON `true` (which `integer` accepted as id=1). Keep
+        // this note above `validate()`: Scramble exports a comment sitting on
+        // a rule array as that field's OpenAPI description.
         $validated = $request->validate([
-            'unit_id' => ['bail', 'required', 'integer', new TicketTargetUnit],
+            'unit_id' => ['bail', 'required', new StrictInteger, new TicketTargetUnit],
             'note' => ['nullable', 'string', 'max:500'],
         ]);
 
