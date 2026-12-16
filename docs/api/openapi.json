@@ -10960,18 +10960,6 @@
                                                 "message": {
                                                     "type": "string",
                                                     "const": "Cannot delete unit."
-                                                }
-                                            },
-                                            "required": [
-                                                "message"
-                                            ]
-                                        },
-                                        {
-                                            "type": "object",
-                                            "properties": {
-                                                "message": {
-                                                    "type": "string",
-                                                    "const": "Cannot delete unit."
                                                 },
                                                 "blockers": {
                                                     "type": "string"
@@ -10980,6 +10968,18 @@
                                             "required": [
                                                 "message",
                                                 "blockers"
+                                            ]
+                                        },
+                                        {
+                                            "type": "object",
+                                            "properties": {
+                                                "message": {
+                                                    "type": "string",
+                                                    "const": "Cannot delete unit."
+                                                }
+                                            },
+                                            "required": [
+                                                "message"
                                             ]
                                         },
                                         {
