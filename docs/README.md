@@ -83,6 +83,10 @@
 - [agents/triage-labels.md](agents/triage-labels.md)
 - [agents/zabbix.md](agents/zabbix.md)
 
+## عملیات (Runbooks)
+
+- [runbooks/deployment-and-rollback.md](runbooks/deployment-and-rollback.md) — استقرار، snapshot پیش از migration، maintenance، rollback کد و داده، چک‌لیست پس از استقرار و معیارهای توقف
+
 ## API
 
 - [OpenAPI](api/openapi.json)
