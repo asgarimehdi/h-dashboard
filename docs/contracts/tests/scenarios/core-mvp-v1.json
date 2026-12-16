@@ -1,0 +1,1444 @@
+{
+  "schema_version": "1.0.0",
+  "suite": "h-dashboard-contract-tests",
+  "suite_version": "1.0.0",
+  "contract_baseline": "v4.2",
+  "execution_model": "http-contract",
+  "endpoint_binding_required": true,
+  "groups": [
+    {
+      "group": "IDENTITY",
+      "priority": "P0",
+      "cases": [
+        {
+          "id": "ID-01",
+          "name": "login_valid",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "auth.login",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 200,
+            "assertions": [
+              "session.created",
+              "access_token.present"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "ID-02",
+          "name": "login_invalid_password",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "auth.login",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 401,
+            "assertions": [
+              "error.generic_authentication_failure"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "ID-03",
+          "name": "login_disabled_account",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "auth.login",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 401,
+            "assertions": [
+              "session.not_created"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "ID-04",
+          "name": "protected_request_without_token",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "GET",
+            "operation": "records.get",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 401,
+            "assertions": [
+              "error.unauthenticated"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "ID-05",
+          "name": "request_with_revoked_or_expired_token",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "GET",
+            "operation": "records.get",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 401,
+            "assertions": [
+              "error.invalid_session"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "ID-06",
+          "name": "refresh_rotates_credentials",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "auth.refresh",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 200,
+            "assertions": [
+              "refresh_token.rotated",
+              "old_refresh_token.rejected"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "ID-07",
+          "name": "refresh_token_reuse_revokes_family",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "auth.refresh",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 401,
+            "assertions": [
+              "token_family.revoked"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "ID-08",
+          "name": "logout_revokes_current_session_only",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "auth.logout",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 200,
+            "assertions": [
+              "current_session.revoked",
+              "other_session.remains_active"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "ID-09",
+          "name": "password_change_revokes_sessions_per_policy",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "auth.password.change",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 200,
+            "assertions": [
+              "session_revocation.policy_applied"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "ID-10",
+          "name": "current_user_profile",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "GET",
+            "operation": "auth.me",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 200,
+            "assertions": [
+              "account.present",
+              "memberships.present",
+              "sensitive_fields.masked"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        }
+      ]
+    },
+    {
+      "group": "ORGANIZATION",
+      "priority": "P0",
+      "cases": [
+        {
+          "id": "ORG-01",
+          "name": "active_membership_is_effective",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "GET",
+            "operation": "organization.memberships",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 200,
+            "assertions": [
+              "membership.active"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "ORG-02",
+          "name": "expired_membership_is_ignored",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "GET",
+            "operation": "organization.access_context",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 200,
+            "assertions": [
+              "expired_membership.excluded"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "ORG-03",
+          "name": "multiple_memberships_contribute_to_scope",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "GET",
+            "operation": "organization.access_context",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 200,
+            "assertions": [
+              "scope.includes.UNIT_A",
+              "scope.includes.UNIT_B"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "ORG-04",
+          "name": "primary_membership_does_not_grant_permission",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "iam.evaluate",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 403,
+            "assertions": [
+              "primary_membership.no_permission_effect"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "ORG-05",
+          "name": "client_cannot_forge_unit_context",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "records.create",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 403,
+            "assertions": [
+              "unit_context.server_validated"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "ORG-06",
+          "name": "unit_cannot_be_its_own_parent",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "organization.units",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 422,
+            "assertions": [
+              "unit.not_created"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "ORG-07",
+          "name": "hierarchy_cycle_is_rejected",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "PATCH",
+            "operation": "organization.units.parent",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 409,
+            "assertions": [
+              "hierarchy.unchanged"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "ORG-08",
+          "name": "unit_transfer_preserves_history",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "organization.units.transfer",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 200,
+            "assertions": [
+              "old_parent.relationship_closed",
+              "new_parent.relationship_created"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "ORG-09",
+          "name": "ended_membership_no_longer_grants_scope",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "organization.memberships.end",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 200,
+            "assertions": [
+              "membership.ineffective_after_end"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        }
+      ]
+    },
+    {
+      "group": "IAM",
+      "priority": "P0",
+      "cases": [
+        {
+          "id": "IAM-01",
+          "name": "role_permission_within_scope",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "GET",
+            "operation": "records.get",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 200,
+            "assertions": [
+              "access.allowed"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "IAM-02",
+          "name": "direct_permission_within_scope",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "GET",
+            "operation": "records.get",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 200,
+            "assertions": [
+              "access.allowed"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "IAM-03",
+          "name": "scope_without_permission_is_denied",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "GET",
+            "operation": "records.get",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 403,
+            "assertions": [
+              "access.denied"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "IAM-04",
+          "name": "empty_scope_is_fail_closed",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "GET",
+            "operation": "records.get",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 403,
+            "assertions": [
+              "access.denied",
+              "scope.empty"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "IAM-05",
+          "name": "record_outside_scope_is_denied",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "GET",
+            "operation": "records.get",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 403,
+            "assertions": [
+              "access.denied",
+              "record.not_disclosed"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "IAM-06",
+          "name": "expired_or_revoked_grant_is_ignored",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "GET",
+            "operation": "records.get",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 403,
+            "assertions": [
+              "grant.ineffective"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "IAM-07",
+          "name": "unit_scoped_role_does_not_cross_units",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "GET",
+            "operation": "records.get",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 403,
+            "assertions": [
+              "access.denied"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "IAM-08",
+          "name": "primary_membership_change_does_not_expand_scope",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "PATCH",
+            "operation": "organization.memberships.primary",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 200,
+            "assertions": [
+              "scope.not_expanded"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "IAM-09",
+          "name": "delegation_not_yet_started_is_inactive",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "iam.evaluate",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 403,
+            "assertions": [
+              "delegation.inactive"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "IAM-10",
+          "name": "active_delegation_is_limited",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "iam.evaluate",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 200,
+            "assertions": [
+              "delegation.scope_enforced",
+              "delegation.permission_enforced"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "IAM-11",
+          "name": "expired_or_revoked_delegation_is_inactive",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "iam.evaluate",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 403,
+            "assertions": [
+              "delegation.inactive"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "IAM-12",
+          "name": "delegation_cannot_exceed_grantor_authority",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "iam.delegations",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 403,
+            "assertions": [
+              "delegation.not_created"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "IAM-13",
+          "name": "redelegation_is_rejected",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "iam.delegations",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 403,
+            "assertions": [
+              "delegation.not_created"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "IAM-14",
+          "name": "assignment_alone_does_not_authorize_action",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "workflow.transition",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 403,
+            "assertions": [
+              "assignment.not_authorization"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        }
+      ]
+    },
+    {
+      "group": "RECORD",
+      "priority": "P0",
+      "cases": [
+        {
+          "id": "REC-01",
+          "name": "create_record_assigns_stable_identity",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "records.create",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 201,
+            "assertions": [
+              "record.id.present",
+              "creator.from_authenticated_actor",
+              "version.equals.1"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "REC-02",
+          "name": "creator_cannot_be_forged",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "records.create",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 201,
+            "assertions": [
+              "creator.from_authenticated_actor"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "REC-03",
+          "name": "recording_and_subject_units_are_distinct",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "GET",
+            "operation": "records.get",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 200,
+            "assertions": [
+              "recording_unit.equals.UNIT_A",
+              "subject_unit.equals.UNIT_B"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "REC-04",
+          "name": "assignee_change_does_not_change_owner",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "records.assign",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 200,
+            "assertions": [
+              "owner.unchanged",
+              "assignment.history.appended"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "REC-05",
+          "name": "owner_change_is_explicit_and_audited",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "records.owner.change",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 200,
+            "assertions": [
+              "owner.changed",
+              "audit.event.created"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "REC-06",
+          "name": "out_of_scope_record_is_not_disclosed",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "GET",
+            "operation": "records.get",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 403,
+            "assertions": [
+              "record.not_disclosed"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "REC-07",
+          "name": "stale_version_update_conflicts",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "PATCH",
+            "operation": "records.update",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 409,
+            "assertions": [
+              "record.unchanged_by_rejected_request"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "REC-08",
+          "name": "archive_is_not_physical_delete",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "records.archive",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 200,
+            "assertions": [
+              "record.archived",
+              "history.retained"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "REC-09",
+          "name": "restore_requires_permission",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "records.restore",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 200,
+            "assertions": [
+              "record.restored",
+              "audit.event.created"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "REC-10",
+          "name": "validation_failure_is_atomic",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "PATCH",
+            "operation": "records.update",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 422,
+            "assertions": [
+              "record.unchanged"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        }
+      ]
+    },
+    {
+      "group": "WORKFLOW",
+      "priority": "P0",
+      "cases": [
+        {
+          "id": "WF-01",
+          "name": "submit_draft",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "workflow.submit",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 200,
+            "assertions": [
+              "state.equals.under_review"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "WF-02",
+          "name": "submit_without_permission",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "workflow.submit",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 403,
+            "assertions": [
+              "state.unchanged"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "WF-03",
+          "name": "undefined_transition_rejected",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "workflow.transition",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 409,
+            "assertions": [
+              "state.unchanged"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "WF-04",
+          "name": "authorized_reviewer_approves",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "workflow.approve",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 200,
+            "assertions": [
+              "decision.version_bound",
+              "state.equals.approved"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "WF-05",
+          "name": "unauthorized_reviewer_denied",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "workflow.approve",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 403,
+            "assertions": [
+              "state.unchanged"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "WF-06",
+          "name": "request_changes_records_decision",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "workflow.request_changes",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 200,
+            "assertions": [
+              "decision.reason_recorded",
+              "state.equals.changes_requested"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "WF-07",
+          "name": "resubmission_uses_new_version",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "workflow.resubmit",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 200,
+            "assertions": [
+              "new_version.created",
+              "state.equals.under_review"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "WF-08",
+          "name": "approved_version_is_immutable",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "PATCH",
+            "operation": "records.update",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 409,
+            "assertions": [
+              "approved_version.unchanged"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "WF-09",
+          "name": "publish_approved_version",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "workflow.publish",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 200,
+            "assertions": [
+              "publication.version_matches_approved"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "WF-10",
+          "name": "unapproved_version_cannot_publish",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "workflow.publish",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 409,
+            "assertions": [
+              "publication.not_created"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "WF-11",
+          "name": "workflow_definition_update_does_not_mutate_instances",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "workflow.definitions.publish",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 200,
+            "assertions": [
+              "existing_instance.definition_version_unchanged"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "WF-12",
+          "name": "concurrent_transitions_allow_one_winner",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "workflow.transition.concurrent",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 409,
+            "assertions": [
+              "exactly_one_transition_succeeds"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "WF-13",
+          "name": "assignee_change_preserves_deadline",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "workflow.assignment.change",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 200,
+            "assertions": [
+              "deadline.unchanged",
+              "assignment.history.appended"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "WF-14",
+          "name": "ended_assignee_membership_triggers_successor_policy",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "workflow.assignment.validate",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 409,
+            "assertions": [
+              "invalid_assignee.not_retained_silently"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        }
+      ]
+    },
+    {
+      "group": "AUDIT",
+      "priority": "P0",
+      "cases": [
+        {
+          "id": "AUD-01",
+          "name": "authentication_attempt_is_audited",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "auth.login",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 200,
+            "assertions": [
+              "audit.authentication_event"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "AUD-02",
+          "name": "role_or_grant_change_is_audited",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "iam.grants",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 201,
+            "assertions": [
+              "audit.actor_subject_action"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "AUD-03",
+          "name": "membership_change_is_audited",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "organization.memberships",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 201,
+            "assertions": [
+              "audit.membership_change"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "AUD-04",
+          "name": "owner_or_assignee_change_is_audited",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "records.assign",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 200,
+            "assertions": [
+              "audit.before_after_relationship"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "AUD-05",
+          "name": "workflow_transition_is_audited",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "workflow.transition",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 200,
+            "assertions": [
+              "audit.workflow_transition"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "AUD-06",
+          "name": "sensitive_denial_is_audited_per_policy",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "records.update",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 403,
+            "assertions": [
+              "audit.denied_event_per_policy"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "AUD-07",
+          "name": "request_correlation_is_preserved",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "POST",
+            "operation": "records.create",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 201,
+            "assertions": [
+              "audit.request_id.matches_response"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "AUD-08",
+          "name": "audit_cannot_be_mutated_through_public_api",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "DELETE",
+            "operation": "audit.events",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 405,
+            "assertions": [
+              "audit.unchanged"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "AUD-09",
+          "name": "audit_outside_scope_is_not_disclosed",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "GET",
+            "operation": "audit.events",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 403,
+            "assertions": [
+              "audit.not_disclosed"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        },
+        {
+          "id": "AUD-10",
+          "name": "audit_search_respects_scope_and_pagination",
+          "level": "contract",
+          "priority": "P0",
+          "request": {
+            "method": "GET",
+            "operation": "audit.events",
+            "auth": "scenario"
+          },
+          "expected": {
+            "status": 200,
+            "assertions": [
+              "audit.scope_enforced",
+              "pagination.contract_valid"
+            ]
+          },
+          "isolation": "fresh_fixture",
+          "notes": "Resolve operation through implementation-specific endpoint bindings; do not hard-code an unapproved path."
+        }
+      ]
+    }
+  ],
+  "e2e": [
+    {
+      "id": "E2E-01",
+      "name": "authorized_user_operates_within_own_unit",
+      "steps": [
+        "login(U_A)",
+        "create_record(RECORD_A)",
+        "read_record(RECORD_A)"
+      ],
+      "assertions": [
+        "all_operations_allowed",
+        "creator_is_U_A",
+        "unit_is_UNIT_A",
+        "audit_trace_correlates"
+      ],
+      "priority": "P0"
+    },
+    {
+      "id": "E2E-02",
+      "name": "out_of_scope_record_is_not_disclosed",
+      "steps": [
+        "login(U_A)",
+        "read_record(RECORD_B)"
+      ],
+      "assertions": [
+        "access_denied",
+        "no_record_content_disclosed",
+        "record_unchanged"
+      ],
+      "priority": "P0"
+    },
+    {
+      "id": "E2E-03",
+      "name": "permission_without_scope_is_denied",
+      "steps": [
+        "login(U_NO_SCOPE)",
+        "read_record(RECORD_A)"
+      ],
+      "assertions": [
+        "access_denied",
+        "record_unchanged"
+      ],
+      "priority": "P0"
+    },
+    {
+      "id": "E2E-04",
+      "name": "record_workflow_version_lifecycle",
+      "steps": [
+        "create_record",
+        "submit",
+        "request_changes",
+        "create_new_version",
+        "resubmit",
+        "approve",
+        "publish"
+      ],
+      "assertions": [
+        "versions_linked",
+        "approved_version_immutable",
+        "publication_matches_approved_version",
+        "audit_reconstructable"
+      ],
+      "priority": "P0"
+    },
+    {
+      "id": "E2E-05",
+      "name": "optimistic_concurrency_has_single_winner",
+      "steps": [
+        "read_record_version",
+        "submit_two_updates_with_same_version"
+      ],
+      "assertions": [
+        "exactly_one_update_succeeds",
+        "other_update_conflicts",
+        "final_state_consistent"
+      ],
+      "priority": "P0"
+    },
+    {
+      "id": "E2E-06",
+      "name": "delegation_expires_at_configured_time",
+      "steps": [
+        "create_time_bounded_delegation",
+        "act_as_delegate_before_expiry",
+        "advance_clock_past_expiry",
+        "repeat_action"
+      ],
+      "assertions": [
+        "first_action_allowed",
+        "second_action_denied",
+        "ownership_unchanged",
+        "delegation_context_audited"
+      ],
+      "priority": "P0"
+    }
+  ],
+  "runner_contract": {
+    "alias_resolution": "Fixture Adapter resolves aliases to implementation identifiers.",
+    "operation_resolution": "Each symbolic operation must be mapped in endpoint-bindings.json before execution.",
+    "assertion_engine": "Assertions are semantic predicates, not JSONPath strings tied to a specific implementation.",
+    "clock": "All time-dependent cases use the controlled fixture clock.",
+    "cleanup": "Each case runs in an isolated namespace or is reset to its declared fixture state."
+  }
+}

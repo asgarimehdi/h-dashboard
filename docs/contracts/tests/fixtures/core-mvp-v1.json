@@ -1,0 +1,354 @@
+{
+  "schema_version": "1.0.0",
+  "suite": "h-dashboard-contract-tests",
+  "fixture_set": "core-mvp",
+  "clock": "2026-12-14T10:00:00Z",
+  "aliases": {
+    "accounts": [
+      {
+        "alias": "U_ADMIN",
+        "state": "active",
+        "memberships": [
+          "M_ADMIN_ROOT"
+        ],
+        "grants": [
+          "G_ADMIN_GLOBAL"
+        ],
+        "roles": [
+          "ROLE_PLATFORM_ADMIN"
+        ]
+      },
+      {
+        "alias": "U_A",
+        "state": "active",
+        "memberships": [
+          "M_A",
+          "M_EXPIRED"
+        ],
+        "roles": [
+          "ROLE_RECORD_READER"
+        ]
+      },
+      {
+        "alias": "U_B",
+        "state": "active",
+        "memberships": [
+          "M_B"
+        ],
+        "roles": [
+          "ROLE_RECORD_READER"
+        ]
+      },
+      {
+        "alias": "U_MULTI",
+        "state": "active",
+        "memberships": [
+          "M_MULTI_A",
+          "M_MULTI_B"
+        ],
+        "roles": [
+          "ROLE_RECORD_READER"
+        ]
+      },
+      {
+        "alias": "U_NO_SCOPE",
+        "state": "active",
+        "memberships": [],
+        "direct_permissions": [
+          "record.read"
+        ]
+      },
+      {
+        "alias": "U_DISABLED",
+        "state": "disabled",
+        "memberships": [
+          "M_DISABLED_A"
+        ],
+        "roles": [
+          "ROLE_RECORD_READER"
+        ]
+      },
+      {
+        "alias": "U_DELEGATE",
+        "state": "active",
+        "memberships": [
+          "M_DELEGATE_A"
+        ],
+        "roles": []
+      }
+    ],
+    "units": [
+      {
+        "alias": "UNIT_ROOT",
+        "parent": null,
+        "active": true
+      },
+      {
+        "alias": "UNIT_A",
+        "parent": "UNIT_ROOT",
+        "active": true
+      },
+      {
+        "alias": "UNIT_A_CHILD",
+        "parent": "UNIT_A",
+        "active": true
+      },
+      {
+        "alias": "UNIT_B",
+        "parent": "UNIT_ROOT",
+        "active": true
+      }
+    ],
+    "memberships": [
+      {
+        "alias": "M_ADMIN_ROOT",
+        "account": "U_ADMIN",
+        "unit": "UNIT_ROOT",
+        "primary": true,
+        "valid_from": "2026-01-01T00:00:00Z",
+        "valid_until": null
+      },
+      {
+        "alias": "M_A",
+        "account": "U_A",
+        "unit": "UNIT_A",
+        "primary": true,
+        "valid_from": "2026-01-01T00:00:00Z",
+        "valid_until": null
+      },
+      {
+        "alias": "M_B",
+        "account": "U_B",
+        "unit": "UNIT_B",
+        "primary": true,
+        "valid_from": "2026-01-01T00:00:00Z",
+        "valid_until": null
+      },
+      {
+        "alias": "M_MULTI_A",
+        "account": "U_MULTI",
+        "unit": "UNIT_A",
+        "primary": true,
+        "valid_from": "2026-01-01T00:00:00Z",
+        "valid_until": null
+      },
+      {
+        "alias": "M_MULTI_B",
+        "account": "U_MULTI",
+        "unit": "UNIT_B",
+        "primary": false,
+        "valid_from": "2026-01-01T00:00:00Z",
+        "valid_until": null
+      },
+      {
+        "alias": "M_EXPIRED",
+        "account": "U_A",
+        "unit": "UNIT_B",
+        "primary": false,
+        "valid_from": "2025-01-01T00:00:00Z",
+        "valid_until": "2026-01-01T00:00:00Z"
+      },
+      {
+        "alias": "M_DISABLED_A",
+        "account": "U_DISABLED",
+        "unit": "UNIT_A",
+        "primary": true,
+        "valid_from": "2026-01-01T00:00:00Z",
+        "valid_until": null
+      },
+      {
+        "alias": "M_DELEGATE_A",
+        "account": "U_DELEGATE",
+        "unit": "UNIT_A",
+        "primary": true,
+        "valid_from": "2026-01-01T00:00:00Z",
+        "valid_until": null
+      }
+    ],
+    "roles": [
+      {
+        "alias": "ROLE_RECORD_READER",
+        "permissions": [
+          "record.read"
+        ]
+      },
+      {
+        "alias": "ROLE_RECORD_EDITOR",
+        "permissions": [
+          "record.read",
+          "record.update"
+        ]
+      },
+      {
+        "alias": "ROLE_WORKFLOW_REVIEWER",
+        "permissions": [
+          "workflow.review",
+          "workflow.approve",
+          "workflow.request_changes"
+        ]
+      },
+      {
+        "alias": "ROLE_PLATFORM_ADMIN",
+        "permissions": [
+          "*"
+        ]
+      }
+    ],
+    "grants": [
+      {
+        "alias": "G_ADMIN_GLOBAL",
+        "account": "U_ADMIN",
+        "permission": "*",
+        "scope": {
+          "type": "global"
+        },
+        "valid_from": "2026-01-01T00:00:00Z",
+        "valid_until": null
+      },
+      {
+        "alias": "G_A_READ",
+        "account": "U_A",
+        "permission": "record.read",
+        "scope": {
+          "type": "unit_and_descendants",
+          "unit": "UNIT_A"
+        },
+        "valid_from": "2026-01-01T00:00:00Z",
+        "valid_until": null
+      },
+      {
+        "alias": "G_B_READ",
+        "account": "U_B",
+        "permission": "record.read",
+        "scope": {
+          "type": "unit_and_descendants",
+          "unit": "UNIT_B"
+        },
+        "valid_from": "2026-01-01T00:00:00Z",
+        "valid_until": null
+      },
+      {
+        "alias": "G_EXPIRED_READ",
+        "account": "U_A",
+        "permission": "record.read",
+        "scope": {
+          "type": "unit",
+          "unit": "UNIT_B"
+        },
+        "valid_from": "2025-01-01T00:00:00Z",
+        "valid_until": "2026-01-01T00:00:00Z"
+      }
+    ],
+    "records": [
+      {
+        "alias": "RECORD_A",
+        "recording_unit": "UNIT_A",
+        "subject_unit": "UNIT_A",
+        "owner": "U_A",
+        "creator": "U_A",
+        "assignee": "U_A",
+        "state": "draft",
+        "version": 1
+      },
+      {
+        "alias": "RECORD_B",
+        "recording_unit": "UNIT_B",
+        "subject_unit": "UNIT_B",
+        "owner": "U_B",
+        "creator": "U_B",
+        "assignee": "U_B",
+        "state": "draft",
+        "version": 1
+      },
+      {
+        "alias": "RECORD_SPLIT",
+        "recording_unit": "UNIT_A",
+        "subject_unit": "UNIT_B",
+        "owner": "U_A",
+        "creator": "U_A",
+        "assignee": "U_A",
+        "state": "draft",
+        "version": 1
+      },
+      {
+        "alias": "RECORD_PRIVATE",
+        "recording_unit": null,
+        "subject_unit": null,
+        "owner": "U_A",
+        "creator": "U_A",
+        "assignee": null,
+        "state": "draft",
+        "version": 1
+      }
+    ],
+    "workflow_definitions": [
+      {
+        "alias": "WF_SIMPLE",
+        "version": 1,
+        "published": true,
+        "states": [
+          "draft",
+          "under_review",
+          "changes_requested",
+          "approved",
+          "published"
+        ],
+        "transitions": [
+          {
+            "from": "draft",
+            "operation": "submit",
+            "to": "under_review",
+            "permission": "workflow.submit"
+          },
+          {
+            "from": "under_review",
+            "operation": "request_changes",
+            "to": "changes_requested",
+            "permission": "workflow.request_changes"
+          },
+          {
+            "from": "changes_requested",
+            "operation": "resubmit",
+            "to": "under_review",
+            "permission": "workflow.submit"
+          },
+          {
+            "from": "under_review",
+            "operation": "approve",
+            "to": "approved",
+            "permission": "workflow.approve"
+          },
+          {
+            "from": "approved",
+            "operation": "publish",
+            "to": "published",
+            "permission": "workflow.publish"
+          }
+        ]
+      }
+    ],
+    "delegations": [
+      {
+        "alias": "DELEGATION_A_TO_DELEGATE",
+        "grantor": "U_A",
+        "delegate": "U_DELEGATE",
+        "permissions": [
+          "workflow.review"
+        ],
+        "scope": {
+          "type": "unit",
+          "unit": "UNIT_A"
+        },
+        "valid_from": "2026-12-14T09:00:00Z",
+        "valid_until": "2026-12-14T11:00:00Z",
+        "redelegation": false
+      }
+    ]
+  },
+  "notes": [
+    "Aliases are fixture references, not required production identifier formats.",
+    "Fixture setup must use a test-only adapter; it is not part of the public API.",
+    "The runner must resolve aliases to actual resource identifiers at runtime.",
+    "The global administrator fixture is restricted to isolated test environments."
+  ]
+}

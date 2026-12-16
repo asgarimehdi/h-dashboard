@@ -1,0 +1,11 @@
+{
+  "name": "@h-dashboard/contract-test-runner",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "engines": { "node": ">=20.11" },
+  "scripts": {
+    "contract:validate": "node runner/run.mjs --validate",
+    "contract:run": "node runner/run.mjs --run"
+  }
+}
