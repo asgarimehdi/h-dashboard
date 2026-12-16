@@ -327,6 +327,51 @@ test('an archive with an attachment entry outside attachments/ is refused before
     expect(file_exists(storage_path('framework/testing/disks/local/outside/escape.pdf')))->toBeFalse();
 });
 
+test('a restore refuses an archive that references an attachment payload it does not carry', function () {
+    [, , $user, , $attachment] = seedBackupCompletenessGraph();
+
+    $archive = app(BackupService::class)->exportAll();
+    $entries = $this->backupZipEntries($archive->path);
+    $entry = ArchiveAttachments::entryName($attachment->file_path);
+
+    expect($entries)->toHaveKey($entry);
+    unset($entries[$entry]);
+
+    $incomplete = $this->backupMakeZip(
+        storage_path('app/private/backup/incomplete-'.Str::random(8).'.zip'),
+        $entries
+    );
+
+    // Changes made after the export: a refused restore must leave both the
+    // database and the disk exactly as they are.
+    DB::table('model_has_roles')->where('model_id', $user->id)->delete();
+    Storage::disk('local')->delete($attachment->file_path);
+
+    expect(fn () => app(RestoreService::class)->restoreArchive($incomplete))
+        ->toThrow(BackupValidationException::class);
+
+    expect(DB::table('model_has_roles')->where('model_id', $user->id)->count())->toBe(0);
+    Storage::disk('local')->assertMissing($attachment->file_path);
+});
+
+test('a symlinked attachments directory cannot write outside the local disk root', function () {
+    [, , , , $attachment] = seedBackupCompletenessGraph();
+
+    $archive = app(BackupService::class)->exportAll();
+    $root = Storage::disk('local')->path('');
+    $outside = storage_path('framework/testing/escape-'.Str::random(8));
+
+    File::ensureDirectoryExists($outside);
+    File::deleteDirectory($root.'/attachments');
+    expect(symlink($outside, $root.'/attachments'))->toBeTrue();
+
+    expect(fn () => app(RestoreService::class)->restoreArchive($archive->path))
+        ->toThrow(BackupValidationException::class);
+
+    expect(file_exists($outside.'/'.basename($attachment->file_path)))->toBeFalse();
+    expect(File::files($outside))->toBeEmpty();
+});
+
 test('export skips missing and escaping attachment paths instead of failing', function () {
     [, , $user, $ticket, $attachment] = seedBackupCompletenessGraph();
 

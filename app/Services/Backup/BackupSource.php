@@ -2,6 +2,8 @@
 
 namespace App\Services\Backup;
 
+use App\Exceptions\BackupValidationException;
+
 /**
  * A set of backup tables whose rows can be streamed (issue #1418).
  *
@@ -33,6 +35,19 @@ interface BackupSource
      * @return list<string>
      */
     public function attachmentPaths(): array;
+
+    /**
+     * Refuse a source whose restored `attachments` rows reference a payload
+     * it does not carry (issue #2310).
+     *
+     * The restore calls this BEFORE its transaction: an incomplete archive
+     * must change neither the database nor the disk.
+     *
+     * @param  list<string>  $expectedPaths
+     *
+     * @throws BackupValidationException
+     */
+    public function assertAttachmentPayloads(array $expectedPaths): void;
 
     /**
      * Write the source's attachment payloads whose relative paths are

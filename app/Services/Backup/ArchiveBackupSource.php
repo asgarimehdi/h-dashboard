@@ -48,6 +48,16 @@ final readonly class ArchiveBackupSource implements BackupSource
     }
 
     /**
+     * Refuse an archive whose restored rows reference a missing payload.
+     *
+     * @param  list<string>  $expectedPaths
+     */
+    public function assertAttachmentPayloads(array $expectedPaths): void
+    {
+        $this->reader->assertAttachmentPayloads($this->path, $expectedPaths);
+    }
+
+    /**
      * Write the archive's attachment files whose relative paths are allowed.
      *
      * @param  list<string>  $onlyPaths

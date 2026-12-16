@@ -170,11 +170,32 @@ class BackupArchiveReader
     }
 
     /**
+     * Refuse an archive whose restored rows reference a payload it does not
+     * carry (issue #2310).
+     *
+     * The caller runs this BEFORE its transaction, so an incomplete archive
+     * changes neither the database nor the disk instead of "succeeding" with
+     * rows whose files are gone.
+     *
+     * @param  list<string>  $expectedPaths
+     *
+     * @throws BackupValidationException
+     */
+    public function assertAttachmentPayloads(string $path, array $expectedPaths): void
+    {
+        $this->assertPayloadsPresent($expectedPaths, $this->attachmentPaths($path));
+    }
+
+    /**
      * Write the archive's attachment files whose relative paths are allowed
      * onto the private `local` disk (issue #2270).
      *
      * Only paths referenced by the restored `attachments` rows are passed in,
      * so a crafted archive cannot drop arbitrary files into the disk root.
+     * Every expected payload must exist in the archive, and every destination
+     * is canonicalised before the first write: an archive may not silently
+     * skip a file (#2310), and a symlinked path component may not redirect
+     * the write outside the disk root.
      *
      * @param  list<string>  $onlyPaths
      * @return int how many entries were written
@@ -185,10 +206,25 @@ class BackupArchiveReader
     {
         // Validate every reserved entry BEFORE writing the first one: an
         // unsafe path later in the archive must not leave a half-written set.
-        $this->attachmentPaths($path);
+        $available = $this->attachmentPaths($path);
 
         if ($onlyPaths === []) {
             return 0;
+        }
+
+        foreach ($onlyPaths as $relative) {
+            if (! ArchiveAttachments::isAttachmentPath($relative)) {
+                throw new BackupValidationException("مسیر فایل پیوست نامعتبر است: «{$relative}».");
+            }
+        }
+
+        $this->assertPayloadsPresent($onlyPaths, $available);
+
+        // Canonicalise every destination before the first write, so a symlink
+        // anywhere below the disk root refuses the whole set instead of
+        // letting the earlier files land.
+        foreach ($onlyPaths as $relative) {
+            $this->assertSafeAttachmentDestination($relative);
         }
 
         $allowed = array_fill_keys($onlyPaths, true);
@@ -259,6 +295,76 @@ class BackupArchiveReader
     protected function newZipArchive(): ZipArchive
     {
         return new ZipArchive;
+    }
+
+    /**
+     * Every path the restored rows reference must be carried by the archive.
+     *
+     * @param  list<string>  $expectedPaths
+     * @param  list<string>  $availablePaths
+     *
+     * @throws BackupValidationException
+     */
+    private function assertPayloadsPresent(array $expectedPaths, array $availablePaths): void
+    {
+        $available = array_fill_keys($availablePaths, true);
+        $missing = array_values(array_filter(
+            $expectedPaths,
+            static fn (string $relative): bool => ! isset($available[$relative])
+        ));
+
+        if ($missing === []) {
+            return;
+        }
+
+        $list = implode('»، «', $missing);
+
+        throw new BackupValidationException(
+            "فایل پیوست «{$list}» در آرشیو نیست؛ بازگردانی انجام نشد تا ردیفی بدون فایل بازگردانی نشود."
+        );
+    }
+
+    /**
+     * Reject a destination whose canonical path leaves the local disk root or
+     * whose path runs through a symlink (issue #2310).
+     *
+     * The prefix check in {@see ArchiveAttachments::isAttachmentPath()} only
+     * inspects the string; `attachments` itself (or a directory below it) can
+     * be a symlink to another location, which `writeStream()` would follow.
+     *
+     * @throws BackupValidationException
+     */
+    private function assertSafeAttachmentDestination(string $relative): void
+    {
+        $root = realpath(Storage::disk('local')->path(''));
+
+        if ($root === false) {
+            throw new RuntimeException('ریشهٔ دیسک محلی برای نوشتن فایل پیوست پیدا نشد.');
+        }
+
+        $current = $root;
+
+        foreach (explode('/', $relative) as $segment) {
+            $current .= DIRECTORY_SEPARATOR.$segment;
+
+            if (is_link($current)) {
+                throw new BackupValidationException(
+                    "مسیر فایل پیوست «{$relative}» از یک symlink عبور می‌کند و نوشته نشد."
+                );
+            }
+
+            if (! file_exists($current)) {
+                continue;
+            }
+
+            $real = realpath($current);
+
+            if ($real === false || ! str_starts_with($real, $root.DIRECTORY_SEPARATOR)) {
+                throw new BackupValidationException(
+                    "مسیر فایل پیوست «{$relative}» از ریشهٔ دیسک محلی خارج می‌شود و نوشته نشد."
+                );
+            }
+        }
     }
 
     /**

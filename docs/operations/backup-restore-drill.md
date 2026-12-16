@@ -27,9 +27,10 @@ always revokes them for accounts that existed before the restore.
 Missing or unsafe attachment files (for example an orphan row whose file is
 already gone, or a path escaping the private disk root) are skipped during
 export instead of failing the whole backup. A full restore writes back only
-attachment payloads referenced by the restored `attachments` rows and rejects
-any archive carrying an unsafe `files/` path before touching the database or
-disk.
+attachment payloads referenced by the restored `attachments` rows, and it
+refuses — before touching the database — an archive whose restored rows
+reference a payload the archive does not carry. Any archive carrying an unsafe
+`files/` path is likewise refused before the database or disk is touched.
 
 ---
 
@@ -84,9 +85,11 @@ Rules:
 
 ## 3. Restore procedure (full archive)
 
-A full restore replaces **all 37 registered tables** and attachment files in
-one transaction. Take a fresh backup and confirm its off-host copy exists
-before starting.
+A full restore replaces **all 37 registered tables** in one database
+transaction. Attachment files are not transactional: they are written to the
+private disk only after that transaction commits, and the restore refuses an
+archive whose restored attachment rows reference a payload it does not carry.
+Take a fresh backup and confirm its off-host copy exists before starting.
 
 1. Put the app in maintenance mode and stop queue workers:
    `php artisan down`; stop the queue services.

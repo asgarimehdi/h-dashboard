@@ -41,6 +41,13 @@ final readonly class ArrayBackupSource implements BackupSource
     }
 
     /**
+     * Array sources carry no payload bytes, so there is nothing to reconcile.
+     *
+     * @param  list<string>  $expectedPaths
+     */
+    public function assertAttachmentPayloads(array $expectedPaths): void {}
+
+    /**
      * @param  list<string>  $onlyPaths
      */
     public function writeAttachments(array $onlyPaths): int

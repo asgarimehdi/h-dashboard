@@ -217,6 +217,13 @@ class RestoreService
         // unsafe archive path is refused before a single row is touched.
         $source->attachmentPaths();
 
+        if ($table === 'attachments') {
+            // Reconcile the rows about to be restored with the payloads the
+            // source carries (#2310): a missing file refuses the restore
+            // BEFORE the transaction instead of leaving a dangling row.
+            $source->assertAttachmentPayloads($this->referencedAttachmentPaths($source));
+        }
+
         if ($table === 'users') {
             // Outside the transaction: an unrevocable session store refuses
             // the restore before the first write, so a failure can never
@@ -293,6 +300,12 @@ class RestoreService
 
         // See restoreTable(): validate reserved entries before the transaction.
         $source->attachmentPaths();
+
+        if (in_array('attachments', $source->tables(), true)) {
+            // See restoreTable(): an archive that references a payload it
+            // does not carry is refused before any row is replaced (#2310).
+            $source->assertAttachmentPayloads($this->referencedAttachmentPaths($source));
+        }
 
         if (in_array('users', $order, true)) {
             // See restoreTable(): refuse before the transaction.
@@ -677,6 +690,30 @@ class RestoreService
             static fn (string $path): bool => ! isset($afterSet[$path])
                 && ! in_array('..', explode('/', $path), true)
         ));
+    }
+
+    /**
+     * The safe attachment paths the restored `attachments` rows reference.
+     *
+     * The restore compares this set with the payloads the source carries
+     * before it mutates anything (#2310); a row whose stored spelling is
+     * legacy or unsafe contributes no path.
+     *
+     * @return list<string>
+     */
+    private function referencedAttachmentPaths(BackupSource $source): array
+    {
+        $paths = [];
+
+        foreach ($source->rows('attachments') as $row) {
+            $path = ArchiveAttachments::fromDatabasePath($row['file_path'] ?? null);
+
+            if ($path !== null) {
+                $paths[$path] = true;
+            }
+        }
+
+        return array_keys($paths);
     }
 
     /**
