@@ -344,27 +344,29 @@ class UnitController extends Controller
         // a unit safe to delete" has exactly one definition. The counts travel
         // with the refusal: a client that can only read a sentence cannot show
         // the user what the delete is about to cost.
-        $impact = app(UnitDeletionService::class)->impact($unit);
+        //
+        // #2272 (audit #2266 F-01): `delete()` counts and deletes in one
+        // transaction with the unit row locked, so a write that commits while
+        // the delete is in flight is either counted here (refusal) or rejected
+        // by its foreign key after the delete commits — never silently NULLed
+        // or CASCADEd into the gap.
+        try {
+            $impact = app(UnitDeletionService::class)->delete($unit);
+        } catch (\Throwable $e) {
+            // A RESTRICT FK can still fire here if a writer slipped in before
+            // the lock. Keep a blocked delete a 422 with a reason rather than
+            // an unhandled 500, and log it: a user complaint is the only other
+            // evidence this branch ever fired.
+            report($e);
+
+            return response()->json(['message' => 'Cannot delete unit.'], 422);
+        }
 
         if (! $impact->isClear()) {
             return response()->json([
                 'message' => 'Cannot delete unit.',
                 'blockers' => $impact->blockers(),
             ], 422);
-        }
-
-        try {
-            $unit->delete();
-        } catch (\Throwable $e) {
-            // The RESTRICT FKs can still fire in the window between the count
-            // above and this delete. Step 5 exists so a blocked delete is a
-            // 422 with a reason rather than an uncaught 500, and an unhandled
-            // exception here would reintroduce exactly that. Log it: this
-            // branch is a race-window guard, so a user complaint is the only
-            // other evidence it ever fired.
-            report($e);
-
-            return response()->json(['message' => 'Cannot delete unit.'], 422);
         }
 
         // Invalidate AccessService cache as hierarchy is changing. Placement is
