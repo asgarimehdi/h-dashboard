@@ -22,6 +22,19 @@ return new class extends Component
     use Toast;
     use WithPagination;
 
+    /**
+     * Issue #2288 (#2265 audit, findings 1 and 2): #975 deliberately left
+     * `mount()` ungated because every WRITE re-checked `organization`. The
+     * audit showed the READ/render path (`units()`, the dropdown computeds,
+     * and `toggleTicketCapability`) had no re-authorization at all, so a
+     * mid-session revoke kept the open tab readable. `boot()` runs on mount
+     * AND hydrate, before every public method and render.
+     */
+    public function boot(): void
+    {
+        $this->authorize('organization');
+    }
+
     public $name;
 
     public $description;
@@ -86,13 +99,9 @@ return new class extends Component
 
     public function mount(): void
     {
-        // Issue #975: deliberately NOT gated (the plan marks it optional). The
-        // route gate already covers the initial page load, and everything
-        // reachable from here without a write — `units()`, the modal-gated
-        // dropdown computeds, the `parentUnits` computed below — is filtered
-        // through `accessibleUnitIds()`. What this component must never do is
-        // WRITE without `organization`, and all four mutators now check it
-        // themselves.
+        // Issue #2288: the read path is now gated in `boot()` (`organization`).
+        // This mount stays lean — no second gate call here, `mount()` only
+        // seeds the level logic once `boot()` has authorized the request.
         $this->determineUserLevel();
     }
 
@@ -933,6 +942,11 @@ return new class extends Component
 
     public function toggleTicketCapability($unitId): void
     {
+        // Issue #2288 (#2265 audit, finding 2): the page itself is gated by
+        // `organization` on `/units`; revoking it must stop this write even on
+        // an open tab (`/livewire/update` runs no route middleware).
+        $this->authorize('organization');
+
         if (! auth()->user()->can('manage_unit_tickets')) {
             $this->error('شما مجوز مدیریت تیکت‌ها را ندارید.', position: 'toast-bottom');
 

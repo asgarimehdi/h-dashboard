@@ -117,14 +117,15 @@ function revokedToolsTab(?Closure $seed = null): array
 // ======================================================================
 
 test('createRole is refused after manage_roles is revoked', function () {
-    [, $component] = revokedRolesTab();
+    [, $component] = revokedRolesTab(function ($c) {
+        // #2288: stage the form while the permission is still held — `boot()`
+        // refuses the first update after the revoke.
+        $c->set('name', 'EscalatedRole892')
+            ->set('label', 'نقvt ارتقا')
+            ->set('permissions', ['manage_roles']);
+    });
 
-    $component
-        ->set('name', 'EscalatedRole892')
-        ->set('label', 'نقvt ارتقا')
-        ->set('permissions', ['manage_roles'])
-        ->call('createRole')
-        ->assertForbidden();
+    $component->call('createRole')->assertForbidden();
 
     $this->assertDatabaseMissing('roles', ['name' => 'EscalatedRole892']);
 });
@@ -132,14 +133,14 @@ test('createRole is refused after manage_roles is revoked', function () {
 test('updateRole is refused after manage_roles is revoked', function () {
     $role = Role::create(['name' => 'operator', 'label' => 'اپراتور']);
 
-    [, $component] = revokedRolesTab(fn ($c) => $c->call('editRole', $role->id));
+    [, $component] = revokedRolesTab(function ($c) use ($role) {
+        $c->call('editRole', $role->id)
+            ->set('name', 'operatorHijacked')
+            ->set('label', 'اپراتور تغییریافته')
+            ->set('permissions', ['manage_roles']);
+    });
 
-    $component
-        ->set('name', 'operatorHijacked')
-        ->set('label', 'اپراتور تغییریافته')
-        ->set('permissions', ['manage_roles'])
-        ->call('updateRole')
-        ->assertForbidden();
+    $component->call('updateRole')->assertForbidden();
 
     $this->assertDatabaseHas('roles', ['name' => 'operator', 'label' => 'اپراتور']);
 });
@@ -181,13 +182,12 @@ test('a fresh load still 403s while revoked', function () {
 // ======================================================================
 
 test('createPermission is refused after manage_roles is revoked', function () {
-    [, $component] = revokedPermissionsTab();
+    [, $component] = revokedPermissionsTab(function ($c) {
+        $c->set('name', 'escalated-permission-892')
+            ->set('label', 'مجوز ارتقا');
+    });
 
-    $component
-        ->set('name', 'escalated-permission-892')
-        ->set('label', 'مجوز ارتقا')
-        ->call('createPermission')
-        ->assertForbidden();
+    $component->call('createPermission')->assertForbidden();
 
     $this->assertDatabaseMissing('permissions', ['name' => 'escalated-permission-892']);
 });
@@ -195,13 +195,13 @@ test('createPermission is refused after manage_roles is revoked', function () {
 test('updatePermission is refused after manage_roles is revoked', function () {
     $permission = Permission::findByName('manage_hardware');
 
-    [, $component] = revokedPermissionsTab(fn ($c) => $c->call('editPermission', $permission->id));
+    [, $component] = revokedPermissionsTab(function ($c) use ($permission) {
+        $c->call('editPermission', $permission->id)
+            ->set('name', 'hijacked-hardware-892')
+            ->set('label', 'مجوز تغییریافته');
+    });
 
-    $component
-        ->set('name', 'hijacked-hardware-892')
-        ->set('label', 'مجوز تغییریافته')
-        ->call('updatePermission')
-        ->assertForbidden();
+    $component->call('updatePermission')->assertForbidden();
 
     $this->assertDatabaseHas('permissions', [
         'id' => $permission->id,

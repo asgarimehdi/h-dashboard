@@ -26,6 +26,18 @@ return new class extends Component
     use Toast;
     use WithPagination;
 
+    /**
+     * Issue #2288 (#2265 audit, finding 1): the route gate
+     * (`role_or_permission:manage_hardware`) runs once on the page load and
+     * never on `/livewire/update`, so the read/render path had no
+     * re-authorization after a mid-session revoke. `boot()` runs on mount AND
+     * hydrate, before every public method and render.
+     */
+    public function boot(): void
+    {
+        $this->authorize('manage_hardware');
+    }
+
     public string $search = '';
 
     public int $perPage = 20;
@@ -285,7 +297,7 @@ return new class extends Component
         ]);
     }
 
-    /** @var array<string, string> $toggleFilterAllowlist Explicit allowlist of client-supplied property names. */
+    /** Explicit allowlist of client-supplied property names. */
     private const TOGGLE_FILTER_ALLOWLIST = [
         'filterType',
         'filterOs',

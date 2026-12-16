@@ -20,6 +20,16 @@ return new class extends Component
     use Toast;
     use WithPagination;
 
+    /**
+     * Issue #2288 (#2265 audit, finding 1): `mount()` alone is not enough —
+     * `diseases()`/`fields()` render from `with()`, and `mount()` does not run
+     * on `/livewire/update`. `boot()` re-authorizes on mount AND hydrate.
+     */
+    public function boot(): void
+    {
+        $this->authorize('manage_diseases');
+    }
+
     // ── disease form state ──
     public ?int $selectedDiseaseId = null;
 
@@ -468,7 +478,7 @@ return new class extends Component
     public function fields(): Collection
     {
         if ($this->selectedDiseaseId === null) {
-            return new Collection();
+            return new Collection;
         }
 
         return DiseaseFieldDef::query()

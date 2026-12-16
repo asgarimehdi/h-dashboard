@@ -21,9 +21,21 @@ use Mary\Traits\Toast;
 
 return new class extends Component
 {
+    use ConfirmsPassword;
     use Toast;
     use WithFileUploads;
-    use ConfirmsPassword;
+
+    /**
+     * Issue #2288 (#2265 audit, finding 1): the route is `role:admin`, not a
+     * permission, and middleware does not run on `/livewire/update`. Without
+     * this guard `backupTables()`/`latestBackupRun()`/`scheduledArchiveHealth()`
+     * stayed readable after the role was removed mid-session. `boot()` runs on
+     * mount AND hydrate, before every public method and render.
+     */
+    public function boot(): void
+    {
+        abort_unless($this->isAdmin(), 403, 'شما دسترسی به بک‌آپ ندارید.');
+    }
 
     /**
      * The uploaded backup archive. The restore reads it inside the same

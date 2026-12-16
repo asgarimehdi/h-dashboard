@@ -35,7 +35,7 @@ function makeTicketManager(): User
     ]);
 
     $user = User::create(['n_code' => $nCode, 'password' => Hash::make('password')]);
-    $user->givePermissionTo('manage_unit_tickets');
+    $user->givePermissionTo(['manage_unit_tickets', 'organization']);
     $user->units()->attach($unit->id, ['role' => 'staff', 'is_primary' => true]);
     Session::put('current_unit_id', $unit->id);
 
@@ -53,6 +53,7 @@ function makeUnauthorizedUser(): User
     ]);
 
     $user = User::create(['n_code' => $nCode, 'password' => Hash::make('password')]);
+    $user->givePermissionTo('organization');
     $user->units()->attach($unit->id, ['role' => 'staff', 'is_primary' => true]);
     Session::put('current_unit_id', $unit->id);
 

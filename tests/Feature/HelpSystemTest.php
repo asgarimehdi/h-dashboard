@@ -46,6 +46,19 @@ function makeHelpUser(): User
 }
 
 /**
+ * A help-page actor holding one permission — #2288 made `hardware.index` and
+ * `it.zabbix-devices` re-authorize in `boot()` on every mount/update.
+ */
+function makePermittedHelpUser(string $permission): User
+{
+    test()->seed(PermissionSeeder::class);
+    $user = makeHelpUser();
+    $user->givePermissionTo($permission);
+
+    return $user;
+}
+
+/**
  * Routed pages with no help button at all.
  *
  * Only `auth.login`: public/pre-auth (the modal would ship the whole help
@@ -189,7 +202,7 @@ it('org chart page opens its own help section', function () {
 });
 
 it('zabbix devices page opens its own help section', function () {
-    $user = makeHelpUser();
+    $user = makePermittedHelpUser('manage_zabbix');
 
     Livewire::actingAs($user)->test('it.zabbix-devices')
         ->assertOk()
@@ -224,7 +237,7 @@ it('change password page opens its own help section', function () {
 });
 
 it('hardware page help modal opens via button', function () {
-    $user = makeHelpUser();
+    $user = makePermittedHelpUser('manage_hardware');
     Livewire::actingAs($user)->test('hardware.index')
         ->assertOk()
         ->call('$set', 'showHelpModal', true)
@@ -235,7 +248,7 @@ it('hardware page help modal opens via button', function () {
 });
 
 it('does not ship the help modal body while the modal is closed', function () {
-    $user = makeHelpUser();
+    $user = makePermittedHelpUser('manage_hardware');
 
     Livewire::actingAs($user)->test('hardware.index')
         ->assertOk()
@@ -245,7 +258,7 @@ it('does not ship the help modal body while the modal is closed', function () {
 });
 
 it('ships the help modal body on the same response that opens it', function () {
-    $user = makeHelpUser();
+    $user = makePermittedHelpUser('manage_hardware');
 
     Livewire::actingAs($user)->test('hardware.index')
         ->assertOk()
@@ -256,7 +269,7 @@ it('ships the help modal body on the same response that opens it', function () {
 });
 
 it('opens the help modal with a server round-trip instead of a client-only assignment', function () {
-    $user = makeHelpUser();
+    $user = makePermittedHelpUser('manage_hardware');
 
     // #1263: `$wire.showHelpModal = true` only mutates client state, so the
     // server never re-renders and the body (gated by @if in #1166) stays out.
@@ -268,7 +281,7 @@ it('opens the help modal with a server round-trip instead of a client-only assig
 });
 
 it('ships a materially smaller response while the help modal is closed', function () {
-    $user = makeHelpUser();
+    $user = makePermittedHelpUser('manage_hardware');
 
     $closed = strlen(Livewire::actingAs($user)->test('hardware.index')->html());
 
@@ -282,7 +295,7 @@ it('ships a materially smaller response while the help modal is closed', functio
 });
 
 it('keeps the unknown-section fallback when the help modal is open', function () {
-    $user = makeHelpUser();
+    $user = makePermittedHelpUser('manage_hardware');
 
     Livewire::actingAs($user)->test('hardware.index')
         ->call('$set', 'showHelpModal', true)

@@ -19,6 +19,18 @@ return new class extends Component
     use Toast;
     use WithPagination;
 
+    /**
+     * Issue #2288 (#2265 audit, finding 1): the route gate
+     * (`role_or_permission:manage_hardware`) does not run on
+     * `/livewire/update`, so `schedules()` — rendered from `with()` — stayed
+     * readable after a mid-session revoke. `boot()` re-authorizes on mount AND
+     * hydrate, before every public method and render.
+     */
+    public function boot(): void
+    {
+        $this->authorize('manage_hardware');
+    }
+
     public string $title = '';
 
     public string $frequency = 'monthly';
