@@ -3771,6 +3771,35 @@
                                                 ]
                                             }
                                         },
+                                        "links": {
+                                            "type": "object",
+                                            "properties": {
+                                                "first": {
+                                                    "type": "string"
+                                                },
+                                                "last": {
+                                                    "type": "string"
+                                                },
+                                                "prev": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "next": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                }
+                                            },
+                                            "required": [
+                                                "first",
+                                                "last",
+                                                "prev",
+                                                "next"
+                                            ]
+                                        },
                                         "meta": {
                                             "type": "object",
                                             "properties": {
@@ -3797,6 +3826,7 @@
                                     },
                                     "required": [
                                         "data",
+                                        "links",
                                         "meta"
                                     ]
                                 }
@@ -5022,6 +5052,35 @@
                                                 "additionalProperties": {}
                                             }
                                         },
+                                        "links": {
+                                            "type": "object",
+                                            "properties": {
+                                                "first": {
+                                                    "type": "string"
+                                                },
+                                                "last": {
+                                                    "type": "string"
+                                                },
+                                                "prev": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "next": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                }
+                                            },
+                                            "required": [
+                                                "first",
+                                                "last",
+                                                "prev",
+                                                "next"
+                                            ]
+                                        },
                                         "meta": {
                                             "type": "object",
                                             "properties": {
@@ -5048,6 +5107,7 @@
                                     },
                                     "required": [
                                         "data",
+                                        "links",
                                         "meta"
                                     ]
                                 }
@@ -8616,6 +8676,35 @@
                                                 ]
                                             }
                                         },
+                                        "links": {
+                                            "type": "object",
+                                            "properties": {
+                                                "first": {
+                                                    "type": "string"
+                                                },
+                                                "last": {
+                                                    "type": "string"
+                                                },
+                                                "prev": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "next": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                }
+                                            },
+                                            "required": [
+                                                "first",
+                                                "last",
+                                                "prev",
+                                                "next"
+                                            ]
+                                        },
                                         "meta": {
                                             "type": "object",
                                             "properties": {
@@ -8642,6 +8731,7 @@
                                     },
                                     "required": [
                                         "data",
+                                        "links",
                                         "meta"
                                     ]
                                 }

@@ -84,7 +84,9 @@ class TicketCommentController extends Controller
         $threaded = $request->boolean('threaded');
         // Issue #894: see UnitController::index(). 422 instead of a silent one-sided
         // clamp; `min()` kept as defence in depth.
-        $request->validate(['per_page' => ['sometimes', new PerPage(100)]]);
+        // #2293: strict T4 contract — booleans/floats/decimal/exponent strings
+        // and arrays are a 422, not a silent fallback or clamp.
+        $request->validate(['per_page' => ['sometimes', new StrictInteger, new PerPage(100)]]);
         $perPage = min($request->integer('per_page', 20), 100);
 
         // #2144: root and reply authors use the same ActorLabel eager load, so
@@ -106,8 +108,18 @@ class TicketCommentController extends Controller
             $comments = $query->paginate($perPage);
         }
 
+        // #2293: T4 envelope — keep filters/window (`threaded`, `per_page`) in
+        // the generated links so following one cannot reset the page size.
+        $comments->withQueryString();
+
         return response()->json([
             'data' => TicketCommentResource::collection($comments->items()),
+            'links' => [
+                'first' => $comments->url(1),
+                'last' => $comments->url($comments->lastPage()),
+                'prev' => $comments->previousPageUrl(),
+                'next' => $comments->nextPageUrl(),
+            ],
             'meta' => [
                 'current_page' => $comments->currentPage(),
                 'last_page' => $comments->lastPage(),

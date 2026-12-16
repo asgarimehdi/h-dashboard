@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\Hardware;
 use App\Models\Person;
+use App\Models\Ticket;
 use App\Models\Unit;
 use App\Models\User;
 use Database\Seeders\PermissionSeeder;
@@ -111,24 +112,9 @@ class PerPageValidationTest extends TestCase
     }
 
     /**
-     * Endpoints that still let a non-numeric value fall back to the controller
-     * default. Units/Persons moved to the strict contract in T4 (#2211), so
-     * they are covered by `strictEndpointProvider` below.
-     *
-     * @return array<string, array{0: string, 1: string, 2: array<int, string>}>
-     */
-    public static function lenientEndpointProvider(): array
-    {
-        return [
-            'hardware' => ['/api/hardware', 'manage_hardware', ['hardware:read']],
-            'todos' => ['/api/todos', 'calendar', ['todos:read']],
-            'hr personnel' => ['/api/hr/personnel', 'view_hr_dashboard', ['hr:read']],
-        ];
-    }
-
-    /**
-     * Endpoints that adopted the strict T4 contract: junk is a 422, matching
-     * tickets and notifications.
+     * Every `per_page` endpoint rejects junk instead of falling back: units and
+     * persons moved to the strict T4 contract in #2211, and #2293 completed the
+     * remaining endpoints (hardware, todos, hr personnel, comments, audits).
      *
      * @return array<string, array{0: string, 1: string, 2: array<int, string>}>
      */
@@ -136,41 +122,82 @@ class PerPageValidationTest extends TestCase
     {
         return [
             'units' => ['/api/units', 'organization', ['units:read']],
+            'hardware' => ['/api/hardware', 'manage_hardware', ['hardware:read']],
+            'todos' => ['/api/todos', 'calendar', ['todos:read']],
             'persons' => ['/api/persons', 'kargozini', ['persons:read']],
+            'hr personnel' => ['/api/hr/personnel', 'view_hr_dashboard', ['hr:read']],
         ];
     }
 
     /**
-     * The regression the expert review flagged: on the endpoints that did not
-     * adopt the strict T4 contract, junk input must keep falling back to the
-     * controller's default, exactly like `?days=abc` does. A naive
-     * `max(1, min(...))` would answer 1 row here instead of the default page.
+     * Non-integer query values that used to slip through `PerPage` because
+     * `is_numeric(true)` / `(int)` coercion or a silent fallback accepted them.
+     *
+     * @return array<string, array{0: string}>
      */
-    #[DataProvider('lenientEndpointProvider')]
-    public function test_non_numeric_per_page_falls_back_to_the_default(string $endpoint, string $permission, array $abilities): void
+    public static function invalidPerPageQueryProvider(): array
     {
-        $this->createUserWithUnit([$permission]);
-        $token = $this->createApiToken(User::first(), $abilities);
-
-        $response = $this->apiGet("{$endpoint}?per_page=abc", $token);
-
-        $response->assertStatus(200);
-        $this->assertGreaterThanOrEqual(1, $response->json('meta.per_page'));
+        return [
+            'boolean true' => ['per_page=true'],
+            'float' => ['per_page=1.5'],
+            'quoted decimal' => ['per_page='.urlencode('"1.5"')],
+            'malformed string' => ['per_page=abc'],
+            'scientific notation' => ['per_page=1e2'],
+            'array' => ['per_page[]=1'],
+        ];
     }
 
     /**
-     * T4 (#2211): units and persons reject junk instead of falling back, the
-     * same contract tickets and notifications carry.
+     * T4 (#2211, #2293): every endpoint rejects boolean/float/decimal/exponent/
+     * malformed/array input with 422 instead of falling back or coercing.
      */
     #[DataProvider('strictEndpointProvider')]
-    public function test_non_numeric_per_page_is_rejected_on_strict_endpoints(string $endpoint, string $permission, array $abilities): void
+    public function test_non_strict_per_page_is_rejected_on_strict_endpoints(string $endpoint, string $permission, array $abilities): void
     {
         $this->createUserWithUnit([$permission]);
         $token = $this->createApiToken(User::first(), $abilities);
 
-        $this->apiGet("{$endpoint}?per_page=abc", $token)
-            ->assertStatus(422)
-            ->assertJsonValidationErrors(['per_page']);
+        foreach (self::invalidPerPageQueryProvider() as $label => [$query]) {
+            $response = $this->apiGet("{$endpoint}?{$query}", $token);
+
+            $this->assertSame(422, $response->status(), "{$endpoint} accepted {$label}");
+            $response->assertJsonValidationErrors(['per_page']);
+        }
+    }
+
+    /**
+     * #2293: the comments list is nested under a ticket, so it is exercised
+     * separately from the flat endpoint provider.
+     */
+    #[DataProvider('invalidPerPageQueryProvider')]
+    public function test_ticket_comments_reject_non_strict_per_page(string $query): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['view_all_tickets']);
+        $ticket = Ticket::factory()->create(['unit_id' => $unit->id, 'user_id' => $user->id]);
+        $token = $this->createApiToken($user, ['tickets:read']);
+
+        $response = $this->apiGet("/api/tickets/{$ticket->id}/comments?{$query}", $token);
+
+        $this->assertSame(422, $response->status(), "comments accepted {$query}");
+        $response->assertJsonValidationErrors(['per_page']);
+    }
+
+    /**
+     * #2293: the audit list is nested under a hardware row.
+     */
+    #[DataProvider('invalidPerPageQueryProvider')]
+    public function test_hardware_audits_reject_non_strict_per_page(string $query): void
+    {
+        $result = $this->createUserWithUnit(['manage_hardware']);
+
+        $person = Person::where('n_code', $result['user']->n_code)->firstOrFail();
+        $hardware = Hardware::factory()->create(['n_code' => $person->n_code]);
+        $token = $this->createApiToken($result['user'], ['hardware:read']);
+
+        $response = $this->apiGet("/api/hardware/{$hardware->id}/audits?{$query}", $token);
+
+        $this->assertSame(422, $response->status(), "audits accepted {$query}");
+        $response->assertJsonValidationErrors(['per_page']);
     }
 
     /**
