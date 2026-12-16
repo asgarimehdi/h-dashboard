@@ -51,10 +51,16 @@ PHP_CLI_SERVER_WORKERS=4
 
 BCRYPT_ROUNDS=12
 
+# ── Logging (#2277) ──
+# Production profile: rotate daily under storage/logs/laravel-YYYY-MM-DD.log,
+# delete files older than LOG_DAILY_DAYS (0 is clamped to 1), and keep the
+# level at info so debug payloads stay out of production logs. A local/demo
+# install may lower LOG_LEVEL or switch LOG_STACK to single.
 LOG_CHANNEL=stack
-LOG_STACK=single
+LOG_STACK=daily
 LOG_DEPRECATIONS_CHANNEL=null
-LOG_LEVEL=debug
+LOG_LEVEL=info
+LOG_DAILY_DAYS=14
 
 DB_CONNECTION=pgsql
 DB_HOST=127.0.0.1

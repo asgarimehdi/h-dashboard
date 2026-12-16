@@ -150,6 +150,12 @@ APP_DEBUG=false
 APP_URL=http://your-host.example.com        # canonical public URL
 CSP_ENFORCING=false                          # flip to true at go-live — see §13
 
+# Logging (#2277): daily rotation, bounded retention, info level.
+LOG_CHANNEL=stack
+LOG_STACK=daily
+LOG_LEVEL=info
+LOG_DAILY_DAYS=14
+
 DB_CONNECTION=pgsql
 DB_HOST=127.0.0.1
 DB_PORT=5432
@@ -188,6 +194,17 @@ TILE_URL_TEMPLATE=
 either unset the sync records a failed run and the dashboard sync banner flags
 it. The `/it/networks` and `/it/wireless` widgets read the item IDs registered
 in `zabbix_devices` instead (#1621).
+
+**Logging and retention (#2277).** `.env.example.pgsql` ships the production
+profile shown above: the `daily` channel writes `storage/logs/laravel-YYYY-MM-DD.log`
+and deletes files older than `LOG_DAILY_DAYS` (a `0` is clamped to `1` so
+retention is always bounded), and `LOG_LEVEL=info` keeps debug payloads out of
+production logs. The application rotates and prunes its own log, so no external
+`logrotate` entry is needed for `storage/logs/`. The `config/logging.php`
+fallback enforces the same `daily` + `info` defaults for `APP_ENV=production`
+when the `LOG_*` keys are absent; any `LOG_STACK`/`LOG_LEVEL` set explicitly in
+`.env` still wins, so an existing deployment that still sets `LOG_STACK=single`
+or `LOG_LEVEL=debug` must update `.env` and run `php artisan config:clear`.
 
 `APP_URL` is the canonical public URL — it no longer has to equal the host the
 browser uses. The GIS map and the Zabbix charts call `/api/*` with the session
@@ -489,7 +506,8 @@ maintenance, archives, daily reports, Zabbix sync:
 curl -I http://localhost/            # expect 302 -> /login (auth guard)
 curl -I http://localhost/login       # expect 200
 curl -I http://localhost/build/manifest.json   # expect 200
-tail -f storage/logs/laravel.log     # watch for errors while you log in via browser
+tail -f storage/logs/laravel-*.log  # daily-rotated log; watch for errors while you log in via browser
+df -h /home/dashboard/h-dashboard/storage  # log retention must keep this from filling up
 systemctl status nginx php8.5-fpm h-dashboard-queue h-dashboard-queue-maintenance h-dashboard-queue-reports
 docker ps                            # postgis healthy, redis up
 ```
@@ -564,7 +582,7 @@ Log in and walk the pages the CI gate covers — `/login`, `/dashboard`, `/map`,
 `/reports/tickets`, `/units` and `/settings` — then read the report backlog:
 
 ```bash
-grep 'csp-report' storage/logs/laravel.log | tail -n 50
+grep 'csp-report' storage/logs/laravel-*.log | tail -n 50
 ```
 
 **Blocking** is a `script-src` / `connect-src` / `default-src` violation on a
