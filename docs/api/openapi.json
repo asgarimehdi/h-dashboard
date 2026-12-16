@@ -3446,7 +3446,10 @@
                                             "type": "string"
                                         },
                                         "count": {
-                                            "type": "integer"
+                                            "type": [
+                                                "integer",
+                                                "null"
+                                            ]
                                         }
                                     },
                                     "required": [
@@ -3541,7 +3544,10 @@
                                             "type": "string"
                                         },
                                         "count": {
-                                            "type": "integer"
+                                            "type": [
+                                                "integer",
+                                                "null"
+                                            ]
                                         }
                                     },
                                     "required": [
