@@ -1,6 +1,7 @@
 <?php
 
 use App\Listeners\StoreSessionEpoch;
+use App\Models\Person;
 use App\Models\Unit;
 use App\Models\User;
 use Database\Seeders\PermissionSeeder;
@@ -460,4 +461,83 @@ test('StoreSessionEpoch is discovered for the Login event', function () {
     $listeners = app('events')->getRawListeners()[Login::class] ?? [];
 
     expect($listeners)->toContain(StoreSessionEpoch::class.'@handle');
+});
+
+/**
+ * Issue #2263 — re-binding the account to another person (`users.n_code`)
+ * must end every existing web session of the previous identity.
+ */
+test('#2263: changing n_code bumps the epoch, clears remember-me and kills the session', function () {
+    epochUseDriver(['session.driver' => 'database']);
+
+    $role = Role::create(['name' => 'rebind_operator', 'label' => 'اپراتور بازبستن']);
+    [$actor, $unit] = epochMakeActor();
+    $target = epochMakeTarget($role, [$unit]);
+    Person::factory()->create(['n_code' => '7010000001', 'u_id' => $unit->id]);
+    $target->forceFill(['n_code' => '7010000001', 'remember_token' => 'remember-of-old-holder'])->save();
+
+    $newNCode = '7010000002';
+    Person::factory()->create(['n_code' => $newNCode, 'u_id' => $unit->id]);
+
+    $sessionId = epochCraftSession($this, 'epochncodea', $target, 0);
+
+    epochFreshSessionStore();
+    $this->actingAs($actor);
+
+    Livewire::actingAs($actor)
+        ->test('users.index')
+        ->set('editing_user_id', $target->id)
+        ->set('n_code', $newNCode)
+        ->set('role_ids', [$role->id])
+        ->set('unit_ids', [$unit->id])
+        ->set('confirmPassword', 'password')
+        ->call('updateUser')
+        ->assertHasNoErrors();
+
+    $fresh = $target->fresh();
+
+    expect($fresh->n_code)->toBe($newNCode)
+        ->and($fresh->session_epoch)->toBe(1)
+        ->and($fresh->remember_token)->toBeNull();
+
+    $this->assertDatabaseHas('users', [
+        'id' => $target->id,
+        'n_code' => $newNCode,
+        'session_epoch' => 1,
+        'remember_token' => null,
+    ]);
+
+    epochGet($this, '/dashboard', $sessionId)->assertRedirect(route('login'));
+});
+
+test('#2263: changing n_code together with removing a membership bumps the epoch exactly once', function () {
+    epochUseDriver(['session.driver' => 'database']);
+
+    $role = Role::create(['name' => 'rebind_operator2', 'label' => 'اپراتور بازبستن ۲']);
+    [$actor, $unit] = epochMakeActor();
+    $target = epochMakeTarget($role, [$unit]);
+    Person::factory()->create(['n_code' => '7010000011', 'u_id' => $unit->id]);
+    $target->forceFill(['n_code' => '7010000011', 'remember_token' => 'remember-of-old-holder'])->save();
+
+    $newNCode = '7010000012';
+    Person::factory()->create(['n_code' => $newNCode, 'u_id' => $unit->id]);
+
+    epochFreshSessionStore();
+    $this->actingAs($actor);
+
+    Livewire::actingAs($actor)
+        ->test('users.index')
+        ->set('editing_user_id', $target->id)
+        ->set('n_code', $newNCode)
+        ->set('role_ids', [$role->id])
+        ->set('unit_ids', [])
+        ->set('confirmPassword', 'password')
+        ->call('updateUser')
+        ->assertHasNoErrors();
+
+    $fresh = $target->fresh();
+
+    expect($fresh->n_code)->toBe($newNCode)
+        ->and($fresh->session_epoch)->toBe(1)
+        ->and($fresh->remember_token)->toBeNull();
 });
