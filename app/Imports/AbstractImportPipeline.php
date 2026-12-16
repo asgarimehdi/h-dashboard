@@ -2,6 +2,7 @@
 
 namespace App\Imports;
 
+use App\Exceptions\ImportStaleRecordException;
 use App\Models\ImportRun;
 use App\Services\AccessService;
 use App\Services\CacheInvalidationServiceInterface;
@@ -88,6 +89,24 @@ abstract class AbstractImportPipeline
         'preview' => [],
     ];
 
+    /**
+     * #2311: the optimistic-lock snapshot supplied by the confirm job
+     * (`rows` = row number => record id, `records` = id => normalised field
+     * values captured at preview time). Null disables the check for callers
+     * that never went through the wizard (including legacy job payloads).
+     *
+     * @var array<string, mixed>|null
+     */
+    protected ?array $optimisticSnapshots = null;
+
+    /**
+     * #2311: the snapshot captured by the preview pass, handed to the wizard
+     * and stored with the preview token.
+     *
+     * @var array{rows: array<int, int>, records: array<int, array<string, ?string>>}
+     */
+    protected array $capturedSnapshots = ['rows' => [], 'records' => []];
+
     public function __construct()
     {
         $this->accessibleUnitIds = app(AccessService::class)->accessibleUnitIds();
@@ -107,13 +126,19 @@ abstract class AbstractImportPipeline
      * #2108: identify the queued run so the pipeline can write its durable
      * `import_runs` row inside the sheet transaction. The preview path never
      * calls this.
+     *
+     * #2311: the confirm job also passes the preview-time snapshot here, so
+     * the importer's public method surface stays unchanged.
+     *
+     * @param  array<string, mixed>|null  $optimisticSnapshots
      */
-    public function setRunContext(?string $token, ?int $userId, string $entity, string $path): void
+    public function setRunContext(?string $token, ?int $userId, string $entity, string $path, ?array $optimisticSnapshots = null): void
     {
         $this->runToken = $token;
         $this->runUserId = $userId;
         $this->runEntity = $entity;
         $this->runPath = $path;
+        $this->optimisticSnapshots = $optimisticSnapshots;
     }
 
     /**
@@ -133,6 +158,14 @@ abstract class AbstractImportPipeline
 
         app(CacheInvalidationServiceInterface::class)->batch(function () use ($dataByRow) {
             $this->loadExistingRecords($dataByRow);
+
+            // #2311: a confirm may only apply when every record the preview
+            // diff was computed against is still identical. The rows are
+            // locked in id order first, so no concurrent write can slip in
+            // between this check and the flush below.
+            if ($this->optimisticSnapshots !== null && $this->selectedActions !== []) {
+                $this->verifyOptimisticSnapshots($dataByRow);
+            }
 
             // First pass: build preview data
             foreach ($dataByRow as $rowNumber => $mapped) {
@@ -162,6 +195,149 @@ abstract class AbstractImportPipeline
         // #2108: still inside the sheet transaction (maatwebsite/excel wraps
         // `collection()`), so the run row commits or rolls back with the rows.
         $this->recordImportRun();
+    }
+
+    /**
+     * #2311: remember a record the preview matched, together with the exact
+     * values the preview diff was computed against.
+     */
+    protected function captureOptimisticSnapshot(int $rowNumber, Model $record): void
+    {
+        $id = (int) $record->getKey();
+        $fields = [];
+
+        foreach ($this->updateColumns() as $field) {
+            $fields[$field] = $this->normalizeForComparison($record->getAttribute($field));
+        }
+
+        $this->capturedSnapshots['rows'][$rowNumber] = $id;
+        $this->capturedSnapshots['records'][$id] = $fields;
+    }
+
+    /**
+     * #2311: verify the preview snapshot under row locks before the confirm
+     * pass is allowed to queue any write. Any drift — a changed field, a
+     * deleted row, or a row that now matches but did not at preview time —
+     * rejects the entire sheet.
+     *
+     * @param  array<int, array{data: array<string, mixed>, invalid: array<string, string>}>  $dataByRow
+     */
+    protected function verifyOptimisticSnapshots(array $dataByRow): void
+    {
+        $snapshot = $this->optimisticSnapshots;
+
+        if ($snapshot === null) {
+            return;
+        }
+
+        $snapshotRows = is_array($snapshot['rows'] ?? null) ? $snapshot['rows'] : [];
+        $snapshotRecords = is_array($snapshot['records'] ?? null) ? $snapshot['records'] : [];
+
+        /** @var list<array{row: int, previewId: int|null, currentId: int|null}> $targets */
+        $targets = [];
+        $ids = [];
+
+        foreach ($dataByRow as $rowNumber => $mapped) {
+            $action = $this->selectedActions['row_'.$rowNumber] ?? null;
+
+            if (! is_string($action) || $action === 'skip') {
+                continue;
+            }
+
+            if (isset($this->previewErrorMessages[$rowNumber])) {
+                continue;
+            }
+
+            $previewIdRaw = $snapshotRows[$rowNumber] ?? $snapshotRows[(string) $rowNumber] ?? null;
+            $previewId = $previewIdRaw === null ? null : (int) $previewIdRaw;
+
+            $existing = $this->findExistingRecord($mapped['data']);
+            $currentId = null;
+
+            if ($existing !== null && ($existing['conflict'] ?? null) === null) {
+                $currentId = (int) $existing['record']->getKey();
+            }
+
+            if ($previewId !== null) {
+                $ids[$previewId] = true;
+            }
+
+            if ($currentId !== null) {
+                $ids[$currentId] = true;
+            }
+
+            $targets[] = [
+                'row' => (int) $rowNumber,
+                'previewId' => $previewId,
+                'currentId' => $currentId,
+            ];
+        }
+
+        if ($targets === []) {
+            return;
+        }
+
+        $ids = array_map('intval', array_keys($ids));
+        sort($ids);
+
+        /** @var array<int, Model> $locked */
+        $locked = [];
+
+        if ($ids !== []) {
+            /** @var class-string<Model> $modelClass */
+            $modelClass = $this->snapshotModelClass();
+            $fields = array_values(array_unique(array_merge(['id'], $this->updateColumns())));
+            $models = $modelClass::query()
+                ->whereIn('id', $ids)
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get($fields);
+
+            foreach ($models as $model) {
+                $locked[(int) $model->getKey()] = $model;
+            }
+        }
+
+        foreach ($targets as $target) {
+            $rowNumber = $target['row'];
+            $previewId = $target['previewId'];
+            $currentId = $target['currentId'];
+
+            if ($previewId !== $currentId) {
+                throw new ImportStaleRecordException($this->staleRecordMessage($rowNumber));
+            }
+
+            if ($previewId === null) {
+                continue;
+            }
+
+            if (! isset($locked[$previewId])) {
+                throw new ImportStaleRecordException($this->staleRecordMessage($rowNumber));
+            }
+
+            $expected = $snapshotRecords[$previewId] ?? $snapshotRecords[(string) $previewId] ?? null;
+
+            if (! is_array($expected)) {
+                throw new ImportStaleRecordException($this->staleRecordMessage($rowNumber));
+            }
+
+            $record = $locked[$previewId];
+
+            foreach ($expected as $field => $value) {
+                if (! is_string($field)) {
+                    continue;
+                }
+
+                if ($this->normalizeForComparison($record->getAttribute($field)) !== $value) {
+                    throw new ImportStaleRecordException($this->staleRecordMessage($rowNumber));
+                }
+            }
+        }
+    }
+
+    private function staleRecordMessage(int $rowNumber): string
+    {
+        return "رکورد سطر {$rowNumber} از زمان پیش‌نمایش تغییر کرده است؛ هیچ ردیفی اعمال نشد. لطفاً پیش‌نمایش را دوباره بگیرید.";
     }
 
     /**
@@ -397,9 +573,18 @@ abstract class AbstractImportPipeline
         }
     }
 
-    public function getImportResults(): array
+    /**
+     * @return array<string, mixed>
+     */
+    public function getImportResults(bool $includeOptimisticSnapshots = false): array
     {
-        return $this->importResults;
+        if (! $includeOptimisticSnapshots) {
+            return $this->importResults;
+        }
+
+        return $this->importResults + [
+            'optimistic_snapshots' => $this->capturedSnapshots,
+        ];
     }
 
     /**
@@ -443,9 +628,17 @@ abstract class AbstractImportPipeline
 
     /**
      * @param  array<string, mixed>  $data
-     * @return array{record: Model, key: string|null}|null
+     * @return array{record: Model, key: string|null, conflict?: Model|null}|null
      */
     abstract protected function findExistingRecord(array $data): ?array;
+
+    /**
+     * #2311: the model class whose rows are locked and compared against the
+     * preview snapshot.
+     *
+     * @return class-string<Model>
+     */
+    abstract protected function snapshotModelClass(): string;
 
     /**
      * @return list<string>

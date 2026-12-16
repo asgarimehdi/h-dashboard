@@ -518,6 +518,8 @@ class UnitsImport extends AbstractImportPipeline implements ToCollection, WithCu
         $write = $evaluated['write'];
 
         if ($existing instanceof Unit) {
+            $this->captureOptimisticSnapshot($rowNumber, $existing);
+
             $changes = $this->detectChanges($existing, $write);
 
             if ($changes !== []) {
@@ -1389,6 +1391,11 @@ class UnitsImport extends AbstractImportPipeline implements ToCollection, WithCu
         $record = $this->scopeUnits[$this->unitIdByPath[$this->pathKey($segments)] ?? 0] ?? null;
 
         return $record instanceof Unit ? ['record' => $record, 'key' => 'full_path'] : null;
+    }
+
+    protected function snapshotModelClass(): string
+    {
+        return Unit::class;
     }
 
     /**

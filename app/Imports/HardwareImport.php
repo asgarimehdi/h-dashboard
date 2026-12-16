@@ -275,6 +275,8 @@ class HardwareImport extends AbstractImportPipeline implements ToCollection, Wit
                 return;
             }
 
+            $this->captureOptimisticSnapshot($rowNumber, $existing['record']);
+
             $changes = $this->detectChanges($existing['record'], $data);
 
             if (! empty($changes)) {
@@ -586,6 +588,11 @@ class HardwareImport extends AbstractImportPipeline implements ToCollection, Wit
                 $this->importResults['skipped']++;
             }
         }
+    }
+
+    protected function snapshotModelClass(): string
+    {
+        return Hardware::class;
     }
 
     /**

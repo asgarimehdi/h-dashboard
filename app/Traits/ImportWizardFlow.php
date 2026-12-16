@@ -161,6 +161,7 @@ trait ImportWizardFlow
     /**
      * @param  array<string, string>  $selectedActions
      * @param  array<int, int>  $accessibleUnitIds
+     * @param  array<string, mixed>|null  $optimisticSnapshots
      */
     abstract protected function dispatchImportJob(
         string $path,
@@ -168,6 +169,7 @@ trait ImportWizardFlow
         array $accessibleUnitIds,
         ?int $userId,
         string $statusToken,
+        ?array $optimisticSnapshots = null,
     ): void;
 
     public function mount(): void
@@ -236,7 +238,9 @@ trait ImportWizardFlow
                 @unlink($previewPath);
             }
 
-            $results = $import->getImportResults();
+            // #2311: capture the preview-time snapshot of every matched record.
+            // Confirm compares against it under row locks before writing.
+            $results = $import->getImportResults(includeOptimisticSnapshots: true);
 
             // #1678: bind the preview to the *bytes* of the uploaded file. The
             // hash lives in the server-side store, never in the snapshot; the
@@ -354,6 +358,11 @@ trait ImportWizardFlow
             }
 
             $accessibleUnitIds = app(AccessService::class)->accessibleUnitIds();
+            $optimisticSnapshots = $preview['optimistic_snapshots'] ?? null;
+
+            if (! is_array($optimisticSnapshots)) {
+                $optimisticSnapshots = null;
+            }
 
             // #1194: the token links this dispatch to the browser, so the
             // parent table is refreshed once the rows actually exist.
@@ -375,6 +384,7 @@ trait ImportWizardFlow
                 accessibleUnitIds: $accessibleUnitIds,
                 userId: Auth::id(),
                 statusToken: $token,
+                optimisticSnapshots: $optimisticSnapshots,
             );
 
             $this->statusToken = $token;

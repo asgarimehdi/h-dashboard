@@ -261,6 +261,8 @@ class PersonImport extends AbstractImportPipeline implements ToCollection, WithC
         $matchKey = $existing ? ($existing['key'] ?? 'unknown') : null;
 
         if ($existing) {
+            $this->captureOptimisticSnapshot($rowNumber, $existing['record']);
+
             $changes = $this->detectChanges($existing['record'], $data);
 
             if (! empty($changes)) {
@@ -537,6 +539,11 @@ class PersonImport extends AbstractImportPipeline implements ToCollection, WithC
                 $this->importResults['skipped']++;
             }
         }
+    }
+
+    protected function snapshotModelClass(): string
+    {
+        return Person::class;
     }
 
     /**
