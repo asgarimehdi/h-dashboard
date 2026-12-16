@@ -421,7 +421,18 @@ class UserDeactivationConcurrencyTest extends TestCase
             }
         }
 
-        $adminRole = Role::firstOrCreate(['name' => 'admin', 'guard_name' => 'web']);
+        $adminRole = Role::firstOrCreate(
+            ['name' => 'admin', 'guard_name' => 'web'],
+            ['label' => 'مدیر سیستم']
+        );
+
+        // This class commits (it opts out of the wrapping transaction), so this
+        // row outlives the test and is inherited by tests in other parallel
+        // workers. `roles.label` is nullable, and a NULL here crashes the
+        // roles edit modal's typed `$label`; keep the shared row labeled.
+        if ($adminRole->label === null) {
+            $adminRole->update(['label' => 'مدیر سیستم']);
+        }
 
         app(PermissionRegistrar::class)->forgetCachedPermissions();
 

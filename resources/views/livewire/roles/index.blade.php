@@ -179,7 +179,9 @@ return new class extends Component
         $role = Role::with('permissions')->findOrFail($id);
         $this->editingId = $id;
         $this->name = $role->name;
-        $this->label = $role->label;
+        // `roles.label` is nullable in the schema (rows that predate the
+        // column), so a NULL label must not reach this typed string.
+        $this->label = (string) $role->label;
 
         // تبدیل IDها به رشته برای سازگاری با x-choices
         $this->permissions = $role->permissions->pluck('name')->map(fn ($name) => (string) $name)->toArray();
