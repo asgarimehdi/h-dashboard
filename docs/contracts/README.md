@@ -28,21 +28,21 @@
 
 ## اسناد راهبردی
 
-- [نیازمندی پایه API — v0.1](requirements/api-requirements-v0.1.md) — هدف آینده
-- [تحلیل شکاف API فعلی — v0.2](analysis/api-gap-analysis-v0.2.md) — نیازمند تطبیق
-- [ارزیابی پوشش و تکمیل قراردادها — v2.9](analysis/api-module-coverage-and-completion-roadmap-v2.9.md) — نیازمند تطبیق
-- [ارزیابی نهایی پوشش قراردادها و نقشه راه PHP/Rust — v3.4](roadmap/final-contract-coverage-and-php-rust-implementation-roadmap-v3.4.md) — هدف آینده
-- [خط مبنای اولیه پیاده‌سازی API فعلی — v3.5](analysis/current-api-implementation-baseline-v3.5.md) — نیازمند تطبیق
-- [ماتریس موجودی عملیات API و تطبیق اولیه با هسته هدف — v3.6](analysis/api-endpoint-inventory-and-core-mapping-v3.6.md) — نیازمند تطبیق
-- [ممیزی احراز هویت و نشست‌های API فعلی — v3.7](analysis/current-api-identity-and-session-audit-v3.7.md) — نیازمند تطبیق
-- [ممیزی ساختار سازمانی، عضویت و محدوده دسترسی — v3.8](analysis/current-api-organization-membership-scope-audit-v3.8.md) — نیازمند تطبیق
-- [ممیزی IAM، نقش‌ها، مجوزها و Abilityهای API فعلی — v3.9](analysis/current-api-iam-roles-permissions-audit-v3.9.md) — نیازمند تطبیق
-- [ممیزی پیاده‌سازی Ticket و Task در API فعلی — v4.0](analysis/current-api-ticket-task-implementation-audit-v4.0.md) — نیازمند تطبیق
-- [ممیزی فایل‌ها، اعلان‌ها، گزارش‌ها، Audit و Zabbix — v4.1](analysis/current-api-files-notifications-reporting-audit-zabbix-audit-v4.1.md) — نیازمند تطبیق
-- [ماتریس نهایی تصمیم و نقشه اجرای Backend مستقل — v4.2](roadmap/final-api-audit-decision-matrix-and-backend-execution-v4.2.md) — هدف آینده
-- [مجموعه آزمون انطباق مستقل از زبان — v1.0](testing/language-independent-contract-test-suite-v1.0.md) — قرارداد هدف
-- [دارایی‌های ماشینی آزمون انطباق](tests/README.md) — طراحی؛ اجرا نشده
-- [Runner اولیه HTTP — طراحی](tests/runner/README.md) — فقط مشخصات؛ پیاده‌سازی در #2261
+- [نیازمندی پایه API — v0.1](requirements/api-requirements-v0.1.md) — هدف معماری آینده
+- [تحلیل شکاف API فعلی — v0.2](analysis/api-gap-analysis-v0.2.md) — نیازمند تطبیق با کد
+- [ارزیابی پوشش و تکمیل قراردادها — v2.9](analysis/api-module-coverage-and-completion-roadmap-v2.9.md) — نیازمند تطبیق با کد
+- [ارزیابی نهایی پوشش قراردادها و نقشه راه PHP/Rust — v3.4](roadmap/final-contract-coverage-and-php-rust-implementation-roadmap-v3.4.md) — هدف معماری آینده
+- [خط مبنای اولیه پیاده‌سازی API فعلی — v3.5](analysis/current-api-implementation-baseline-v3.5.md) — نیازمند تطبیق با کد
+- [ماتریس موجودی عملیات API و تطبیق اولیه با هسته هدف — v3.6](analysis/api-endpoint-inventory-and-core-mapping-v3.6.md) — نیازمند تطبیق با کد
+- [ممیزی احراز هویت و نشست‌های API فعلی — v3.7](analysis/current-api-identity-and-session-audit-v3.7.md) — نیازمند تطبیق با کد
+- [ممیزی ساختار سازمانی، عضویت و محدوده دسترسی — v3.8](analysis/current-api-organization-membership-scope-audit-v3.8.md) — نیازمند تطبیق با کد
+- [ممیزی IAM، نقش‌ها، مجوزها و Abilityهای API فعلی — v3.9](analysis/current-api-iam-roles-permissions-audit-v3.9.md) — نیازمند تطبیق با کد
+- [ممیزی پیاده‌سازی Ticket و Task در API فعلی — v4.0](analysis/current-api-ticket-task-implementation-audit-v4.0.md) — نیازمند تطبیق با کد
+- [ممیزی فایل‌ها، اعلان‌ها، گزارش‌ها، Audit و Zabbix — v4.1](analysis/current-api-files-notifications-reporting-audit-zabbix-audit-v4.1.md) — نیازمند تطبیق با کد
+- [ماتریس نهایی تصمیم و نقشه اجرای Backend مستقل — v4.2](roadmap/final-api-audit-decision-matrix-and-backend-execution-v4.2.md) — هدف معماری آینده
+- [مجموعه آزمون انطباق مستقل از زبان — v1.0](testing/language-independent-contract-test-suite-v1.0.md) — هدف معماری آینده
+- [دارایی‌های ماشینی آزمون انطباق](tests/README.md) — نیازمند تطبیق با کد
+- [Runner اولیه HTTP — طراحی](tests/runner/README.md) — نیازمند تصمیم (#2261)
 
 ## اصول نگهداری
 
