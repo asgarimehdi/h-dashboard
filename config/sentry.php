@@ -1,5 +1,10 @@
 <?php
 
+// An empty env value (the shipped templates set `SENTRY_LARAVEL_DSN=`) means
+// Sentry is disabled; normalize it to null so config reflects that state.
+$sentryDsn = env('SENTRY_LARAVEL_DSN');
+$sentryDsn = is_string($sentryDsn) && trim($sentryDsn) !== '' ? trim($sentryDsn) : null;
+
 return [
 
     /*
@@ -14,7 +19,7 @@ return [
     |
     */
 
-    'dsn' => env('SENTRY_LARAVEL_DSN'),
+    'dsn' => $sentryDsn,
 
     /*
     |--------------------------------------------------------------------------
