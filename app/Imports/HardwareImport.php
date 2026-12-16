@@ -596,6 +596,30 @@ class HardwareImport extends AbstractImportPipeline implements ToCollection, Wit
     }
 
     /**
+     * #2311: `hardwares` has no unique index on the compare key (`pc_name` /
+     * `mac`), so a concurrent INSERT of a new matching row is invisible to a
+     * `FOR UPDATE` on the ids the preview matched. The confirm locks the table
+     * before its fresh lookup — see AbstractImportPipeline::lockMatchingTables().
+     *
+     * @return list<string>
+     */
+    protected function matchLockTables(): array
+    {
+        return ['hardwares'];
+    }
+
+    /**
+     * #2311: `existingPersons` is a scope/lookup index, not a match index, but
+     * it is filled by the same `loadExistingRecords()` call; a person deleted
+     * between the preview-time load and the confirm re-read must not survive
+     * in it (the FK would abort the whole sheet at flush).
+     */
+    protected function resetEntityRecordIndexes(): void
+    {
+        $this->existingPersons = [];
+    }
+
+    /**
      * @return list<string>
      */
     protected function compareFields(): array

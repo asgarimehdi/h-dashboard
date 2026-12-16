@@ -547,6 +547,31 @@ class PersonImport extends AbstractImportPipeline implements ToCollection, WithC
     }
 
     /**
+     * #2311: no table lock. `persons.n_code` carries a unique index and
+     * `insertCreateChunk()` already writes with `ON CONFLICT (n_code) DO
+     * NOTHING` (#2024), so a matching row inserted after the fresh lookup can
+     * never become a duplicate — it is reported as skipped per row instead.
+     * That is the conflict-safe half of the same guarantee; hardware and units
+     * have no such key and need the table lock.
+     *
+     * @return list<string>
+     */
+    protected function matchLockTables(): array
+    {
+        return [];
+    }
+
+    /**
+     * #2311: the n_code witnesses are read outside the scope-filtered index
+     * (#1828); the confirm re-read must not keep a witness for a row deleted
+     * since the preview-time load.
+     */
+    protected function resetEntityRecordIndexes(): void
+    {
+        $this->existingNcodesAnywhere = [];
+    }
+
+    /**
      * @return list<string>
      */
     protected function compareFields(): array

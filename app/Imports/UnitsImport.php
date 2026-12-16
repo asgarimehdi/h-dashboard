@@ -1399,6 +1399,20 @@ class UnitsImport extends AbstractImportPipeline implements ToCollection, WithCu
     }
 
     /**
+     * #2311: a unit's identity is its derived `full_path`, which is not a
+     * column and therefore cannot carry a unique index. A concurrent INSERT (or
+     * a rename that creates the path) would otherwise land between the fresh
+     * lookup and the flush, so the confirm locks the table first — see
+     * AbstractImportPipeline::lockMatchingTables().
+     *
+     * @return list<string>
+     */
+    protected function matchLockTables(): array
+    {
+        return ['units'];
+    }
+
+    /**
      * @return list<string>
      */
     protected function compareFields(): array
