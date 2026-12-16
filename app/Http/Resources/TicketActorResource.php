@@ -27,6 +27,8 @@ use Illuminate\Http\Resources\Json\JsonResource;
  *
  * @property-read int $id
  * @property-read string $n_code
+ *
+ * @mixin User
  */
 class TicketActorResource extends JsonResource
 {

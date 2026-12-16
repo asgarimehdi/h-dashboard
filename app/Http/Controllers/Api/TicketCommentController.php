@@ -14,6 +14,7 @@ use App\Models\User;
 use App\Rules\PerPage;
 use App\Rules\StrictInteger;
 use App\Support\ActorLabel;
+use Dedoc\Scramble\Attributes\QueryParameter;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\DB;
 
@@ -72,6 +73,7 @@ class TicketCommentController extends Controller
     /**
      * List comments for a ticket.
      */
+    #[QueryParameter('per_page', type: 'integer', description: 'Number of results per page (1-100). Defaults to 20.', default: 20, infer: false)]
     public function index(UnitScopedRequest $request, Ticket $ticket): JsonResponse
     {
         $accessibleIds = $request->accessibleIds();

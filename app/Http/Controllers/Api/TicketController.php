@@ -306,7 +306,7 @@ class TicketController extends Controller
      */
     public function store(UnitScopedRequest $request): JsonResponse
     {
-        $ownUnitId = $request->user()->person?->u_id;
+        $ownUnitId = $request->user()?->person?->u_id;
 
         $validated = $request->validate([
             'subject' => 'required|string|max:255',
