@@ -8767,15 +8767,8 @@
                             }
                         }
                     },
-                    "200": {
-                        "description": "",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "type": "string"
-                                }
-                            }
-                        }
+                    "422": {
+                        "$ref": "#/components/responses/ValidationError"
                     },
                     "403": {
                         "$ref": "#/components/responses/Forbidden"
@@ -8804,9 +8797,6 @@
                     },
                     "404": {
                         "$ref": "#/components/responses/NotFound"
-                    },
-                    "422": {
-                        "$ref": "#/components/responses/ValidationError"
                     }
                 },
                 "x-required-abilities": [
@@ -8965,36 +8955,29 @@
                         "content": {
                             "application/json": {
                                 "schema": {
-                                    "anyOf": [
-                                        {
-                                            "type": "object",
-                                            "properties": {
-                                                "success": {
-                                                    "type": "boolean"
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "allOf": [
+                                                {
+                                                    "$ref": "#/components/schemas/TicketCommentResource"
                                                 },
-                                                "data": {
-                                                    "allOf": [
-                                                        {
-                                                            "$ref": "#/components/schemas/TicketCommentResource"
-                                                        },
-                                                        {
-                                                            "type": "object",
-                                                            "required": [
-                                                                "user",
-                                                                "reactions"
-                                                            ]
-                                                        }
+                                                {
+                                                    "type": "object",
+                                                    "required": [
+                                                        "user",
+                                                        "reactions"
                                                     ]
                                                 }
-                                            },
-                                            "required": [
-                                                "success",
-                                                "data"
                                             ]
-                                        },
-                                        {
-                                            "type": "string"
                                         }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data"
                                     ]
                                 }
                             }
@@ -9002,6 +8985,9 @@
                     },
                     "403": {
                         "$ref": "#/components/responses/Forbidden"
+                    },
+                    "404": {
+                        "$ref": "#/components/responses/NotFound"
                     },
                     "429": {
                         "description": "Too many requests",
@@ -9024,9 +9010,6 @@
                     },
                     "401": {
                         "$ref": "#/components/responses/Unauthorized"
-                    },
-                    "404": {
-                        "$ref": "#/components/responses/NotFound"
                     },
                     "422": {
                         "$ref": "#/components/responses/ValidationError"
@@ -9092,36 +9075,29 @@
                         "content": {
                             "application/json": {
                                 "schema": {
-                                    "anyOf": [
-                                        {
-                                            "type": "object",
-                                            "properties": {
-                                                "success": {
-                                                    "type": "boolean"
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
+                                        },
+                                        "data": {
+                                            "allOf": [
+                                                {
+                                                    "$ref": "#/components/schemas/TicketCommentResource"
                                                 },
-                                                "data": {
-                                                    "allOf": [
-                                                        {
-                                                            "$ref": "#/components/schemas/TicketCommentResource"
-                                                        },
-                                                        {
-                                                            "type": "object",
-                                                            "required": [
-                                                                "user",
-                                                                "reactions"
-                                                            ]
-                                                        }
+                                                {
+                                                    "type": "object",
+                                                    "required": [
+                                                        "user",
+                                                        "reactions"
                                                     ]
                                                 }
-                                            },
-                                            "required": [
-                                                "success",
-                                                "data"
                                             ]
-                                        },
-                                        {
-                                            "type": "string"
                                         }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data"
                                     ]
                                 }
                             }
@@ -9129,6 +9105,9 @@
                     },
                     "403": {
                         "$ref": "#/components/responses/Forbidden"
+                    },
+                    "404": {
+                        "$ref": "#/components/responses/NotFound"
                     },
                     "429": {
                         "description": "Too many requests",
@@ -9151,9 +9130,6 @@
                     },
                     "401": {
                         "$ref": "#/components/responses/Unauthorized"
-                    },
-                    "404": {
-                        "$ref": "#/components/responses/NotFound"
                     },
                     "422": {
                         "$ref": "#/components/responses/ValidationError"
@@ -9413,53 +9389,22 @@
                         "content": {
                             "application/json": {
                                 "schema": {
-                                    "anyOf": [
-                                        {
-                                            "type": "object",
-                                            "properties": {
-                                                "success": {
-                                                    "type": "boolean"
-                                                },
-                                                "data": {
-                                                    "anyOf": [
-                                                        {
-                                                            "$ref": "#/components/schemas/TicketCommentReaction"
-                                                        },
-                                                        {
-                                                            "type": "object",
-                                                            "properties": {
-                                                                "status": {
-                                                                    "type": "integer",
-                                                                    "const": 404
-                                                                },
-                                                                "message": {
-                                                                    "type": "string",
-                                                                    "const": "Comment not accessible."
-                                                                }
-                                                            },
-                                                            "required": [
-                                                                "status",
-                                                                "message"
-                                                            ]
-                                                        }
-                                                    ]
-                                                }
-                                            },
-                                            "required": [
-                                                "success",
-                                                "data"
-                                            ]
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
                                         },
-                                        {
-                                            "type": "string"
+                                        "data": {
+                                            "$ref": "#/components/schemas/TicketCommentReaction"
                                         }
+                                    },
+                                    "required": [
+                                        "success",
+                                        "data"
                                     ]
                                 }
                             }
                         }
-                    },
-                    "403": {
-                        "$ref": "#/components/responses/Forbidden"
                     },
                     "429": {
                         "description": "Too many requests",
@@ -9482,6 +9427,9 @@
                     },
                     "401": {
                         "$ref": "#/components/responses/Unauthorized"
+                    },
+                    "403": {
+                        "$ref": "#/components/responses/Forbidden"
                     },
                     "404": {
                         "$ref": "#/components/responses/NotFound"
@@ -9546,25 +9494,21 @@
                         "content": {
                             "application/json": {
                                 "schema": {
-                                    "anyOf": [
-                                        {
-                                            "type": "object",
-                                            "properties": {
-                                                "success": {
-                                                    "type": "boolean"
-                                                }
-                                            },
-                                            "required": [
-                                                "success"
-                                            ]
-                                        },
-                                        {
-                                            "type": "string"
+                                    "type": "object",
+                                    "properties": {
+                                        "success": {
+                                            "type": "boolean"
                                         }
+                                    },
+                                    "required": [
+                                        "success"
                                     ]
                                 }
                             }
                         }
+                    },
+                    "404": {
+                        "$ref": "#/components/responses/NotFound"
                     },
                     "403": {
                         "$ref": "#/components/responses/Forbidden"
@@ -9590,9 +9534,6 @@
                     },
                     "401": {
                         "$ref": "#/components/responses/Unauthorized"
-                    },
-                    "404": {
-                        "$ref": "#/components/responses/NotFound"
                     },
                     "422": {
                         "$ref": "#/components/responses/ValidationError"

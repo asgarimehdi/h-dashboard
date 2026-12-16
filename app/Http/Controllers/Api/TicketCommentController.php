@@ -191,7 +191,7 @@ class TicketCommentController extends Controller
         });
 
         if (is_array($result)) {
-            return response()->json(['message' => $result['message']], $result['status']);
+            return response()->json(['message' => $result['message']], 422);
         }
 
         return response()->json([
@@ -266,7 +266,11 @@ class TicketCommentController extends Controller
         });
 
         if (is_array($result)) {
-            return response()->json(['message' => $result['message']], $result['status']);
+            if ($result['status'] === 404) {
+                return response()->json(['message' => $result['message']], 404);
+            }
+
+            return response()->json(['message' => $result['message']], 403);
         }
 
         return response()->json([
@@ -300,6 +304,8 @@ class TicketCommentController extends Controller
 
     /**
      * Add a reaction to a comment.
+     *
+     * @response array{success: true, data: TicketCommentReaction}
      */
     public function react(UnitScopedRequest $request, Ticket $ticket, TicketComment $comment): JsonResponse
     {
@@ -315,12 +321,15 @@ class TicketCommentController extends Controller
 
         $user = $request->user();
 
-        /** @var array{status: int, message: string}|TicketCommentReaction $result */
-        $result = DB::transaction(function () use ($ticket, $comment, $accessibleIds, $validated, $user): array|TicketCommentReaction {
+        $failure = null;
+
+        $result = DB::transaction(function () use ($ticket, $comment, $accessibleIds, $validated, $user, &$failure): ?TicketCommentReaction {
             $locked = TicketComment::lockActive((int) $comment->id);
 
             if (! $locked || $locked->ticket_id !== $ticket->id || ! in_array($ticket->unit_id, $accessibleIds)) {
-                return ['status' => 404, 'message' => 'Comment not accessible.'];
+                $failure = 'Comment not accessible.';
+
+                return null;
             }
 
             $reaction = TicketCommentReaction::firstOrCreate([
@@ -336,8 +345,8 @@ class TicketCommentController extends Controller
             return $reaction;
         });
 
-        if (is_array($result)) {
-            return response()->json(['message' => $result['message']], $result['status']);
+        if (! $result instanceof TicketCommentReaction) {
+            return response()->json(['message' => $failure ?? 'Comment not accessible.'], 404);
         }
 
         return response()->json([
@@ -381,7 +390,7 @@ class TicketCommentController extends Controller
         });
 
         if (is_array($result)) {
-            return response()->json(['message' => $result['message']], $result['status']);
+            return response()->json(['message' => $result['message']], 404);
         }
 
         return response()->json(['success' => true]);

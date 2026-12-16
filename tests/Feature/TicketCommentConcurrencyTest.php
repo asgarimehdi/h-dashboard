@@ -59,7 +59,7 @@ class TicketCommentConcurrencyTest extends TestCase
 
         $permissionIds = [];
 
-        foreach (['create_ticket', 'manage_unit_tickets'] as $name) {
+        foreach (['create_ticket', 'manage_unit_tickets', 'view_assigned_tickets'] as $name) {
             $permission = Permission::firstOrCreate(['name' => $name, 'guard_name' => 'web']);
 
             if ($permission->wasRecentlyCreated) {
@@ -72,7 +72,7 @@ class TicketCommentConcurrencyTest extends TestCase
         $unit = Unit::factory()->create();
         $person = Person::factory()->create(['u_id' => $unit->id]);
         $user = User::factory()->create(['n_code' => $person->n_code]);
-        $user->givePermissionTo(['create_ticket', 'manage_unit_tickets']);
+        $user->givePermissionTo(['create_ticket', 'manage_unit_tickets', 'view_assigned_tickets']);
         $user->units()->attach($unit->id, ['role' => 'staff', 'is_primary' => true]);
         Session::put('current_unit_id', $unit->id);
 
