@@ -1,0 +1,23 @@
+{
+  "schema_version": "1.0.0",
+  "implementation": "replace-with-php-or-rust",
+  "bindings": {
+    "auth.login": {
+      "method": "POST",
+      "path": "/api/v1/auth/login"
+    },
+    "auth.refresh": {
+      "method": "POST",
+      "path": "/api/v1/auth/refresh"
+    },
+    "auth.logout": {
+      "method": "POST",
+      "path": "/api/v1/auth/logout"
+    },
+    "auth.me": {
+      "method": "GET",
+      "path": "/api/v1/me"
+    }
+  },
+  "note": "Complete all operations referenced by scenarios. These sample bindings must be checked against the approved endpoint contract before use. Do not infer missing paths."
+}
