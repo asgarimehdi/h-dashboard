@@ -1,5 +1,7 @@
 # Laravel Fixture Adapter Implementation Plan v1.0
 
+> **جایگاه این سند:** دارایی طراحی آزمون انطباق؛ در این import مستنداتی هیچ Runner یا ابزار اجرایی وارد نشده (#2261) و هیچ اجرای موفقی ثبت نشده است. بخشی از Adapter فعلی Laravel در شاخه `beta` پیاده‌سازی شده است. ماتریس وضعیت: `docs/contracts-traceability.md`.
+
 ## 1. هدف این مرحله
 
 این سند، گام اجرایی بعد از [Fixture Adapter Contract v1.0](fixture-adapter-contract-v1.md) است. هدف، آماده‌سازی یک Adapter مخصوص محیط آزمون برای Backend فعلی Laravel در شاخه `beta` است؛ نه افزودن endpoint مدیریتی به API عمومی و نه تغییر قرارداد محصول.

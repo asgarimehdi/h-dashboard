@@ -1,5 +1,7 @@
 # Reporting and Export Contract v1.6
 
+> **جایگاه این سند:** قرارداد مرجع رفتار هدف (منتقل‌شده از `h-dashboard/contracts` @ `f4a3254`) — تطبیق آن با پیاده‌سازی فعلی Laravel الزامی است و ادعای وجود قابلیت نیست. جهت فعلی: Laravel + Livewire؛ Rust و Backend مستقل هدف آینده‌اند و اپ Flutter وجود ندارد. ماتریس وضعیت: `docs/contracts-traceability.md`.
+
 **Status:** Initial shared contract  
 **Version:** 1.6  
 **Scope:** Shared reporting and export capabilities across API clients and business modules.

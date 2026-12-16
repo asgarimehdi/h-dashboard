@@ -1,5 +1,7 @@
 # ماتریس موجودی عملیات API و تطبیق اولیه با هسته هدف — v3.6
 
+> **جایگاه این سند:** تحلیل/مبنای طراحی؛ نیازمند تطبیق با کد و تصمیم #2258. Rust و Backend مستقل هدف آینده‌اند، نه وضعیت موجود؛ اپ Flutter وجود ندارد. ماتریس وضعیت: `docs/contracts-traceability.md`.
+
 **تاریخ:** 2026-12-14  
 **مخزن منبع:** `asgarimehdi/h-dashboard`، شاخه `beta`  
 **OpenAPI commit/file SHA:** `ed420bccdb7eb5fbdde7615d7a9a36ec93b4b5bd`  

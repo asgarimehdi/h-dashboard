@@ -1,5 +1,7 @@
 # ممیزی IAM، نقش‌ها، مجوزها و Abilityهای API فعلی — v3.9
 
+> **جایگاه این سند:** ممیزی وضعیت API فعلی در زمان نگارش؛ نیازمند تطبیق با کد روز. جهت فعلی: Laravel + Livewire. ماتریس وضعیت: `docs/contracts-traceability.md`.
+
 **تاریخ بررسی:** 2026-12-14  
 **مخزن:** `asgarimehdi/h-dashboard`، شاخه `beta`  
 **Commit درخت بررسی‌شده:** `e29de3c8913a92f37e815855464d05eda00b8bc8`

@@ -1,5 +1,7 @@
 # ممیزی فایل‌ها، اعلان‌ها، گزارش‌ها، Audit و Zabbix در API فعلی — v4.1
 
+> **جایگاه این سند:** ممیزی وضعیت API فعلی در زمان نگارش؛ نیازمند تطبیق با کد روز. جهت فعلی: Laravel + Livewire. ماتریس وضعیت: `docs/contracts-traceability.md`.
+
 **تاریخ بررسی:** 2026-12-14  
 **مخزن:** `asgarimehdi/h-dashboard`، شاخه `beta`  
 **مبنای بررسی:** درخت مخزن و کدهای Route، Controller، Model، Service، Job، Command و تست‌های منتخب.

@@ -1,5 +1,7 @@
 # Fixture Validation و نگاشت Laravel — v1.0
 
+> **جایگاه این سند:** دارایی طراحی آزمون انطباق؛ در این import مستنداتی هیچ Runner یا ابزار اجرایی وارد نشده (#2261) و هیچ اجرای موفقی ثبت نشده است. بخشی از Adapter فعلی Laravel در شاخه `beta` پیاده‌سازی شده است. ماتریس وضعیت: `docs/contracts-traceability.md`.
+
 **وضعیت:** طراحی تأییدشده برای مرحله اول Adapter؛ هنوز پیاده‌سازی نشده است.  
 **تاریخ:** 2026-12-14  
 **مبنای بررسی:** شاخه `work/contract-fixture-run-registry` از مخزن `asgarimehdi/h-dashboard` و مرجع Schema آن مخزن که در 2026-12-12 از PostgreSQL مهاجرت‌یافته استخراج شده است.
