@@ -7279,7 +7279,7 @@
                                         ]
                                     },
                                     "unit_id": {
-                                        "type": "integer"
+                                        "type": "string"
                                     },
                                     "deadline": {
                                         "type": [
@@ -8332,7 +8332,7 @@
                                 "type": "object",
                                 "properties": {
                                     "unit_id": {
-                                        "type": "integer"
+                                        "type": "string"
                                     },
                                     "note": {
                                         "type": [
