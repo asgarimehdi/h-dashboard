@@ -254,3 +254,61 @@ test('#1823: renaming a permission revokes holders, a label-only edit does not',
     expect($holder->tokens()->count())->toBe(0);
     $this->apiGet('/api/notifications', $token)->assertUnauthorized();
 });
+
+/**
+ * Issue #2263 — re-binding an account to another person (`users.n_code`) is a
+ * change of identity: the previous holder's Sanctum token and web session must
+ * not silently carry over to the new person.
+ */
+test('#2263: changing n_code revokes the holder\'s token and /api/me rejects it', function () {
+    $role = Role::create(['name' => 'rebindrole', 'label' => 'بازبستن']);
+
+    $target = sanctumRevocationUser($this->unit, '7000000101');
+    $target->assignRole($role);
+    $target->forceFill(['remember_token' => 'remember-old-holder'])->save();
+
+    $newNCode = '7000000102';
+    Person::factory()->create(['n_code' => $newNCode, 'u_id' => $this->unit->id]);
+
+    $token = $this->createApiToken($target, $target->getApiTokenAbilities());
+    $this->apiGet('/api/me', $token)->assertOk();
+
+    Livewire::actingAs($this->admin)->test('users.index')
+        ->call('edit', $target->id)
+        ->set('n_code', $newNCode)
+        ->call('updateUser')
+        ->assertHasNoErrors();
+
+    $fresh = $target->fresh();
+
+    expect($fresh->n_code)->toBe($newNCode)
+        ->and($target->tokens()->count())->toBe(0)
+        ->and($fresh->session_epoch)->toBe(1)
+        ->and($fresh->remember_token)->toBeNull();
+
+    $this->apiGet('/api/me', $token)->assertUnauthorized();
+});
+
+test('#2263: an edit that leaves n_code unchanged keeps tokens and sessions', function () {
+    $role = Role::create(['name' => 'nooprebindrole', 'label' => 'بدون تغییر']);
+
+    $target = sanctumRevocationUser($this->unit, '7000000103');
+    $target->assignRole($role);
+    $target->forceFill(['remember_token' => 'keep-me'])->save();
+
+    $token = $this->createApiToken($target, $target->getApiTokenAbilities());
+
+    Livewire::actingAs($this->admin)->test('users.index')
+        ->call('edit', $target->id)
+        ->set('role_ids', [$role->id])
+        ->call('updateUser')
+        ->assertHasNoErrors();
+
+    $fresh = $target->fresh();
+
+    expect($target->tokens()->count())->toBe(1)
+        ->and($fresh->session_epoch)->toBe(0)
+        ->and($fresh->remember_token)->toBe('keep-me');
+
+    $this->apiGet('/api/me', $token)->assertOk();
+});
