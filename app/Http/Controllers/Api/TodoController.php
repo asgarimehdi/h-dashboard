@@ -149,31 +149,51 @@ class TodoController extends Controller
         // #1659: `after_or_equal:start_at` only compares two SUBMITTED values.
         // When `start_at` is absent the rule degrades to `compare($endTs, null, '>=')`
         // — i.e. it always passes — so a partial update can write an inverted
-        // range. Resolve the effective pair (submitted value, else the stored
-        // one) and reject only when this request actually touches a date, so a
-        // legacy inverted row stays editable by non-date fields.
-        if (array_key_exists('start_at', $validated) || array_key_exists('end_at', $validated)) {
-            $start = array_key_exists('start_at', $validated)
-                ? Carbon::parse($validated['start_at'])
-                : $todo->start_at;
+        // range. #2297: the effective pair must be resolved from the FRESH row
+        // under a row lock inside the write transaction; reading the route-bound
+        // model let two concurrent partial updates each pass against the same
+        // stale counterpart and commit an inverted range together.
+        $result = DB::transaction(function () use ($todo, $validated): Todo|string {
+            $locked = Todo::query()->whereKey($todo->getKey())->lockForUpdate()->first();
 
-            // An explicit null means "clear the end", not "compare against it".
-            $end = array_key_exists('end_at', $validated)
-                ? ($validated['end_at'] === null ? null : Carbon::parse($validated['end_at']))
-                : $todo->end_at;
-
-            if ($start !== null && $end !== null && $end->lt($start)) {
-                return response()->json([
-                    'message' => 'The end date must be after or equal to the start date.',
-                ], 422);
+            if ($locked === null) {
+                return 'missing';
             }
+
+            if (array_key_exists('start_at', $validated) || array_key_exists('end_at', $validated)) {
+                $start = array_key_exists('start_at', $validated)
+                    ? Carbon::parse($validated['start_at'])
+                    : $locked->start_at;
+
+                // An explicit null means "clear the end", not "compare against it".
+                $end = array_key_exists('end_at', $validated)
+                    ? ($validated['end_at'] === null ? null : Carbon::parse($validated['end_at']))
+                    : $locked->end_at;
+
+                if ($start !== null && $end !== null && $end->lt($start)) {
+                    return 'invalid_range';
+                }
+            }
+
+            // A title-only update does not touch or revalidate stored dates.
+            $locked->update($validated);
+
+            return $locked;
+        });
+
+        if ($result === 'missing') {
+            return response()->json(['message' => 'Todo no longer exists.'], 422);
         }
 
-        $todo->update($validated);
+        if ($result === 'invalid_range') {
+            return response()->json([
+                'message' => 'The end date must be after or equal to the start date.',
+            ], 422);
+        }
 
         return response()->json([
             'success' => true,
-            'data' => new TodoResource($todo->load('unit')),
+            'data' => new TodoResource($result->load('unit')),
         ]);
     }
 

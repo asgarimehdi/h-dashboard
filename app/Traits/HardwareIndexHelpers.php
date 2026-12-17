@@ -2,12 +2,14 @@
 
 namespace App\Traits;
 
+use App\Exceptions\HardwareWriteException;
 use App\Models\Hardware;
 use App\Models\HardwareAudit;
 use App\Models\User;
 use App\Observers\HardwareAuditObserver;
 use App\Services\CacheInvalidationServiceInterface;
 use App\Services\HardwareAuditScope;
+use App\Services\HardwareWriteService;
 use App\Support\ExcelCell;
 use App\Support\HardwareAuditChange;
 use App\Support\ScopeCacheKey;
@@ -272,35 +274,49 @@ trait HardwareIndexHelpers
         // #1669: refuse to overwrite a value that moved on after this audit row
         // was written. bulk_delete rows store a sentinel in `new`, not a value.
         $guardApplies = $audit->action !== 'bulk_delete';
+        $accessibleIds = $this->accessibleUnitIds();
 
-        $outcome = DB::transaction(function () use ($audit, $field, $fieldChange, $restoredValue, $guardApplies): string {
-            $locked = Hardware::query()->whereKey($audit->hardware_id)->lockForUpdate()->first();
+        try {
+            $outcome = DB::transaction(function () use ($audit, $field, $fieldChange, $restoredValue, $guardApplies, $accessibleIds): string {
+                $locked = Hardware::query()->whereKey($audit->hardware_id)->lockForUpdate()->first();
 
-            if ($locked === null) {
-                return 'missing';
-            }
+                if ($locked === null) {
+                    return 'missing';
+                }
 
-            if ($guardApplies
-                && HardwareAuditChange::storedForm($locked->getAttribute($field))
-                    !== HardwareAuditChange::storedForm($fieldChange['new'] ?? HardwareAuditChange::NO_VALUE)) {
-                return 'stale';
-            }
+                if ($guardApplies
+                    && HardwareAuditChange::storedForm($locked->getAttribute($field))
+                        !== HardwareAuditChange::storedForm($fieldChange['new'] ?? HardwareAuditChange::NO_VALUE)) {
+                    return 'stale';
+                }
 
-            $locked->update([$field => $restoredValue]);
+                // #2274: hardware first, then the destination person — the
+                // same lock order as HardwareWriteService::update(), so this
+                // write serializes with PersonService::delete().
+                if ($field === 'n_code' && $restoredValue !== null) {
+                    app(HardwareWriteService::class)->lockAccessiblePerson((string) $restoredValue, $accessibleIds);
+                }
 
-            // Log rollback (same transaction).
-            app(HardwareAuditObserver::class)->recordRollbackAudit(
-                $locked,
-                [[
-                    'field' => $field,
-                    'old' => $fieldChange['new'] ?? '—',
-                    'new' => $fieldChange['old'] ?? '—',
-                ]],
-                auth()->id()
-            );
+                $locked->update([$field => $restoredValue]);
 
-            return 'ok';
-        });
+                // Log rollback (same transaction).
+                app(HardwareAuditObserver::class)->recordRollbackAudit(
+                    $locked,
+                    [[
+                        'field' => $field,
+                        'old' => $fieldChange['new'] ?? '—',
+                        'new' => $fieldChange['old'] ?? '—',
+                    ]],
+                    auth()->id()
+                );
+
+                return 'ok';
+            });
+        } catch (HardwareWriteException) {
+            $this->error('امکان انتقال سخت‌افزار به واحد سازمانی خارج از دسترس شما نیست.', position: 'toast-bottom');
+
+            return;
+        }
 
         if ($outcome !== 'ok') {
             $this->error(match ($outcome) {
@@ -802,9 +818,14 @@ trait HardwareIndexHelpers
             fn ($c) => ['field' => $c['field'], 'old' => 'حذف شده', 'new' => $c['new'] ?? '—'],
             $audit->changes
         );
+        $accessibleIds = $this->accessibleUnitIds();
 
         try {
-            DB::transaction(function () use ($restoreData, $rollbackChanges): void {
+            DB::transaction(function () use ($restoreData, $rollbackChanges, $accessibleIds): void {
+                // #2274: lock the person row before inserting the restored
+                // row so this serializes with PersonService::delete().
+                app(HardwareWriteService::class)->lockAccessiblePerson((string) $restoreData['n_code'], $accessibleIds);
+
                 $restoredHardware = new Hardware;
                 $restoredHardware->forceFill($restoreData)->save();
 
@@ -826,6 +847,10 @@ trait HardwareIndexHelpers
             // Caught OUTSIDE the transaction: catching inside would leave the
             // Postgres transaction aborted (25P02).
             $this->error('این سخت‌افزار هنوز وجود دارد — از بازگردانی فیلد استفاده کنید.', position: 'toast-bottom');
+
+            return;
+        } catch (HardwareWriteException) {
+            $this->error('رکورد تاریخچه یافت نشد.', position: 'toast-bottom');
 
             return;
         }

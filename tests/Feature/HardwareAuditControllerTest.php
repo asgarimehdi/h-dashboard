@@ -12,6 +12,7 @@ use App\Support\JalaliDateFormatter;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Session;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Spatie\Permission\Models\Permission;
 use Tests\Support\Concerns\InteractsWithTestSetup;
 use Tests\TestCase;
@@ -394,6 +395,50 @@ class HardwareAuditControllerTest extends TestCase
         $response = $this->apiGet("/api/hardware/{$this->hardware->id}/audits/export?format=csv", $token);
 
         $response->assertStatus(200);
+    }
+
+    /**
+     * #2282: `pc_name` is user-controlled and may contain `/`, `\` or `%`,
+     * which Symfony's Content-Disposition builder rejects (500). The export
+     * filename must sanitize them instead of breaking the response.
+     *
+     * @return iterable<string, array{string}>
+     */
+    public static function unsafePcNameProvider(): iterable
+    {
+        yield 'slash' => ['PC/1'];
+        yield 'backslash' => ['PC\\1'];
+        yield 'percent' => ['PC%1'];
+        yield 'all unsafe' => ['PC/\\%1'];
+    }
+
+    #[DataProvider('unsafePcNameProvider')]
+    public function test_export_sanitizes_unsafe_pc_name_in_content_disposition(string $pcName): void
+    {
+        $this->hardware->update(['pc_name' => $pcName]);
+
+        $token = $this->createTokenForUser($this->user, ['hardware:read']);
+        $response = $this->apiGet("/api/hardware/{$this->hardware->id}/audits/export?format=csv", $token);
+
+        $response->assertStatus(200);
+        $disposition = (string) $response->headers->get('content-disposition');
+        $this->assertStringContainsString('attachment', $disposition);
+        $this->assertStringContainsString('hardware-PC-1-audits-', $disposition);
+        $this->assertStringNotContainsString('/', $disposition);
+        $this->assertStringNotContainsString('\\', $disposition);
+        $this->assertStringNotContainsString('%', $disposition);
+    }
+
+    public function test_export_preserves_safe_pc_name_in_filename(): void
+    {
+        $token = $this->createTokenForUser($this->user, ['hardware:read']);
+        $response = $this->apiGet("/api/hardware/{$this->hardware->id}/audits/export?format=csv", $token);
+
+        $response->assertStatus(200);
+        $this->assertStringContainsString(
+            'hardware-TEST-PC-001-audits-',
+            (string) $response->headers->get('content-disposition')
+        );
     }
 
     /**

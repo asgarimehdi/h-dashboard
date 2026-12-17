@@ -47,6 +47,7 @@ return new class extends Component
         array $accessibleUnitIds,
         ?int $userId,
         string $statusToken,
+        ?array $optimisticSnapshots = null,
     ): void {
         ImportHardwareJob::dispatch(
             path: $path,
@@ -58,6 +59,7 @@ return new class extends Component
             ip: request()->ip(),
             userAgent: request()->userAgent(),
             statusToken: $statusToken,
+            optimisticSnapshots: $optimisticSnapshots,
         );
     }
 };

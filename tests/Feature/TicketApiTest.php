@@ -11,6 +11,7 @@ use App\Models\TicketComment;
 use App\Models\Todo;
 use App\Models\Unit;
 use App\Models\User;
+use App\Rules\TicketTargetUnit;
 use Database\Seeders\PermissionSeeder;
 use Illuminate\Database\DatabaseManager;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -1628,6 +1629,41 @@ class TicketApiTest extends TestCase
     }
 
     /**
+     * #2281: a JSON `true` passed the loose `integer` rule on `assign()`, so
+     * `assignee_id: true` resolved to user 1 and assigned the ticket to them.
+     * `StrictInteger` rejects the boolean before `exists`.
+     */
+    public function test_assign_rejects_a_boolean_assignee_id_with_422(): void
+    {
+        ['user' => $user, 'unit' => $callerUnit] = $this->createUserWithUnit(
+            ['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'],
+            'admin'
+        );
+        $this->assertNotSame(1, $user->id);
+
+        // User 1 is the row a boolean `true` would resolve to; they are an
+        // eligible same-unit assignee, so only StrictInteger rejects `true`.
+        $assignee = User::factory()->create(['id' => 1]);
+        $assignee->units()->attach($callerUnit->id, ['role' => 'staff', 'is_primary' => true]);
+
+        $ticket = Ticket::create([
+            'ticket_code' => 'T-2281', 'user_id' => $user->id, 'unit_id' => $callerUnit->id,
+            'subject' => 'Assign boolean', 'content' => 'Body',
+            'priority' => 'normal', 'status' => 'created',
+        ]);
+
+        $token = $this->createApiToken($user, ['tickets:write']);
+        $this->apiPost("/api/tickets/{$ticket->id}/assign", [
+            'assignee_id' => true,
+        ], $token)->assertStatus(422)
+            ->assertJsonValidationErrors('assignee_id');
+
+        $fresh = $ticket->fresh();
+        $this->assertSame('created', $fresh->status);
+        $this->assertNull($fresh->current_assignee_id);
+    }
+
+    /**
      * #2192: `assignee_id` is a bigint FK. Without `integer` the raw value
      * reached the `Rule::exists('users', 'id')` verifier and PostgreSQL raised
      * `22P02`/`22003`, which this app answers as a 500 rather than a 422.
@@ -2633,6 +2669,79 @@ class TicketApiTest extends TestCase
     }
 
     /**
+     * #2307 (audit #2266 F-12): the adapter's `TicketTargetUnit` validation runs
+     * before the transition transaction. A concurrent
+     * `toggleTicketCapability`/deactivation that commits in that window used to
+     * be lost — the forward still moved the ticket. The service re-checks the
+     * locked destination row, and the API maps that to the same 422 the
+     * validator produces.
+     *
+     * Seam: the flip lands on the ticket lock the service takes first, i.e.
+     * after validation and before the destination lock.
+     */
+    public function test_forward_returns_422_when_destination_stops_being_eligible_before_the_lock(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+        $target = Unit::factory()->create(['is_active' => true, 'can_receive_tickets' => true]);
+        $ticket = $this->createAssignedTicket($user, $unit, 'created');
+
+        $flipped = false;
+        DB::listen(function ($query) use ($target, &$flipped): void {
+            if ($flipped) {
+                return;
+            }
+
+            if (! str_contains($query->sql, 'FROM tickets') || ! str_contains($query->sql, 'FOR UPDATE')) {
+                return;
+            }
+
+            $flipped = true;
+            DB::table('units')->where('id', $target->id)->update(['can_receive_tickets' => false]);
+        });
+
+        $token = $this->createApiToken($user, ['tickets:write']);
+        $response = $this->apiPost("/api/tickets/{$ticket->id}/forward", [
+            'unit_id' => $target->id,
+        ], $token);
+
+        $this->assertTrue($flipped, 'the flip must have happened between validation and the destination lock');
+
+        $response->assertStatus(422)
+            ->assertJson(['message' => TicketTargetUnit::INELIGIBLE_REFUSAL]);
+
+        $fresh = $ticket->fresh();
+        $this->assertSame($unit->id, $fresh->unit_id);
+        $this->assertSame('created', $fresh->status);
+        $this->assertSame($user->id, $fresh->current_assignee_id);
+        $this->assertSame(0, DB::table('task_activities')->where('ticket_id', $ticket->id)->count());
+        $this->assertSame(0, DB::table('notifications')->where('type', 'ticket_forwarded')->count());
+    }
+
+    /**
+     * #2281: a JSON `true` passed the loose `integer` rule on `store()`'s
+     * `unit_id` FK (`integer` accepts boolean true as id=1), so a ticket could
+     * target unit 1 where the caller sent `true`. `StrictInteger` rejects it.
+     */
+    public function test_create_ticket_rejects_a_boolean_unit_id_with_422(): void
+    {
+        Unit::factory()->create(['id' => 1, 'is_active' => true, 'can_receive_tickets' => true]);
+        $this->resyncSequence('units');
+
+        ['user' => $user] = $this->createUserWithReceivingUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+        $token = $this->createApiToken($user, ['tickets:read', 'tickets:write']);
+
+        $this->apiPost('/api/tickets', [
+            'subject' => 'Boolean Unit',
+            'content' => 'Description',
+            'priority' => 'normal',
+            'unit_id' => true,
+        ], $token)->assertStatus(422)
+            ->assertJsonValidationErrors('unit_id');
+
+        $this->assertDatabaseMissing('tickets', ['subject' => 'Boolean Unit']);
+    }
+
+    /**
      * #2173: `forward()` had no `integer` rule, so a malformed `unit_id` went
      * straight to the custom rule (and PostgreSQL raised a 500). The fix makes
      * every malformed value a 422 and leaves the ticket untouched.
@@ -2652,6 +2761,31 @@ class TicketApiTest extends TestCase
             ->assertJsonValidationErrors('unit_id');
 
         $this->assertCount(1, $response->json('errors.unit_id'));
+
+        $fresh = $ticket->fresh();
+        $this->assertSame($unit->id, $fresh->unit_id);
+        $this->assertSame('created', $fresh->status);
+    }
+
+    /**
+     * #2281: a JSON `true` passed the loose `integer` rule on `forward()` and
+     * `TicketTargetUnit` resolved it to unit 1, moving the ticket into that
+     * unit. `StrictInteger` rejects the boolean and the ticket stays put.
+     */
+    public function test_forward_rejects_a_boolean_unit_id_with_422_and_does_not_move_the_ticket(): void
+    {
+        Unit::factory()->create(['id' => 1, 'is_active' => true, 'can_receive_tickets' => true]);
+        $this->resyncSequence('units');
+
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+        $this->assertNotSame(1, $unit->id);
+        $ticket = $this->createAssignedTicket($user, $unit, 'created');
+
+        $token = $this->createApiToken($user, ['tickets:write']);
+        $this->apiPost("/api/tickets/{$ticket->id}/forward", [
+            'unit_id' => true,
+        ], $token)->assertStatus(422)
+            ->assertJsonValidationErrors('unit_id');
 
         $fresh = $ticket->fresh();
         $this->assertSame($unit->id, $fresh->unit_id);

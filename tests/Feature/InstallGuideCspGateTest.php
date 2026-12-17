@@ -136,7 +136,8 @@ class InstallGuideCspGateTest extends TestCase
         }
 
         // The log is the cheap early signal; the console walk is the proof.
-        $this->assertStringContainsString("grep 'csp-report' storage/logs/laravel.log", $section);
+        // Production rotates daily (#2277), so the guide greps the dated files.
+        $this->assertStringContainsString("grep 'csp-report' storage/logs/laravel-*.log", $section);
         $this->assertStringContainsString('report-uri', $section);
     }
 

@@ -212,14 +212,12 @@ test('saveUnit still requires organization when a population is submitted', func
     // Load the form while the permission is still held — same open-tab shape
     // as `RevokedPermissionMutatorTest`.
     $component->call('editUnit', $base->id)->assertStatus(200);
+    $component->set('population', 777);
 
     $user->revokePermissionTo('organization');
     app(PermissionRegistrar::class)->forgetCachedPermissions();
 
-    $component
-        ->set('population', 777)
-        ->call('saveUnit')
-        ->assertForbidden();
+    $component->call('saveUnit')->assertForbidden();
 
     $this->assertDatabaseMissing('unit_populations', ['unit_id' => $base->id]);
 });

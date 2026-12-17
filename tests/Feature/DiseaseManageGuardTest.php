@@ -181,16 +181,15 @@ test('slug is immutable when disease has cases', function () {
 test('mutators reauthorize after permission revoked', function () {
     [$user] = diseaseGuardUser();
 
-    $component = Livewire::test('disease.manage')->assertStatus(200);
+    $component = Livewire::test('disease.manage')
+        ->assertStatus(200)
+        ->set('nameFa', 'بیماری غیرمجاز')
+        ->set('slug', 'unauthorized-disease');
 
     $user->revokePermissionTo('manage_diseases');
     app(PermissionRegistrar::class)->forgetCachedPermissions();
 
-    $component
-        ->set('nameFa', 'بیماری غیرمجاز')
-        ->set('slug', 'unauthorized-disease')
-        ->call('saveDisease')
-        ->assertForbidden();
+    $component->call('saveDisease')->assertForbidden();
 
     $this->assertDatabaseCount('diseases', 0);
 });

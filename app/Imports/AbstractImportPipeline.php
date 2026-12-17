@@ -2,12 +2,14 @@
 
 namespace App\Imports;
 
+use App\Exceptions\ImportStaleRecordException;
 use App\Models\ImportRun;
 use App\Services\AccessService;
 use App\Services\CacheInvalidationServiceInterface;
 use App\Support\ImportStatus;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 
 /**
@@ -88,6 +90,24 @@ abstract class AbstractImportPipeline
         'preview' => [],
     ];
 
+    /**
+     * #2311: the optimistic-lock snapshot supplied by the confirm job
+     * (`rows` = row number => record id, `records` = id => normalised field
+     * values captured at preview time). Null disables the check for callers
+     * that never went through the wizard (including legacy job payloads).
+     *
+     * @var array<string, mixed>|null
+     */
+    protected ?array $optimisticSnapshots = null;
+
+    /**
+     * #2311: the snapshot captured by the preview pass, handed to the wizard
+     * and stored with the preview token.
+     *
+     * @var array{rows: array<int, int>, records: array<int, array<string, ?string>>}
+     */
+    protected array $capturedSnapshots = ['rows' => [], 'records' => []];
+
     public function __construct()
     {
         $this->accessibleUnitIds = app(AccessService::class)->accessibleUnitIds();
@@ -107,13 +127,19 @@ abstract class AbstractImportPipeline
      * #2108: identify the queued run so the pipeline can write its durable
      * `import_runs` row inside the sheet transaction. The preview path never
      * calls this.
+     *
+     * #2311: the confirm job also passes the preview-time snapshot here, so
+     * the importer's public method surface stays unchanged.
+     *
+     * @param  array<string, mixed>|null  $optimisticSnapshots
      */
-    public function setRunContext(?string $token, ?int $userId, string $entity, string $path): void
+    public function setRunContext(?string $token, ?int $userId, string $entity, string $path, ?array $optimisticSnapshots = null): void
     {
         $this->runToken = $token;
         $this->runUserId = $userId;
         $this->runEntity = $entity;
         $this->runPath = $path;
+        $this->optimisticSnapshots = $optimisticSnapshots;
     }
 
     /**
@@ -133,6 +159,15 @@ abstract class AbstractImportPipeline
 
         app(CacheInvalidationServiceInterface::class)->batch(function () use ($dataByRow) {
             $this->loadExistingRecords($dataByRow);
+
+            // #2311: a confirm may only apply when every record the preview
+            // diff was computed against is still identical. Matching keys are
+            // serialized first, then the matching state is re-read under that
+            // lock, and only then are the matched rows locked FOR UPDATE and
+            // compared with the preview snapshot.
+            if ($this->optimisticSnapshots !== null && $this->selectedActions !== []) {
+                $this->verifyOptimisticSnapshots($dataByRow);
+            }
 
             // First pass: build preview data
             foreach ($dataByRow as $rowNumber => $mapped) {
@@ -163,6 +198,228 @@ abstract class AbstractImportPipeline
         // `collection()`), so the run row commits or rolls back with the rows.
         $this->recordImportRun();
     }
+
+    /**
+     * #2311: remember a record the preview matched, together with the exact
+     * values the preview diff was computed against.
+     */
+    protected function captureOptimisticSnapshot(int $rowNumber, Model $record): void
+    {
+        $id = (int) $record->getKey();
+        $fields = [];
+
+        foreach ($this->updateColumns() as $field) {
+            $fields[$field] = $this->normalizeForComparison($record->getAttribute($field));
+        }
+
+        $this->capturedSnapshots['rows'][$rowNumber] = $id;
+        $this->capturedSnapshots['records'][$id] = $fields;
+    }
+
+    /**
+     * #2311: verify the preview snapshot under row locks before the confirm
+     * pass is allowed to queue any write. Any drift — a changed field, a
+     * deleted row, or a row that now matches but did not at preview time —
+     * rejects the entire sheet.
+     *
+     * A `FOR UPDATE` on the ids the preview matched is not enough on its own:
+     * PostgreSQL row locks attach to rows that already exist, so a concurrent
+     * INSERT of a NEW matching row (hardware `pc_name`/`mac`, unit
+     * `full_path`) takes no conflicting lock and can slip in after
+     * `loadExistingRecords()`. The confirm therefore serializes the matching
+     * keys first ({@see lockMatchingTables()}), re-reads the matching state
+     * fresh, and only then compares identities.
+     *
+     * @param  array<int, array{data: array<string, mixed>, invalid: array<string, string>}>  $dataByRow
+     */
+    protected function verifyOptimisticSnapshots(array $dataByRow): void
+    {
+        $snapshot = $this->optimisticSnapshots;
+
+        if ($snapshot === null) {
+            return;
+        }
+
+        $snapshotRows = is_array($snapshot['rows'] ?? null) ? $snapshot['rows'] : [];
+        $snapshotRecords = is_array($snapshot['records'] ?? null) ? $snapshot['records'] : [];
+
+        // Only rows the confirm will actually write have matching keys to
+        // serialize; a fully skipped sheet needs no lock and no re-read.
+        /** @var array<int, array{data: array<string, mixed>, invalid: array<string, string>}> $candidates */
+        $candidates = [];
+
+        foreach ($dataByRow as $rowNumber => $mapped) {
+            $action = $this->selectedActions['row_'.$rowNumber] ?? null;
+
+            if (! is_string($action) || $action === 'skip') {
+                continue;
+            }
+
+            if (isset($this->previewErrorMessages[$rowNumber])) {
+                continue;
+            }
+
+            $candidates[(int) $rowNumber] = $mapped;
+        }
+
+        if ($candidates === []) {
+            return;
+        }
+
+        // Both halves are required: the lock stops a new matching row from
+        // landing between the read and the flush, the fresh re-read stops a
+        // row that landed before the lock from hiding behind the preview-time
+        // index.
+        $this->lockMatchingTables();
+        $this->refreshExistingRecords($dataByRow);
+
+        /** @var list<array{row: int, previewId: int|null, currentId: int|null}> $targets */
+        $targets = [];
+        $ids = [];
+
+        foreach ($candidates as $rowNumber => $mapped) {
+            $previewIdRaw = $snapshotRows[$rowNumber] ?? $snapshotRows[(string) $rowNumber] ?? null;
+            $previewId = $previewIdRaw === null ? null : (int) $previewIdRaw;
+
+            $existing = $this->findExistingRecord($mapped['data']);
+            $currentId = null;
+
+            if ($existing !== null && ($existing['conflict'] ?? null) === null) {
+                $currentId = (int) $existing['record']->getKey();
+            }
+
+            if ($previewId !== null) {
+                $ids[$previewId] = true;
+            }
+
+            if ($currentId !== null) {
+                $ids[$currentId] = true;
+            }
+
+            $targets[] = [
+                'row' => (int) $rowNumber,
+                'previewId' => $previewId,
+                'currentId' => $currentId,
+            ];
+        }
+
+        $ids = array_map('intval', array_keys($ids));
+        sort($ids);
+
+        /** @var array<int, Model> $locked */
+        $locked = [];
+
+        if ($ids !== []) {
+            /** @var class-string<Model> $modelClass */
+            $modelClass = $this->snapshotModelClass();
+            $fields = array_values(array_unique(array_merge(['id'], $this->updateColumns())));
+            $models = $modelClass::query()
+                ->whereIn('id', $ids)
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get($fields);
+
+            foreach ($models as $model) {
+                $locked[(int) $model->getKey()] = $model;
+            }
+        }
+
+        foreach ($targets as $target) {
+            $rowNumber = $target['row'];
+            $previewId = $target['previewId'];
+            $currentId = $target['currentId'];
+
+            if ($previewId !== $currentId) {
+                throw new ImportStaleRecordException($this->staleRecordMessage($rowNumber));
+            }
+
+            if ($previewId === null) {
+                continue;
+            }
+
+            if (! isset($locked[$previewId])) {
+                throw new ImportStaleRecordException($this->staleRecordMessage($rowNumber));
+            }
+
+            $expected = $snapshotRecords[$previewId] ?? $snapshotRecords[(string) $previewId] ?? null;
+
+            if (! is_array($expected)) {
+                throw new ImportStaleRecordException($this->staleRecordMessage($rowNumber));
+            }
+
+            $record = $locked[$previewId];
+
+            foreach ($expected as $field => $value) {
+                if (! is_string($field)) {
+                    continue;
+                }
+
+                if ($this->normalizeForComparison($record->getAttribute($field)) !== $value) {
+                    throw new ImportStaleRecordException($this->staleRecordMessage($rowNumber));
+                }
+            }
+        }
+    }
+
+    private function staleRecordMessage(int $rowNumber): string
+    {
+        return "رکورد سطر {$rowNumber} از زمان پیش‌نمایش تغییر کرده است؛ هیچ ردیفی اعمال نشد. لطفاً پیش‌نمایش را دوباره بگیرید.";
+    }
+
+    /**
+     * #2311: serialize the matching keys of this confirm.
+     *
+     * `SELECT ... FOR UPDATE` cannot lock a row that does not exist yet and
+     * PostgreSQL has no predicate/gap lock, so an INSERT of a new matching row
+     * after `loadExistingRecords()` was invisible to the snapshot check. For
+     * every table whose match key has no unique index the confirm takes a
+     * transaction-scoped `SHARE ROW EXCLUSIVE` lock: INSERT/UPDATE/DELETE all
+     * take `ROW EXCLUSIVE`, which conflicts with it, so no writer — importer,
+     * form, API, `HardwareWriteService`, audit rollback/restore, or unit
+     * management — can create or change a matching row between the fresh
+     * lookup and the flush. Writers do not need to opt in to a lock protocol
+     * for that to hold; every DML statement on the table conflicts with this
+     * table lock.
+     *
+     * This is deliberately stronger than an advisory lock on the normalized
+     * keys: advisory locks only serialize writers that take the same lock, and
+     * every other hardware/unit writer would have to be taught the protocol.
+     * It also preserves the documented model instead of adding a constraint —
+     * `hardwares.pc_name`/`mac` are intentionally not unique and a unit's
+     * identity is a derived `full_path`, not a column.
+     *
+     * `LOCK TABLE` requires a transaction block; the confirm always runs
+     * inside the sheet transaction maatwebsite/excel opens
+     * (`config/excel.php` → `transactions.handler = 'db'`), which is also what
+     * makes the sheet atomic.
+     */
+    protected function lockMatchingTables(): void
+    {
+        foreach ($this->matchLockTables() as $table) {
+            DB::statement("LOCK TABLE {$table} IN SHARE ROW EXCLUSIVE MODE");
+        }
+    }
+
+    /**
+     * #2311: re-read the matching state after the serialization lock, so the
+     * snapshot comparison runs against current rows and never the preview-time
+     * index (`loadExistingRecords()` may have been executed before the lock).
+     *
+     * @param  array<int, array{data: array<string, mixed>, invalid: array<string, string>}>  $dataByRow
+     */
+    protected function refreshExistingRecords(array $dataByRow): void
+    {
+        $this->existingRecords = [];
+        $this->resetEntityRecordIndexes();
+        $this->loadExistingRecords($dataByRow);
+    }
+
+    /**
+     * #2311: drop the subclass-side indexes `loadExistingRecords()` fills next
+     * to `$existingRecords`, so the re-read cannot answer from an entry whose
+     * row was deleted between the two loads.
+     */
+    protected function resetEntityRecordIndexes(): void {}
 
     /**
      * #2108: persist the result of a queued run atomically with the sheet.
@@ -340,6 +597,14 @@ abstract class AbstractImportPipeline
     }
 
     /**
+     * Hook for subclasses that must acquire row locks (or re-validate against
+     * locked rows) after dedupe and before the first chunk write.
+     *
+     * Runs inside the sheet-wide transaction opened by maatwebsite/excel.
+     */
+    protected function beforeFlushWrites(): void {}
+
+    /**
      * Dedupe the queued creates, write both queues in chunks, then let the
      * entity bump its cache namespaces.
      *
@@ -360,6 +625,8 @@ abstract class AbstractImportPipeline
 
         $this->dedupePendingCreates();
         $hasAfterDedupe = ! empty($this->pendingCreates) || ! empty($this->pendingUpdates);
+
+        $this->beforeFlushWrites();
 
         foreach (array_chunk($this->pendingCreates, static::CHUNK_SIZE) as $chunk) {
             $this->insertCreateChunk($chunk);
@@ -387,9 +654,18 @@ abstract class AbstractImportPipeline
         }
     }
 
-    public function getImportResults(): array
+    /**
+     * @return array<string, mixed>
+     */
+    public function getImportResults(bool $includeOptimisticSnapshots = false): array
     {
-        return $this->importResults;
+        if (! $includeOptimisticSnapshots) {
+            return $this->importResults;
+        }
+
+        return $this->importResults + [
+            'optimistic_snapshots' => $this->capturedSnapshots,
+        ];
     }
 
     /**
@@ -433,9 +709,28 @@ abstract class AbstractImportPipeline
 
     /**
      * @param  array<string, mixed>  $data
-     * @return array{record: Model, key: string|null}|null
+     * @return array{record: Model, key: string|null, conflict?: Model|null}|null
      */
     abstract protected function findExistingRecord(array $data): ?array;
+
+    /**
+     * #2311: the model class whose rows are locked and compared against the
+     * preview snapshot.
+     *
+     * @return class-string<Model>
+     */
+    abstract protected function snapshotModelClass(): string;
+
+    /**
+     * #2311: tables whose matching keys have no unique index, and therefore
+     * need a table-level serialization lock for the confirm (see
+     * {@see lockMatchingTables()}). A match key backed by a unique index
+     * (`persons.n_code`) is protected by that index plus the conflict-safe
+     * insert path instead, so it returns no table here.
+     *
+     * @return list<string>
+     */
+    abstract protected function matchLockTables(): array;
 
     /**
      * @return list<string>

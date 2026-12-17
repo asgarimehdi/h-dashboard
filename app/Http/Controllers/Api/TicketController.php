@@ -22,6 +22,7 @@ use App\Services\TicketTransitionService;
 use App\Support\ActorLabel;
 use App\Traits\TicketsQueryScopes;
 use Closure;
+use Dedoc\Scramble\Attributes\BodyParameter;
 use Dedoc\Scramble\Attributes\QueryParameter;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
@@ -301,24 +302,29 @@ class TicketController extends Controller
         ]);
     }
 
+    // #2281: Scramble cannot infer a type from the custom StrictInteger rule,
+    // so keep the request schema `integer` instead of falling back to string.
     /**
      * @response array{success: true, data: TicketDetailResource}
      */
+    #[BodyParameter('unit_id', type: 'integer')]
     public function store(UnitScopedRequest $request): JsonResponse
     {
-        $ownUnitId = $request->user()->person?->u_id;
+        $ownUnitId = $request->user()?->person?->u_id;
 
         $validated = $request->validate([
             'subject' => 'required|string|max:255',
             'content' => 'required|string|max:20000',
             'priority' => ['required', Rule::in(Ticket::PRIORITIES)],
             'unit_id' => [
-                // #2173: `integer` must stop validation before the custom rule
-                // runs; without `bail` Laravel runs every rule and the custom
-                // rule used to reach the DB with the raw value.
+                // #2173: the type rule must stop validation before the custom
+                // rule runs; without `bail` Laravel runs every rule and the
+                // custom rule used to reach the DB with the raw value.
+                // #2281: `StrictInteger` rejects JSON `true` (which `integer`
+                // accepted as id=1) before `TicketTargetUnit`.
                 'bail',
                 'required',
-                'integer',
+                new StrictInteger,
                 new TicketTargetUnit,
                 // #2139: same rule as the web picker — you cannot open a
                 // ticket on your own unit. Sending to another eligible unit
@@ -505,10 +511,12 @@ class TicketController extends Controller
             return $result;
         }
 
-        // #2192: `integer` gates `exists` (the raw value used to reach the
+        // #2192: the type rule gates `exists` (the raw value used to reach the
         // verifier and 500); `bail` keeps the 422 to one message.
+        // #2281: `StrictInteger` rejects JSON `true` (which `integer` accepted
+        // as user id=1) before `exists`.
         $validated = $request->validate([
-            'assignee_id' => ['bail', 'required', 'integer', Rule::exists('users', 'id')->whereNull('deleted_at')],
+            'assignee_id' => ['bail', 'required', new StrictInteger, Rule::exists('users', 'id')->whereNull('deleted_at')],
         ]);
 
         $assignee = User::find($validated['assignee_id']);
@@ -684,13 +692,18 @@ class TicketController extends Controller
         ]);
     }
 
+    // #2281: Scramble cannot infer a type from the custom StrictInteger rule,
+    // so keep the request schema `integer` instead of falling back to string.
     /**
      * #2143: forward a ticket to another unit. `unit_id` uses the same
      * `TicketTargetUnit` eligibility rule as the web inbox (its validation
      * messages are Persian and land under `errors.unit_id`); `note` is
      * optional. Failures are the 422 accept/complete style, and the source
-     * unit's scope check is the 403.
+     * unit's scope check is the 403. #2307: the destination is re-checked on
+     * its locked row inside the transition transaction, so a destination that
+     * stops being eligible between validation and the lock is still a 422.
      */
+    #[BodyParameter('unit_id', type: 'integer')]
     public function forward(UnitScopedRequest $request, Ticket $ticket): JsonResponse
     {
         $result = $request->assertAccessibleUnit($ticket->unit_id);
@@ -699,12 +712,13 @@ class TicketController extends Controller
         }
 
         // #2173: `forward()` had no type rule at all. `bail` keeps the 422 to a
-        // single message and `integer` rejects an array before the raw value can
-        // reach `TicketTargetUnit`/`whereKey()`. Keep this note above
-        // `validate()`: Scramble exports a comment sitting on a rule array as
-        // that field's OpenAPI description.
+        // single message and the type rule rejects an array before the raw value
+        // can reach `TicketTargetUnit`/`whereKey()`. #2281: `StrictInteger`
+        // also rejects JSON `true` (which `integer` accepted as id=1). Keep
+        // this note above `validate()`: Scramble exports a comment sitting on
+        // a rule array as that field's OpenAPI description.
         $validated = $request->validate([
-            'unit_id' => ['bail', 'required', 'integer', new TicketTargetUnit],
+            'unit_id' => ['bail', 'required', new StrictInteger, new TicketTargetUnit],
             'note' => ['nullable', 'string', 'max:500'],
         ]);
 
@@ -718,6 +732,16 @@ class TicketController extends Controller
         if (! $transition->ok) {
             if ($transition->has(TicketTransitionFailure::Missing)) {
                 return response()->json(['message' => 'Ticket no longer exists.'], 422);
+            }
+
+            // #2307: the destination changed between validation and the
+            // locked re-check inside the transition transaction.
+            if ($transition->has(TicketTransitionFailure::MissingTargetUnit)) {
+                return response()->json(['message' => TicketTargetUnit::MISSING_REFUSAL], 422);
+            }
+
+            if ($transition->has(TicketTransitionFailure::IneligibleTarget)) {
+                return response()->json(['message' => TicketTargetUnit::INELIGIBLE_REFUSAL], 422);
             }
 
             return response()->json(['message' => 'Closed tickets cannot be forwarded.'], 422);

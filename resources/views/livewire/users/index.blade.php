@@ -23,6 +23,16 @@ return new class extends Component
     use Toast;
     use WithPagination;
 
+    /**
+     * Issue #2288 (#2265 audit, finding 1): `mount()` alone is not enough —
+     * it does not run on `/livewire/update`. `boot()` re-authorizes on mount
+     * AND hydrate, before every public method and render.
+     */
+    public function boot(): void
+    {
+        $this->authorize('manage_users');
+    }
+
     public array $expanded = [];
 
     public string $search = '';
@@ -593,6 +603,14 @@ return new class extends Component
                 // 403 rolls back everything.
                 RoleGuard::assertAdminUserSurvives($user, $this->role_ids, $lockedUsers);
 
+                // Issue #2263: re-binding the account to another person is a
+                // change of identity, not a profile edit. Compare against the
+                // LOCKED row (not `$target`, read before the transaction) so a
+                // concurrent write cannot hide the change — same lesson as
+                // #2238/#2252.
+                $nCodeBefore = (string) $user->n_code;
+                $identityChanged = $nCodeBefore !== (string) $this->n_code;
+
                 $data = ['n_code' => $this->n_code];
 
                 if ($passwordHash !== null) {
@@ -637,11 +655,27 @@ return new class extends Component
                 // `ValidateSessionEpoch`; the remember token must go too, or
                 // the recaller cookie would mint a fresh session immediately.
                 // Adding a unit deliberately does not log the user out.
-                if (array_diff($unitsBefore, array_map('intval', $this->unit_ids)) !== []) {
+                //
+                // #2263: re-binding the account to another person is the same
+                // kind of identity event, so it shares the bump. Both triggers
+                // are folded into ONE condition, so an edit that also removes a
+                // membership still bumps the epoch exactly once.
+                $membershipRemoved = array_diff($unitsBefore, array_map('intval', $this->unit_ids)) !== [];
+
+                if ($membershipRemoved || $identityChanged) {
                     $user->forceFill([
                         'session_epoch' => (int) $user->session_epoch + 1,
                         'remember_token' => null,
                     ])->save();
+                }
+
+                // #2263: the previous holder's Sanctum tokens were minted under
+                // the old identity, and the new holder must authenticate as the
+                // new person. This mirrors the password-reset (#1030) and
+                // ability (#1823) revocations. It runs after the pivot sync so
+                // every holder-locking path keeps `users → pivot → tokens`.
+                if ($identityChanged) {
+                    $user->tokens()->delete();
                 }
 
                 // Issue #1823: `hasRole('admin')` above already cached `roles`
@@ -722,6 +756,13 @@ return new class extends Component
 
         if (! $target instanceof User) {
             return $this->role_ids !== [] || ! empty($this->user_permissions);
+        }
+
+        // Issue #2263: re-binding the account to another person is at least as
+        // sensitive as a password reset — the credentials (password, tokens,
+        // sessions) must not silently carry over to the new identity.
+        if ((string) $target->n_code !== (string) $this->n_code) {
+            return true;
         }
 
         $currentRoleIds = $target->roles()->pluck('roles.id')

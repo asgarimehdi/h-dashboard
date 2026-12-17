@@ -371,14 +371,17 @@ class TodoApiTest extends TestCase
         ]);
     }
 
-    public function test_title_only_update_of_a_legacy_inverted_row_still_succeeds(): void
+    public function test_title_only_update_does_not_recheck_the_date_range(): void
     {
+        // #1659 kept a legacy inverted row editable by non-date fields; #2297
+        // repaired those rows in the migration and added a DB CHECK, so a
+        // title-only update must still work without revalidating stored dates.
         ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['calendar']);
         $todo = Todo::factory()->create([
             'unit_id' => $unit->id,
             'title' => 'قدیمی',
-            'start_at' => '2026-07-02 10:00:00',
-            'end_at' => '2026-07-01 10:00:00',
+            'start_at' => '2026-07-01 10:00:00',
+            'end_at' => '2026-07-02 10:00:00',
         ]);
         $token = $this->createApiToken($user, ['todos:read', 'todos:write']);
 
@@ -391,8 +394,8 @@ class TodoApiTest extends TestCase
         $this->assertDatabaseHas('todos', [
             'id' => $todo->id,
             'title' => 'عنوان جدید',
-            'start_at' => '2026-07-02 10:00:00',
-            'end_at' => '2026-07-01 10:00:00',
+            'start_at' => '2026-07-01 10:00:00',
+            'end_at' => '2026-07-02 10:00:00',
         ]);
     }
 

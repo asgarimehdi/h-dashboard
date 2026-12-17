@@ -72,10 +72,14 @@ class NotificationService
         // the existing row again and repairs the stale cache. Issue #1348:
         // the invalidation is a version bump on the `notifications` namespace
         // the bell reads, not a key forget — and on `tools_stats`, whose
-        // counts include this row.
-        $cache = app(CacheInvalidationServiceInterface::class);
-        $cache->increment('notifications');
-        $cache->increment('tools_stats');
+        // counts include this row. #2305: defer the bumps to afterCommit so
+        // callers can write a comment/reaction and its notifications in one
+        // transaction (and a rollback leaves the bell cache untouched).
+        DB::afterCommit(function (): void {
+            $cache = app(CacheInvalidationServiceInterface::class);
+            $cache->increment('notifications');
+            $cache->increment('tools_stats');
+        });
 
         return $notification;
     }

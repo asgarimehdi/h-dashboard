@@ -1817,3 +1817,30 @@ test('#2047: a confirmation older than password_timeout prompts again', function
 
     expect($target->fresh()->hasRole($role->name))->toBeFalse();
 });
+
+test('#2263: changing n_code requires recent password confirmation', function () {
+    Session::forget('auth.password_confirmed_at');
+
+    $role = Role::create(['name' => 'stepup_rebind', 'label' => 'بازبستن حساب']);
+    $target = users1030Target($this->unit, '9120000001');
+    $target->assignRole($role);
+
+    Person::create([
+        'n_code' => '9120000002',
+        'f_name' => 'شخص',
+        'l_name' => 'جدید',
+        'u_id' => $this->unit->id,
+        's_id' => 1, 't_id' => 1, 'e_id' => 1, 'r_id' => 1,
+    ]);
+
+    Livewire::actingAs($this->admin)
+        ->test('users.index')
+        ->call('edit', $target->id)
+        ->set('role_ids', [$role->id])
+        ->set('user_permissions', [])
+        ->set('n_code', '9120000002')
+        ->call('updateUser')
+        ->assertSet('showPasswordConfirmModal', true);
+
+    expect($target->fresh()->n_code)->toBe('9120000001');
+});

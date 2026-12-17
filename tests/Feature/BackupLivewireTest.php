@@ -14,6 +14,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
 use Livewire\Livewire;
+use Spatie\Permission\PermissionRegistrar;
 use Tests\Support\Concerns\InteractsWithBackupFiles;
 use Tests\Support\Concerns\InteractsWithTestSetup;
 use Tests\TestCase;
@@ -118,10 +119,17 @@ test('a non admin cannot run the restore action', function () {
         (string) file_get_contents($archive->path)
     );
 
-    Livewire::actingAs($this->user)
+    // #2288: the admin role is re-checked in-component on every update, so
+    // mount as admin, stage the restore, then drop the role mid-session.
+    $component = Livewire::actingAs($this->admin)
         ->test('backup.index')
         ->set('backupFile', $file)
-        ->set('restoreTarget', 'users')
+        ->set('restoreTarget', 'users');
+
+    $this->admin->removeRole('admin');
+    app(PermissionRegistrar::class)->forgetCachedPermissions();
+
+    $component
         ->call('restoreBackup')
         ->assertForbidden();
 });
@@ -221,11 +229,11 @@ test('the warning about the users table is shown when users is the target', func
 
     Livewire::test('backup.index')
         ->set('restoreTarget', 'users')
-        ->assertSee('نقش‌ها، توکن‌ها و نشست‌های وب همهٔ حساب‌های پیش از بازگردانی باطل می‌شوند');
+        ->assertSee('نقش‌ها و مجوزها، توکن‌ها و نشست‌های وب همهٔ حساب‌های پیش از بازگردانی باطل می‌شوند و بازنمی‌گردند');
 
     Livewire::test('backup.index')
         ->set('restoreTarget', 'tickets')
-        ->assertDontSee('نقش‌ها، توکن‌ها و نشست‌های وب همهٔ حساب‌های پیش از بازگردانی باطل می‌شوند');
+        ->assertDontSee('نقش‌ها و مجوزها، توکن‌ها و نشست‌های وب همهٔ حساب‌های پیش از بازگردانی باطل می‌شوند و بازنمی‌گردند');
 });
 
 test('the users restore only runs after the warning was confirmed', function () {

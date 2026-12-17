@@ -189,6 +189,48 @@ class HardwareAuditDetailTest extends TestCase
      * now a 422, like `ReportDays` for `?days`; 50 stays valid because the rule
      * is parametrised to this endpoint's own cap.
      */
+    /**
+     * #2293: the audits list carries the T4 envelope (`data` + `links` +
+     * `meta`), and its links preserve the caller's filters and window.
+     */
+    public function test_index_includes_links_preserving_filters_and_window(): void
+    {
+        for ($i = 0; $i < 4; $i++) {
+            $this->hardware->update(['comments' => "Update {$i}"]);
+        }
+
+        $url = "/api/hardware/{$this->hardware->id}/audits?source=web&per_page=2&page=1";
+
+        $first = $this->withHeaders($this->headers())->getJson($url);
+        $first->assertStatus(200)
+            ->assertJsonStructure([
+                'data',
+                'links' => ['first', 'last', 'prev', 'next'],
+                'meta' => ['current_page', 'last_page', 'per_page', 'total'],
+            ]);
+
+        $this->assertCount(2, $first->json('data'));
+        $this->assertSame(1, $first->json('meta.current_page'));
+        $this->assertSame(3, $first->json('meta.last_page'));
+        $this->assertSame(2, $first->json('meta.per_page'));
+        $this->assertSame(5, $first->json('meta.total'));
+
+        $links = $first->json('links');
+        $this->assertNull($links['prev']);
+        $this->assertSame(1, (int) $this->queryValue($links['first'], 'page'));
+        $this->assertSame(2, (int) $this->queryValue($links['next'], 'page'));
+        $this->assertSame(3, (int) $this->queryValue($links['last'], 'page'));
+        $this->assertSame('2', $this->queryValue($links['next'], 'per_page'));
+        $this->assertSame('web', $this->queryValue($links['next'], 'source'));
+
+        $middle = $this->withHeaders($this->headers())
+            ->getJson("/api/hardware/{$this->hardware->id}/audits?source=web&per_page=2&page=2");
+        $middle->assertStatus(200)->assertJsonPath('meta.current_page', 2);
+        $this->assertSame(1, (int) $this->queryValue($middle->json('links.prev'), 'page'));
+        $this->assertSame(3, (int) $this->queryValue($middle->json('links.next'), 'page'));
+        $this->assertSame('web', $this->queryValue($middle->json('links.next'), 'source'));
+    }
+
     public function test_index_rejects_out_of_range_per_page(): void
     {
         for ($i = 0; $i < 5; $i++) {
@@ -207,10 +249,17 @@ class HardwareAuditDetailTest extends TestCase
         // Above this endpoint's own cap of 50.
         $this->withHeaders($this->headers())->getJson("{$url}?per_page=51")->assertStatus(422);
 
-        // The cap itself is still accepted, and non-numeric input still falls
-        // back to the default rather than failing.
+        // The cap itself is still accepted, while non-strict input is a 422
+        // (#2293): booleans/floats/junk no longer fall back to the default.
         $this->withHeaders($this->headers())->getJson("{$url}?per_page=50")->assertStatus(200);
-        $this->withHeaders($this->headers())->getJson("{$url}?per_page=abc")->assertStatus(200);
+        foreach (['abc', 'true', '1.5', '1e2'] as $value) {
+            $response = $this->withHeaders($this->headers())
+                ->getJson("{$url}?per_page=".urlencode($value));
+
+            $this->assertSame(422, $response->status(), "accepted per_page={$value}");
+            $response->assertJsonValidationErrors(['per_page']);
+        }
+        $this->withHeaders($this->headers())->getJson("{$url}?per_page[]=1")->assertStatus(422);
     }
 
     // ---- Show / detail ----
@@ -380,5 +429,19 @@ class HardwareAuditDetailTest extends TestCase
             'action' => 'updated',
             'source' => 'api',
         ]);
+    }
+
+    /**
+     * Read the value of one query-string key from a pagination URL.
+     */
+    private function queryValue(?string $url, string $key): ?string
+    {
+        if ($url === null) {
+            return null;
+        }
+
+        parse_str((string) parse_url($url, PHP_URL_QUERY), $query);
+
+        return isset($query[$key]) ? (string) $query[$key] : null;
     }
 }

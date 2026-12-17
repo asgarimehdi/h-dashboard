@@ -17,6 +17,16 @@ return new class extends Component
     use Toast;
     use WithPagination;
 
+    /**
+     * Issue #2288 (#2265 audit, finding 1): `mount()` alone is not enough —
+     * the table rows render from `with()`, and `mount()` does not run on
+     * `/livewire/update`. `boot()` re-authorizes on mount AND hydrate.
+     */
+    public function boot(): void
+    {
+        $this->authorize('manage_roles');
+    }
+
     public string $name;
 
     public string $label;

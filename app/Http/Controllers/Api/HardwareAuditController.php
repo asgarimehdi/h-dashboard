@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Exceptions\HardwareWriteException;
 use App\Exports\HardwareAuditsExport;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\UnitScopedRequest;
@@ -10,7 +11,9 @@ use App\Models\HardwareAudit;
 use App\Models\Person;
 use App\Observers\HardwareAuditObserver;
 use App\Rules\PerPage;
+use App\Rules\StrictInteger;
 use App\Services\HardwareAuditScope;
+use App\Services\HardwareWriteService;
 use App\Support\ExcelCell;
 use App\Support\HardwareAuditChange;
 use App\Support\JalaliDateFormatter;
@@ -59,12 +62,22 @@ class HardwareAuditController extends Controller
         // drops, so the SQL loses its LIMIT clause. 422 is the contract; the
         // `min()` stays as defence in depth. This endpoint's own cap is 50, so
         // the rule is parametrised to match it.
-        $request->validate(['per_page' => ['sometimes', new PerPage(50)]]);
+        // #2293: strict T4 contract — booleans/floats/decimal/exponent strings
+        // and arrays are a 422, not a silent fallback or clamp.
+        $request->validate(['per_page' => ['sometimes', new StrictInteger, new PerPage(50)]]);
         $perPage = min((int) $request->get('per_page', 20), 50);
-        $audits = $query->paginate($perPage);
+        $audits = $query->paginate($perPage)
+            // #2293: T4 links keep the caller's filters and window.
+            ->withQueryString();
 
         return response()->json([
             'data' => $audits->getCollection()->map(fn ($audit) => $this->transformAudit($audit))->all(),
+            'links' => [
+                'first' => $audits->url(1),
+                'last' => $audits->url($audits->lastPage()),
+                'prev' => $audits->previousPageUrl(),
+                'next' => $audits->nextPageUrl(),
+            ],
             'meta' => [
                 'current_page' => $audits->currentPage(),
                 'last_page' => $audits->lastPage(),
@@ -145,6 +158,7 @@ class HardwareAuditController extends Controller
 
         // Parse the old value back to its original type
         $restoredValue = $this->parseValueForRestore($oldValue, $request->field);
+        $accessibleIds = $request->accessibleIds();
 
         // Verify target unit is accessible when restoring n_code
         if ($request->field === 'n_code' && $restoredValue !== null) {
@@ -152,7 +166,6 @@ class HardwareAuditController extends Controller
             if (! $person) {
                 return response()->json(['message' => 'Person not found.'], 422);
             }
-            $accessibleIds = $request->accessibleIds();
             if (! in_array($person->u_id, $accessibleIds, true)) {
                 return response()->json(['message' => 'Cannot restore hardware to a person in an inaccessible unit.'], 403);
             }
@@ -168,27 +181,42 @@ class HardwareAuditController extends Controller
         // was written. bulk_delete rows store a sentinel in `new`, not a value.
         $guardApplies = $audit->action !== 'bulk_delete';
 
-        $outcome = DB::transaction(function () use ($hardware, $request, $restoredValue, $newValue, $rollbackChanges, $guardApplies): string {
-            $locked = Hardware::query()->whereKey($hardware->getKey())->lockForUpdate()->first();
+        try {
+            $outcome = DB::transaction(function () use ($hardware, $request, $restoredValue, $newValue, $rollbackChanges, $guardApplies, $accessibleIds): string {
+                $locked = Hardware::query()->whereKey($hardware->getKey())->lockForUpdate()->first();
 
-            if ($locked === null) {
-                return 'missing';
+                if ($locked === null) {
+                    return 'missing';
+                }
+
+                if ($guardApplies
+                    && HardwareAuditChange::storedForm($locked->getAttribute($request->field))
+                        !== HardwareAuditChange::storedForm($newValue)) {
+                    return 'stale';
+                }
+
+                // #2274: locking hardware first then the destination person
+                // keeps update()'s lock order and serializes this write with
+                // PersonService::delete() (the pre-check above is a snapshot).
+                if ($request->field === 'n_code' && $restoredValue !== null) {
+                    app(HardwareWriteService::class)->lockAccessiblePerson((string) $restoredValue, $accessibleIds);
+                }
+
+                $locked->update([$request->field => $restoredValue]);
+
+                // Log the rollback as a new audit entry (same transaction).
+                app(HardwareAuditObserver::class)
+                    ->recordRollbackAudit($locked, $rollbackChanges, $request->user()?->id);
+
+                return 'ok';
+            });
+        } catch (HardwareWriteException $e) {
+            if ($e->reason === HardwareWriteException::PERSON_MISSING) {
+                return response()->json(['message' => 'Person not found.'], 422);
             }
 
-            if ($guardApplies
-                && HardwareAuditChange::storedForm($locked->getAttribute($request->field))
-                    !== HardwareAuditChange::storedForm($newValue)) {
-                return 'stale';
-            }
-
-            $locked->update([$request->field => $restoredValue]);
-
-            // Log the rollback as a new audit entry (same transaction).
-            app(HardwareAuditObserver::class)
-                ->recordRollbackAudit($locked, $rollbackChanges, $request->user()?->id);
-
-            return 'ok';
-        });
+            return response()->json(['message' => 'Cannot restore hardware to a person in an inaccessible unit.'], 403);
+        }
 
         if ($outcome !== 'ok') {
             return response()->json([
@@ -270,7 +298,15 @@ class HardwareAuditController extends Controller
         );
 
         try {
-            $hardware = DB::transaction(function () use ($restoreData, $rollbackChanges, $user): Hardware {
+            $hardware = DB::transaction(function () use ($restoreData, $rollbackChanges, $user, $request): Hardware {
+                // #2274: lock the referenced person before inserting so a
+                // concurrent PersonService::delete() either commits first
+                // (this fails) or sees the restored hardware and refuses.
+                $nCode = $restoreData['n_code'] ?? null;
+                if ($nCode !== null) {
+                    app(HardwareWriteService::class)->lockAccessiblePerson((string) $nCode, $request->accessibleIds());
+                }
+
                 $hardware = new Hardware;
                 $hardware->forceFill($restoreData)->save();
 
@@ -306,6 +342,12 @@ class HardwareAuditController extends Controller
             // Caught OUTSIDE the transaction: catching inside would leave the
             // Postgres transaction aborted (25P02).
             return response()->json(['message' => 'This hardware record still exists — use rollback instead.'], 422);
+        } catch (HardwareWriteException $e) {
+            if ($e->reason === HardwareWriteException::PERSON_MISSING) {
+                return response()->json(['message' => 'Person not found.'], 422);
+            }
+
+            return response()->json(['message' => 'Cannot restore hardware to a person in an inaccessible unit.'], 403);
         }
 
         return response()->json([
@@ -357,12 +399,27 @@ class HardwareAuditController extends Controller
         }
 
         $format = strtolower($format);
-        $filename = "hardware-{$hardware->pc_name}-audits-".now()->format('Ymd-His');
+        // #2282: `pc_name` is user-controlled and Symfony's Content-Disposition
+        // builder rejects `/`, `\` and `%` (500). Sanitize it before it reaches
+        // the filename; an all-unsafe name falls back to a stable identifier.
+        $pcName = $this->safeFilenameSegment((string) $hardware->pc_name) ?: "hardware-{$hardware->id}";
+        $filename = "hardware-{$pcName}-audits-".now()->format('Ymd-His');
 
         return Excel::download(
             new HardwareAuditsExport($query, csv: $format === 'csv'),
             "{$filename}.{$format}"
         );
+    }
+
+    /**
+     * Keep Unicode letters/digits/marks plus simple filename punctuation and
+     * replace every other run with a single dash.
+     */
+    private function safeFilenameSegment(string $value): string
+    {
+        $sanitized = preg_replace('/[^\p{L}\p{M}\p{N}._ -]+/u', '-', $value) ?? '';
+
+        return trim($sanitized, ".- \t\n\r\0\x0B");
     }
 
     /**
