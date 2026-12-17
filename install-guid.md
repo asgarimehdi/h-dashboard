@@ -531,21 +531,28 @@ login paths key on `n_code` (web: `resources/views/livewire/auth/login.blade.php
 API: `POST /api/login`, `routes/api.php:30-38`).
 
 - **Non-production install** (the template's default `APP_ENV=local`): the seed
-  created three demo accounts in `database/seeders/UsersTableSeeder.php`, and
-  `RoleSeeder` gave them the `admin` role. Log in with one of those national
-  codes and the shared demo password defined in that same seeder. These are
-  demo credentials only: never seed a production database this way, never reuse
-  that password, and treat the seeder's values as public.
-  `UsersTableSeeder::isAllowed()` refuses to run in production.
-- **Production install** (`APP_ENV=production`): the seed creates **no
-  administrator**. `UsersTableSeeder` is skipped; `RoleSeeder` only promotes
-  user ids 1–3, which do not exist on a fresh database; and the staff accounts
-  from `database/seeders/PersonUserFromDeviceSeeder.php` carry only
-  `expert`/`user`/`unit_manager` — none is an administrator. There is **no
-  in-repo artisan command** for this yet. Provision the administrator out of
-  band before §13 (the go-live soak needs a login), from the app root with the
-  deployment's `.env`. Note that `php artisan tinker` is **not** available here:
-  §4 installs `--no-dev` and `laravel/tinker` is a dev dependency.
+  creates three demo accounts in `database/seeders/UsersTableSeeder.php`, the
+  device-derived staff accounts from
+  `database/seeders/PersonUserFromDeviceSeeder.php`, and demo
+  tickets/todos/activity rows. `RoleSeeder` gives user ids 1–3 the `admin`
+  role. Log in with one of the demo national codes and the shared demo
+  password defined in `UsersTableSeeder`. These are demo credentials only:
+  never seed a production database this way, never reuse that password, and
+  treat the seeders' values as public.
+- **Production install** (`APP_ENV=production`): **the seed is reference data
+  only.** `UsersTableSeeder`, `PersonUserFromDeviceSeeder`, `TicketSeeder`,
+  `TodoSeeder` and `ActivityLogSeeder` each refuse to run in production
+  (`isAllowed()`), so the seed creates **zero user/staff accounts** and
+  **zero demo tickets/todos/activity rows** — also on every re-seed. Reference
+  data (boundaries, lookups, unit types/units, persons, diseases, hardware and
+  Zabbix devices) still seeds, and `RoleSeeder` still creates the roles and
+  permissions; it no longer promotes user ids 1–3 in production, so a re-seed
+  cannot grant `admin` to an existing account. Consequently the seed creates
+  **no administrator**. There is **no in-repo artisan command** for that yet.
+  Provision the administrator out of band before §13 (the go-live soak needs a
+  login), from the app root with the deployment's `.env`. Note that
+  `php artisan tinker` is **not** available here: §4 installs `--no-dev` and
+  `laravel/tinker` is a dev dependency.
 
   ```bash
   read -rsp 'admin national code: ' ADMIN_N_CODE; echo

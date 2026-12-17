@@ -8,6 +8,7 @@ use App\Models\User;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use RuntimeException;
 use Spatie\Permission\Models\Role;
 
 class PersonUserFromDeviceSeeder extends Seeder
@@ -19,6 +20,20 @@ class PersonUserFromDeviceSeeder extends Seeder
     private array $radifCache = [];
 
     /**
+     * Every account this seeder creates shares one trivial literal password,
+     * so it has no business running in production (#2322).
+     *
+     * DatabaseSeeder asks this before calling the seeder, so the refusal in
+     * run() cannot abort the reference-data batch of a production
+     * `php artisan migrate --seed`. The decision intentionally lives here and
+     * not at the call site.
+     */
+    public static function isAllowed(): bool
+    {
+        return ! app()->isProduction();
+    }
+
+    /**
      * Seed persons + users from the pre-processed device data.
      *
      * The CSV was parsed once and the result (resolved unit paths, semat, radif
@@ -27,6 +42,14 @@ class PersonUserFromDeviceSeeder extends Seeder
      */
     public function run(): void
     {
+        if (! self::isAllowed()) {
+            throw new RuntimeException(
+                'PersonUserFromDeviceSeeder is disabled in production: it seeds staff accounts that '
+                .'share one publicly-known password. Provision users out of band instead. '
+                .'اجرای PersonUserFromDeviceSeeder در محیط production مسدود است (#2322).'
+            );
+        }
+
         $records = require __DIR__.'/data/person_users_from_devices.php';
 
         foreach (DB::table('semats')->get() as $row) {
