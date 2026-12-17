@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\Notification;
 use App\Models\Person;
+use App\Models\Ticket;
 use App\Models\Unit;
 use App\Models\User;
 use App\Services\CacheInvalidationServiceInterface;
@@ -12,6 +13,7 @@ use Database\Seeders\PermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Tests\Support\Concerns\InteractsWithApiTokens;
 use Tests\Support\Concerns\InteractsWithTestSetup;
 use Tests\TestCase;
 
@@ -19,6 +21,7 @@ covers(NotificationService::class);
 
 class NotificationServiceTest extends TestCase
 {
+    use InteractsWithApiTokens;
     use InteractsWithTestSetup;
     use RefreshDatabase;
 
@@ -274,7 +277,7 @@ class NotificationServiceTest extends TestCase
         $this->assertEquals(2, DB::table('notifications')->where('type', 'test')->count());
     }
 
-    public function test_notify_unit_reaches_pivot_less_user_through_person_unit(): void
+    public function test_notify_unit_skips_pivot_less_user_through_person_unit(): void
     {
         $unit = Unit::create(['name' => 'واحد هدف']);
         $person = Person::factory()->create(['u_id' => $unit->id]);
@@ -284,7 +287,54 @@ class NotificationServiceTest extends TestCase
 
         NotificationService::notifyUnit($unit->id, 'test', 'عنوان');
 
-        $this->assertDatabaseHas('notifications', ['user_id' => $user->id, 'type' => 'test']);
+        // #1830/#2321: membership is the sole source of scope; a pivot-less
+        // account's HR unit must not create a recipient.
+        $this->assertDatabaseMissing('notifications', ['user_id' => $user->id, 'type' => 'test']);
+    }
+
+    public function test_api_ticket_creation_skips_pivot_less_hr_user_and_notifies_direct_member(): void
+    {
+        ['user' => $actor] = $this->createUserWithUnit(['create_ticket'], 'admin');
+
+        $target = Unit::factory()->create();
+        $target->update(['is_active' => true, 'can_receive_tickets' => true]);
+
+        ['user' => $member] = $this->createUserWithUnit();
+        $member->units()->attach($target->id, ['role' => 'staff', 'is_primary' => false]);
+
+        $pivotLessPerson = Person::factory()->create(['u_id' => $target->id]);
+        $pivotLessUser = User::factory()->create(['n_code' => $pivotLessPerson->n_code]);
+        $this->assertDatabaseMissing('user_units', ['user_id' => $pivotLessUser->id]);
+
+        $token = $this->createApiToken($actor, ['tickets:write']);
+        $this->apiPost('/api/tickets', [
+            'subject' => 'تیکت تست اعلان',
+            'content' => 'توضیحات',
+            'priority' => 'normal',
+            'unit_id' => $target->id,
+        ], $token)->assertStatus(201);
+
+        $ticket = Ticket::where('subject', 'تیکت تست اعلان')->firstOrFail();
+
+        $this->assertDatabaseMissing('notifications', [
+            'user_id' => $pivotLessUser->id,
+            'type' => 'ticket_created',
+        ]);
+        $this->assertDatabaseHas('notifications', [
+            'user_id' => $member->id,
+            'type' => 'ticket_created',
+            'title' => 'تیکت جدید دریافت شد',
+            'body' => "تیکت #{$ticket->ticket_code} با موضوع: تیکت تست اعلان",
+            'url' => '/tickets/inbox',
+        ]);
+        $this->assertSame(
+            [$member->id],
+            DB::table('notifications')
+                ->where('type', 'ticket_created')
+                ->pluck('user_id')
+                ->map(fn ($id): int => (int) $id)
+                ->all(),
+        );
     }
 
     public function test_notify_unit_skips_pivot_holder_whose_person_unit_is_the_target(): void

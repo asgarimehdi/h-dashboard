@@ -1037,11 +1037,8 @@ class TicketCommentApiComprehensiveTest extends TestCase
     {
         $this->authAsUserA();
 
-        // Issue #863: a mention target must live inside the AUTHOR's
-        // accessible units. This test used to mention `$this->otherUser` — a
-        // user of unit B, out of the author's scope — and asserted a
-        // notification, which pinned the exact defect the issue reports.
-        // It now mentions a second user of the SAME unit.
+        // #2321: a mention target must be a member of a unit covering the
+        // ticket's unit. This user is a direct member of unit A.
         $inScopeUser = $this->makeScopedUser($this->unit->id);
 
         $this->apiPost("/api/tickets/{$this->ticket->id}/comments", [
@@ -1050,6 +1047,95 @@ class TicketCommentApiComprehensiveTest extends TestCase
 
         $this->assertDatabaseHas('notifications', [
             'user_id' => $inScopeUser->id,
+        ]);
+    }
+
+    public function test_mention_of_author_scope_hr_user_without_membership_creates_no_notification(): void
+    {
+        $this->authAsUserA();
+
+        $nCode = (string) fake()->unique()->numerify('##########');
+        Person::create([
+            'n_code' => $nCode,
+            'f_name' => 'بدون',
+            'l_name' => 'عضویت',
+            't_id' => $this->lookupIds['tId'],
+            'e_id' => $this->lookupIds['eId'],
+            's_id' => $this->lookupIds['sId'],
+            'r_id' => $this->lookupIds['rId'],
+            'u_id' => $this->unit->id,
+        ]);
+        $hrOnlyUser = User::create(['n_code' => $nCode, 'password' => Hash::make('password')]);
+        $this->assertDatabaseMissing('user_units', ['user_id' => $hrOnlyUser->id]);
+
+        $this->apiPost("/api/tickets/{$this->ticket->id}/comments", [
+            'body' => 'سلام @'.$hrOnlyUser->n_code,
+        ], $this->authToken)->assertStatus(201);
+
+        $this->assertSame(
+            0,
+            Notification::query()->where('type', 'mention')->count(),
+            'A user whose HR unit is in the author scope but has no membership must not be notified.',
+        );
+    }
+
+    public function test_mention_of_ticket_unit_member_with_out_of_scope_hr_unit_notifies(): void
+    {
+        $this->authAsUserA();
+
+        $nCode = (string) fake()->unique()->numerify('##########');
+        Person::create([
+            'n_code' => $nCode,
+            'f_name' => 'عضو',
+            'l_name' => 'واحد تیکت',
+            't_id' => $this->lookupIds['tId'],
+            'e_id' => $this->lookupIds['eId'],
+            's_id' => $this->lookupIds['sId'],
+            'r_id' => $this->lookupIds['rId'],
+            'u_id' => $this->otherUnit->id,
+        ]);
+        $member = User::create(['n_code' => $nCode, 'password' => Hash::make('password')]);
+        $member->units()->attach($this->unit->id, ['role' => 'staff', 'is_primary' => true]);
+
+        $this->apiPost("/api/tickets/{$this->ticket->id}/comments", [
+            'body' => 'سلام @'.$member->n_code,
+        ], $this->authToken)->assertStatus(201);
+
+        $this->assertDatabaseHas('notifications', [
+            'user_id' => $member->id,
+            'type' => 'mention',
+        ]);
+    }
+
+    public function test_mention_of_covering_parent_unit_member_notifies(): void
+    {
+        $this->authAsUserA();
+
+        $parent = Unit::create(['name' => 'Parent Unit']);
+        $parent->update(['is_active' => true]);
+        $this->unit->update(['parent_id' => $parent->id, 'is_active' => true]);
+
+        $nCode = (string) fake()->unique()->numerify('##########');
+        Person::create([
+            'n_code' => $nCode,
+            'f_name' => 'عضو',
+            'l_name' => 'واحد والد',
+            't_id' => $this->lookupIds['tId'],
+            'e_id' => $this->lookupIds['eId'],
+            's_id' => $this->lookupIds['sId'],
+            'r_id' => $this->lookupIds['rId'],
+            'u_id' => $this->otherUnit->id,
+        ]);
+        $parentMember = User::create(['n_code' => $nCode, 'password' => Hash::make('password')]);
+        $parentMember->units()->attach($parent->id, ['role' => 'staff', 'is_primary' => true]);
+
+        $this->apiPost("/api/tickets/{$this->ticket->id}/comments", [
+            'body' => 'سلام @'.$parentMember->n_code,
+        ], $this->authToken)->assertStatus(201);
+
+        $this->assertDatabaseHas('notifications', [
+            'user_id' => $parentMember->id,
+            'type' => 'mention',
         ]);
     }
 
@@ -1087,9 +1173,10 @@ class TicketCommentApiComprehensiveTest extends TestCase
     }
 
     /**
-     * A handle belonging to a user OUTSIDE the author's accessible units must
-     * not produce a notification — even though the same n_code resolves to a
-     * real account and even though that account holds `create_ticket`.
+     * A handle belonging to a user whose membership does not cover the ticket's
+     * unit must not produce a notification — even though the same n_code
+     * resolves to a real account and even though that account holds
+     * `create_ticket`.
      */
     public function test_mention_of_out_of_scope_user_creates_no_notification(): void
     {
