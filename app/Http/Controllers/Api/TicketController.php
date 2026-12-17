@@ -22,6 +22,7 @@ use App\Services\TicketTransitionService;
 use App\Support\ActorLabel;
 use App\Traits\TicketsQueryScopes;
 use Closure;
+use Dedoc\Scramble\Attributes\BodyParameter;
 use Dedoc\Scramble\Attributes\QueryParameter;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
@@ -301,9 +302,12 @@ class TicketController extends Controller
         ]);
     }
 
+    // #2281: Scramble cannot infer a type from the custom StrictInteger rule,
+    // so keep the request schema `integer` instead of falling back to string.
     /**
      * @response array{success: true, data: TicketDetailResource}
      */
+    #[BodyParameter('unit_id', type: 'integer')]
     public function store(UnitScopedRequest $request): JsonResponse
     {
         $ownUnitId = $request->user()?->person?->u_id;
@@ -688,6 +692,8 @@ class TicketController extends Controller
         ]);
     }
 
+    // #2281: Scramble cannot infer a type from the custom StrictInteger rule,
+    // so keep the request schema `integer` instead of falling back to string.
     /**
      * #2143: forward a ticket to another unit. `unit_id` uses the same
      * `TicketTargetUnit` eligibility rule as the web inbox (its validation
@@ -697,6 +703,7 @@ class TicketController extends Controller
      * its locked row inside the transition transaction, so a destination that
      * stops being eligible between validation and the lock is still a 422.
      */
+    #[BodyParameter('unit_id', type: 'integer')]
     public function forward(UnitScopedRequest $request, Ticket $ticket): JsonResponse
     {
         $result = $request->assertAccessibleUnit($ticket->unit_id);
