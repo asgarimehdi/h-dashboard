@@ -8,7 +8,9 @@
         "format": "prettier --write \"resources/js/**/*.js\"",
         "format:check": "prettier --check \"resources/js/**/*.js\"",
         "typecheck": "tsc --noEmit",
-        "test": "vitest run"
+        "test": "vitest run",
+        "contract:validate": "node tests/contracts/run.mjs --validate",
+        "contract:run": "node tests/contracts/run.mjs --run"
     },
     "devDependencies": {
         "@eslint/js": "^10.0.1",
