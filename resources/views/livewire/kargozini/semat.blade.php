@@ -43,6 +43,14 @@ return new class extends Component
     // #914: `sortBy` is client-settable, so only real columns are sortable.
     private const SORTABLE_COLUMNS = ['id', 'name'];
 
+    /**
+     * A filter change starts a new result set (issue #1024's contract).
+     */
+    public function updatedSearch(): void
+    {
+        $this->resetPage();
+    }
+
     public function cancelEdit(): void
     {
         $this->resetValidation();

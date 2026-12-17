@@ -587,6 +587,21 @@ test('zabbix devices search folds persian digits in stored name', function () {
     expect($devices->count())->toBe(1);
 });
 
+test('zabbix devices search resets pagination to page one (issue #2338)', function () {
+    ['user' => $user] = $this->createUserWithUnit(['manage_zabbix']);
+    $this->actingAs($user);
+
+    ZabbixDevice::factory()->create(['name' => 'دستگاه آلفا']);
+    ZabbixDevice::factory()->create(['name' => 'دستگاه بتا']);
+
+    Livewire::test('it.zabbix-devices')
+        ->set('perPage', 1)
+        ->call('gotoPage', 2)
+        ->set('search', 'آلفا')
+        ->assertViewHas('devices', fn ($p) => $p->currentPage() === 1 && $p->total() === 1)
+        ->assertSee('دستگاه آلفا');
+});
+
 // ── #1849 — atomic toggle ────────────────────────────────────────────────
 
 test('toggle uses the locked row, not the stale model', function () {

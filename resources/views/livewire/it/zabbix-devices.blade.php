@@ -139,6 +139,14 @@ return new class extends Component
         }
     }
 
+    /**
+     * A filter change starts a new result set (issue #1024's contract).
+     */
+    public function updatedSearch(): void
+    {
+        $this->resetPage();
+    }
+
     /** با تعویض نوع دستگاه، محدوده پیش‌فرض گیج را پیشنهاد می‌دهد. */
     public function updatedType(): void
     {

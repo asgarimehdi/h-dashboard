@@ -338,6 +338,21 @@ test('route is gated by manage_diseases', function () {
     $this->get('/disease/manage')->assertStatus(200);
 });
 
+test('search resets pagination to page one (issue #2338)', function () {
+    ['user' => $user] = $this->createUserWithUnit(['manage_diseases']);
+    $this->actingAs($user);
+
+    Disease::factory()->create(['name_fa' => 'بیماری آلفا', 'slug' => 'reset-page-alpha']);
+    Disease::factory()->create(['name_fa' => 'بیماری بتا', 'slug' => 'reset-page-beta']);
+
+    Livewire::test('disease.manage')
+        ->set('perPage', 1)
+        ->call('gotoPage', 2)
+        ->set('search', 'آلفا')
+        ->assertViewHas('diseases', fn ($p) => $p->currentPage() === 1 && $p->total() === 1)
+        ->assertSee('بیماری آلفا');
+});
+
 test('smoke created disease and field survive a fresh mount', function () {
     // §8.4 smoke test part 1: create a dummy disease + field through the
     // component (the same mutators the UI calls), then mount a FRESH instance

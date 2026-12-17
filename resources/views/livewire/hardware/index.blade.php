@@ -268,6 +268,16 @@ return new class extends Component
         }
     }
 
+    /**
+     * A filter change starts a new result set (issue #1024's contract).
+     */
+    public function updated(string $property): void
+    {
+        if ($property === 'search' || in_array($property, self::TOGGLE_FILTER_ALLOWLIST, true)) {
+            $this->resetPage();
+        }
+    }
+
     public function selectPerson(string $nCode, string $name): void
     {
         $this->n_code = $nCode;
@@ -291,10 +301,12 @@ return new class extends Component
     public function clearFilters(): void
     {
         $this->reset([
+            'search',
             'filterType', 'filterOs', 'filterCpu', 'filterRam',
             'filterHdd', 'filterShutdown', 'filterNetType', 'filterMark',
             'filterPerson', 'filterUnit', 'filterSemat',
         ]);
+        $this->resetPage();
     }
 
     /** @var list<string> Explicit allowlist of client-supplied property names. */
@@ -320,6 +332,7 @@ return new class extends Component
     {
         if (in_array($property, self::TOGGLE_FILTER_ALLOWLIST, true)) {
             $this->$property = ($value === $this->$property) ? null : $value;
+            $this->resetPage();
         }
     }
 

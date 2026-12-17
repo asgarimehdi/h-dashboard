@@ -60,6 +60,21 @@ test('roles page loads for authorized user', function () {
     Livewire::test('roles/index')->assertStatus(200);
 });
 
+test('roles search resets pagination to page one (issue #2338)', function () {
+    $this->user->givePermissionTo('manage_roles');
+
+    Role::create(['name' => 'reset_page_role_a', 'label' => 'نقش آلفا']);
+    Role::create(['name' => 'reset_page_role_b', 'label' => 'نقش بتا']);
+
+    Livewire::actingAs($this->user)
+        ->test('roles/index')
+        ->set('perPage', 1)
+        ->call('gotoPage', 2)
+        ->set('search', 'reset_page_role_a')
+        ->assertViewHas('roles', fn ($p) => $p->currentPage() === 1 && $p->total() === 1)
+        ->assertSee('نقش آلفا');
+});
+
 /*
  * ---------------------------------------------------------------------------
  * Issue #1607 — the delegation ceiling on roles.index

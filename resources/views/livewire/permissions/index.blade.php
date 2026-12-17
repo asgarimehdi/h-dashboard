@@ -58,6 +58,14 @@ return new class extends Component
     }
 
     /**
+     * A filter change starts a new result set (issue #1024's contract).
+     */
+    public function updatedSearch(): void
+    {
+        $this->resetPage();
+    }
+
+    /**
      * The acting user, typed as the Eloquent model so static analysis can
      * resolve the role checks in RoleGuard (same shape as users.index).
      */

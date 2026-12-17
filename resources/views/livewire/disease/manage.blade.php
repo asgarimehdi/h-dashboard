@@ -74,6 +74,14 @@ return new class extends Component
         $this->authorize('manage_diseases');
     }
 
+    /**
+     * A filter change starts a new result set (issue #1024's contract).
+     */
+    public function updatedSearch(): void
+    {
+        $this->resetPage();
+    }
+
     public function selectDisease(int $id): void
     {
         $this->authorize('manage_diseases');
