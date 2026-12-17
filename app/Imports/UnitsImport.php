@@ -7,6 +7,7 @@ use App\Models\Unit;
 use App\Models\UnitType;
 use App\Models\UnitTypeRelationship;
 use App\Services\CacheInvalidationServiceInterface;
+use App\Services\UnitReparentService;
 use App\Support\BooleanTokenParser;
 use App\Support\ExcelCell;
 use App\Support\RegionScope;
@@ -235,6 +236,17 @@ class UnitsImport extends AbstractImportPipeline implements ToCollection, WithCu
 
         if ($rows->isEmpty()) {
             return;
+        }
+
+        // #2273 / #2316: the confirmed pass writes `parent_id` for every row,
+        // so it must hold the same hierarchy lock as UnitReparentService.
+        // Taken here — inside the sheet transaction and BEFORE
+        // `loadExistingRecords()` — so the path→id/parent snapshot the
+        // importer derives its writes from cannot straddle a concurrent
+        // reparent (or another import). A preview has no actions and writes
+        // nothing, so it never blocks reparents.
+        if ($this->selectedActions !== []) {
+            UnitReparentService::lockHierarchy();
         }
 
         /** @var Collection<int, mixed> $headingRow */
@@ -518,6 +530,8 @@ class UnitsImport extends AbstractImportPipeline implements ToCollection, WithCu
         $write = $evaluated['write'];
 
         if ($existing instanceof Unit) {
+            $this->captureOptimisticSnapshot($rowNumber, $existing);
+
             $changes = $this->detectChanges($existing, $write);
 
             if ($changes !== []) {
@@ -1386,9 +1400,39 @@ class UnitsImport extends AbstractImportPipeline implements ToCollection, WithCu
             return null;
         }
 
-        $record = $this->scopeUnits[$this->unitIdByPath[$this->pathKey($segments)] ?? 0] ?? null;
+        $unitId = $this->unitIdByPath[$this->pathKey($segments)] ?? null;
+
+        if ($unitId === null) {
+            return null;
+        }
+
+        // #2311: resolve the current path owner even when it is not in the
+        // preview's frozen accessible-id set. A unit inserted after the
+        // preview can carry a new id that is absent from `$scopeUnits`; the
+        // optimistic-lock check still has to see it and reject the whole
+        // sheet instead of letting the confirm treat the path as a create.
+        $record = $this->scopeUnits[$unitId] ?? Unit::query()->find($unitId);
 
         return $record instanceof Unit ? ['record' => $record, 'key' => 'full_path'] : null;
+    }
+
+    protected function snapshotModelClass(): string
+    {
+        return Unit::class;
+    }
+
+    /**
+     * #2311: a unit's identity is its derived `full_path`, which is not a
+     * column and therefore cannot carry a unique index. A concurrent INSERT (or
+     * a rename that creates the path) would otherwise land between the fresh
+     * lookup and the flush, so the confirm locks the table first — see
+     * AbstractImportPipeline::lockMatchingTables().
+     *
+     * @return list<string>
+     */
+    protected function matchLockTables(): array
+    {
+        return ['units'];
     }
 
     /**

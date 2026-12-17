@@ -22,6 +22,19 @@ return new class extends Component
     use Toast;
     use WithPagination;
 
+    /**
+     * Issue #2288 (#2265 audit, findings 1 and 2): #975 deliberately left
+     * `mount()` ungated because every WRITE re-checked `organization`. The
+     * audit showed the READ/render path (`units()`, the dropdown computeds,
+     * and `toggleTicketCapability`) had no re-authorization at all, so a
+     * mid-session revoke kept the open tab readable. `boot()` runs on mount
+     * AND hydrate, before every public method and render.
+     */
+    public function boot(): void
+    {
+        $this->authorize('organization');
+    }
+
     public $name;
 
     public $description;
@@ -86,13 +99,9 @@ return new class extends Component
 
     public function mount(): void
     {
-        // Issue #975: deliberately NOT gated (the plan marks it optional). The
-        // route gate already covers the initial page load, and everything
-        // reachable from here without a write — `units()`, the modal-gated
-        // dropdown computeds, the `parentUnits` computed below — is filtered
-        // through `accessibleUnitIds()`. What this component must never do is
-        // WRITE without `organization`, and all four mutators now check it
-        // themselves.
+        // Issue #2288: the read path is now gated in `boot()` (`organization`).
+        // This mount stays lean — no second gate call here, `mount()` only
+        // seeds the level logic once `boot()` has authorized the request.
         $this->determineUserLevel();
     }
 
@@ -573,20 +582,6 @@ return new class extends Component
 
                 return;
             }
-
-            // #817: descendant-cycle guard, parity with UnitController::update.
-            // #1737: structural variant — an inactive descendant still counts,
-            // and this surface must not drift from the API's forbidden set.
-            // editingId is now #[Locked], but the check is still load-bearing:
-            // a client can re-parent a unit under its own descendant.
-            if ($this->editingId) {
-                $forbiddenIds = Unit::structuralDescendantIds($this->editingId)->push($this->editingId)->all();
-                if (in_array((int) $this->parent_id, array_map('intval', $forbiddenIds), true)) {
-                    $this->error('نمی‌توان واحد را زیرمجموعه خودش یا یکی از زیرمجموعه‌هایش قرار داد.');
-
-                    return;
-                }
-            }
         }
 
         $data = [
@@ -619,12 +614,21 @@ return new class extends Component
         try {
             if ($this->editingId) {
                 $unit = Unit::findOrFail($this->editingId);
-                $unit->update($data);
+                // #2273 (audit #2266 F-02): the descendant-cycle guard and the
+                // parent write are one locked transaction in the shared
+                // service (same as UnitController::update), so a concurrent
+                // opposite reparent cannot close a cycle in the window. The
+                // structural/inactive-descendant rule (#817/#1737) lives there.
+                $unit = app(\App\Services\UnitReparentService::class)->update($unit, $data);
                 $this->success("واحد '{$this->name}' به‌روزرسانی شد");
             } else {
                 $unit = Unit::create($data);
                 $this->success("واحد '{$this->name}' ایجاد شد");
             }
+        } catch (\App\Exceptions\UnitCycleException $e) {
+            $this->error('نمی‌توان واحد را زیرمجموعه خودش یا یکی از زیرمجموعه‌هایش قرار داد.', position: 'toast-bottom');
+
+            return;
         } catch (\Exception $e) {
             // #1707: a failed write must leave the modal open with the user's
             // input, and must not reach the success tail (population write,
@@ -776,7 +780,22 @@ return new class extends Component
         // the org tree while reporting a green toast. The counts, not this
         // component, decide what blocks: `UnitDeletionService` is shared with
         // `UnitController::destroy()` so the two surfaces cannot disagree.
-        $impact = app(UnitDeletionService::class)->impact($unit);
+        //
+        // #2272 (audit #2266 F-01): `delete()` counts and deletes in one
+        // transaction with the unit row locked. A write that commits while the
+        // delete is in flight is either counted here (refusal) or rejected by
+        // its foreign key after the delete commits — the old window between
+        // the count and the delete that silently NULLed / CASCADEd a row is
+        // closed.
+        try {
+            $impact = app(UnitDeletionService::class)->delete($unit);
+        } catch (\Throwable $e) {
+            report($e);
+            $this->error('حذف واحد انجام نشد؛ هم‌زمان تغییری در اطلاعات آن رخ داد. دوباره تلاش کنید.', position: 'toast-bottom');
+            app(\App\Services\AccessService::class)->clearAllCaches();
+
+            return;
+        }
 
         if (! $impact->isClear()) {
             $this->error($this->describeImpact($impact), position: 'toast-bottom');
@@ -784,23 +803,7 @@ return new class extends Component
             return;
         }
 
-        try {
-            $unit->delete();
-            $this->warning("$unit->name حذف شد ", 'با موفقیت', position: 'toast-bottom');
-        } catch (\Exception $e) {
-            // Honest scope of this catch: the counts above cover all five
-            // RESTRICT FKs — `units_parent_fk`, `tickets_unit_fk`,
-            // `disease_cases.unit_id` / `subject_unit_id` and
-            // `unit_populations.unit_id` — so this catch only covers the window
-            // between the count and this delete for those five. The six
-            // non-RESTRICT tables do NOT raise here: a `persons` / `todos` /
-            // `user_units` row landing in that same window still produces a
-            // successful delete with the green toast above. READ COMMITTED does
-            // not close that race, and this issue does not claim it does.
-            // Closing it needs a decision about serialising unit deletes;
-            // until then the counts narrow the window, they do not remove it.
-            $this->error('حذف واحد انجام نشد؛ هم‌زمان تغییری در اطلاعات آن رخ داد. دوباره تلاش کنید.', position: 'toast-bottom');
-        }
+        $this->warning("$unit->name حذف شد ", 'با موفقیت', position: 'toast-bottom');
 
         app(\App\Services\AccessService::class)->clearAllCaches();
     }
@@ -933,6 +936,11 @@ return new class extends Component
 
     public function toggleTicketCapability($unitId): void
     {
+        // Issue #2288 (#2265 audit, finding 2): the page itself is gated by
+        // `organization` on `/units`; revoking it must stop this write even on
+        // an open tab (`/livewire/update` runs no route middleware).
+        $this->authorize('organization');
+
         if (! auth()->user()->can('manage_unit_tickets')) {
             $this->error('شما مجوز مدیریت تیکت‌ها را ندارید.', position: 'toast-bottom');
 

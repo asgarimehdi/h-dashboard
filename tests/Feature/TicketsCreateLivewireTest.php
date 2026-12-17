@@ -317,7 +317,14 @@ class TicketsCreateLivewireTest extends TestCase
         $target = $this->createTargetUnit('واحد مقصد لغو مجوز');
 
         // Mount FIRST, while still authorized — this is the load-bearing part.
-        $component = Livewire::actingAs($user)->test('tickets.create')->assertOk();
+        // #2288: stage the valid form too — `boot()` now refuses the first
+        // update after the revoke.
+        $component = Livewire::actingAs($user)->test('tickets.create')
+            ->assertOk()
+            ->set('unit_id', $target->id)
+            ->set('subject', 'تیکت پس از لغو مجوز')
+            ->set('content', 'محتوای کافی برای اعتبارسنجی')
+            ->set('priority', 'normal');
 
         $user->revokePermissionTo('create_ticket');
         app(PermissionRegistrar::class)->forgetCachedPermissions();
@@ -329,10 +336,6 @@ class TicketsCreateLivewireTest extends TestCase
         $attachmentsBefore = Attachment::count();
 
         $component
-            ->set('unit_id', $target->id)
-            ->set('subject', 'تیکت پس از لغو مجوز')
-            ->set('content', 'محتوای کافی برای اعتبارسنجی')
-            ->set('priority', 'normal')
             ->call('saveTicket')
             ->assertForbidden();
 

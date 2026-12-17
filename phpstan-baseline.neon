@@ -361,12 +361,6 @@ parameters:
 			path: app/Imports/AbstractImportPipeline.php
 
 		-
-			message: '#^Method App\\Imports\\AbstractImportPipeline\:\:getImportResults\(\) return type has no value type specified in iterable type array\.$#'
-			identifier: missingType.iterableValue
-			count: 1
-			path: app/Imports/AbstractImportPipeline.php
-
-		-
 			message: '#^Method App\\Imports\\AbstractImportPipeline\:\:setAccessibleUnitIds\(\) has parameter \$ids with no value type specified in iterable type array\.$#'
 			identifier: missingType.iterableValue
 			count: 1

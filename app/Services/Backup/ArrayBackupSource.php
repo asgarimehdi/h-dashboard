@@ -31,4 +31,35 @@ final readonly class ArrayBackupSource implements BackupSource
     {
         return $this->tables[$table] ?? [];
     }
+
+    /**
+     * @return list<string>
+     */
+    public function attachmentPaths(): array
+    {
+        return [];
+    }
+
+    /**
+     * Array sources carry no payload bytes, so there is nothing to reconcile.
+     *
+     * @param  list<string>  $expectedPaths
+     */
+    public function assertAttachmentPayloads(array $expectedPaths): void {}
+
+    /**
+     * Array sources carry no payload bytes, so there is no destination to
+     * validate.
+     *
+     * @param  list<string>  $onlyPaths
+     */
+    public function assertAttachmentDestinations(array $onlyPaths): void {}
+
+    /**
+     * @param  list<string>  $onlyPaths
+     */
+    public function writeAttachments(array $onlyPaths): int
+    {
+        return 0;
+    }
 }

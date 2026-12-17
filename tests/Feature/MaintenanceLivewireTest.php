@@ -7,8 +7,10 @@ use App\Services\AccessService;
 use Database\Seeders\PermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Livewire\Livewire;
+use Symfony\Component\Process\Process;
 use Tests\Support\Concerns\InteractsWithTestSetup;
 use Tests\TestCase;
 
@@ -552,4 +554,142 @@ test('unit picker offers no org-wide null option (issue #955)', function () {
     $html = Livewire::test('maintenance.index')->call('startCreate')->html();
 
     expect($html)->not->toContain('— همه —');
+});
+
+/**
+ * Issue #2302: updateSchedule used to read the schedule without a row lock,
+ * so a concurrent cron writer's committed row state could be ignored when
+ * recomputing next_due_at (a lost update on next_due_at).
+ *
+ * Two real PostgreSQL sessions force the interleaving: a side connection locks
+ * the schedule row, moves its creation-day anchor and next_due_at, then holds
+ * the lock briefly before committing. The Livewire update must wait on the row
+ * lock and derive next_due_at from the committed locked row, not from the
+ * stale snapshot visible before the lock holder commits.
+ */
+test('updateSchedule takes the row lock and computes next_due_at from the locked row (issue #2302)', function () {
+    $this->actingAs($this->user);
+
+    config(['database.connections.pgsql_race' => config('database.connections.pgsql')]);
+    DB::purge('pgsql_race');
+    $side = DB::connection('pgsql_race');
+
+    $holder = null;
+    $unitId = null;
+    $scheduleId = null;
+
+    $holderCode = <<<'PHP'
+$pdo = new PDO(
+    sprintf('pgsql:host=%s;port=%s;dbname=%s', $argv[1], $argv[2], $argv[3]),
+    $argv[4],
+    $argv[5],
+    [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION],
+);
+$pdo->beginTransaction();
+$pdo->prepare('select id from maintenance_schedules where id = ? for update')->execute([$argv[6]]);
+$pdo->prepare('update maintenance_schedules set created_at = ?, next_due_at = ?, updated_at = now() where id = ?')
+    ->execute([$argv[7], $argv[8], $argv[6]]);
+echo "locked\n";
+flush();
+usleep(1_500_000);
+$pdo->commit();
+PHP;
+
+    try {
+        $unitId = $side->table('units')->insertGetId([
+            'name' => 'Race Maintenance Unit',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        DB::table('user_units')->insert([
+            'user_id' => $this->user->id,
+            'unit_id' => $unitId,
+            'role' => 'staff',
+            'is_primary' => false,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $scheduleId = $side->table('maintenance_schedules')->insertGetId([
+            'unit_id' => $unitId,
+            'title' => 'Race schedule',
+            'frequency' => 'monthly',
+            'recurrence_interval' => 1,
+            'next_due_at' => '2026-01-05 10:00:00',
+            'created_at' => '2026-01-05 10:00:00',
+            'updated_at' => '2026-01-05 10:00:00',
+        ]);
+
+        $this->travelTo(Carbon::parse('2026-06-15 10:00:00'));
+
+        $connection = config('database.connections.pgsql');
+
+        $holder = new Process([
+            PHP_BINARY,
+            '-r',
+            $holderCode,
+            (string) $connection['host'],
+            (string) $connection['port'],
+            (string) $connection['database'],
+            (string) $connection['username'],
+            (string) $connection['password'],
+            (string) $scheduleId,
+            '2026-01-20 10:00:00',
+            '2026-07-20 03:00:00',
+        ], base_path());
+        $holder->setTimeout(30);
+        $holder->start();
+
+        $deadline = microtime(true) + 10;
+        while (microtime(true) < $deadline && ! str_contains($holder->getOutput(), 'locked')) {
+            if (! $holder->isRunning()) {
+                break;
+            }
+            usleep(20_000);
+        }
+
+        $this->assertStringContainsString(
+            'locked',
+            $holder->getOutput(),
+            'The concurrent writer never took the schedule row lock: '.$holder->getErrorOutput(),
+        );
+
+        Livewire::test('maintenance.index')
+            ->set('editingId', $scheduleId)
+            ->set('title', 'Race schedule renamed')
+            ->set('frequency', 'monthly')
+            ->set('recurrenceInterval', 2)
+            ->set('unitId', $unitId)
+            ->call('updateSchedule')
+            ->assertHasNoErrors();
+
+        $holderExitCode = $holder->wait();
+        $this->assertSame(0, $holderExitCode, 'The concurrent writer failed: '.$holder->getErrorOutput());
+
+        $schedule = MaintenanceSchedule::query()->findOrFail($scheduleId);
+        expect($schedule->title)->toBe('Race schedule renamed')
+            ->and($schedule->recurrence_interval)->toBe(2)
+            // Two months from 2026-06-15 is August; the anchor day must come
+            // from the locked row (20), not the stale pre-commit snapshot (5).
+            ->and($schedule->next_due_at?->toDateTimeString())->toBe('2026-08-20 10:00:00');
+    } finally {
+        $holder?->stop(1);
+
+        // Release this test's wrapping transaction before side cleanup: the
+        // committed side rows are invisible to the transaction-only cleanup.
+        while (DB::transactionLevel() > 0) {
+            DB::rollBack();
+        }
+
+        if ($scheduleId !== null) {
+            $side->table('maintenance_schedules')->where('id', $scheduleId)->delete();
+        }
+
+        if ($unitId !== null) {
+            $side->table('units')->where('id', $unitId)->delete();
+        }
+
+        DB::purge('pgsql_race');
+    }
 });

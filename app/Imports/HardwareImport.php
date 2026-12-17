@@ -6,6 +6,7 @@ use App\Exports\Concerns\FormatsJalaliDates;
 use App\Models\Hardware;
 use App\Models\Person;
 use App\Services\HardwareBulkAuditWriter;
+use App\Services\HardwareWriteService;
 use App\Support\BooleanTokenParser;
 use App\Support\HardwareAuditChange;
 use App\Support\HardwareRules;
@@ -273,6 +274,8 @@ class HardwareImport extends AbstractImportPipeline implements ToCollection, Wit
 
                 return;
             }
+
+            $this->captureOptimisticSnapshot($rowNumber, $existing['record']);
 
             $changes = $this->detectChanges($existing['record'], $data);
 
@@ -587,6 +590,35 @@ class HardwareImport extends AbstractImportPipeline implements ToCollection, Wit
         }
     }
 
+    protected function snapshotModelClass(): string
+    {
+        return Hardware::class;
+    }
+
+    /**
+     * #2311: `hardwares` has no unique index on the compare key (`pc_name` /
+     * `mac`), so a concurrent INSERT of a new matching row is invisible to a
+     * `FOR UPDATE` on the ids the preview matched. The confirm locks the table
+     * before its fresh lookup — see AbstractImportPipeline::lockMatchingTables().
+     *
+     * @return list<string>
+     */
+    protected function matchLockTables(): array
+    {
+        return ['hardwares'];
+    }
+
+    /**
+     * #2311: `existingPersons` is a scope/lookup index, not a match index, but
+     * it is filled by the same `loadExistingRecords()` call; a person deleted
+     * between the preview-time load and the confirm re-read must not survive
+     * in it (the FK would abort the whole sheet at flush).
+     */
+    protected function resetEntityRecordIndexes(): void
+    {
+        $this->existingPersons = [];
+    }
+
     /**
      * @return list<string>
      */
@@ -779,6 +811,43 @@ class HardwareImport extends AbstractImportPipeline implements ToCollection, Wit
         }
 
         $this->pendingCreates = array_values($kept);
+    }
+
+    /**
+     * #2274: bulk writes bypass models and previously wrote `hardwares.n_code`
+     * with no row lock, leaving the whole queued job open to a TOCTOU with
+     * PersonService::delete(). Lock every touched existing hardware row first
+     * (ascending id), then every referenced person row in sorted n_code order
+     * and re-check existence + scope — the same order and helper the single-row
+     * write paths use, so the sheet cannot create orphan hardware.
+     */
+    protected function beforeFlushWrites(): void
+    {
+        $writeService = app(HardwareWriteService::class);
+        $hardwareIds = [];
+        $nCodes = [];
+
+        foreach ($this->pendingCreates as $item) {
+            /** @var array<string, mixed> $data */
+            $data = $item['data'];
+            $nCode = $data['n_code'] ?? null;
+            if (is_string($nCode) && $nCode !== '') {
+                $nCodes[] = $nCode;
+            }
+        }
+
+        foreach ($this->pendingUpdates as $item) {
+            /** @var array<string, mixed> $data */
+            $data = $item['data'];
+            $hardwareIds[] = (int) $item['id'];
+            $nCode = $data['n_code'] ?? null;
+            if (is_string($nCode) && $nCode !== '') {
+                $nCodes[] = $nCode;
+            }
+        }
+
+        $writeService->lockHardwareRows($hardwareIds);
+        $writeService->lockAccessiblePersons($nCodes, $this->accessibleUnitIds);
     }
 
     /**

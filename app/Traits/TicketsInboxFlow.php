@@ -356,6 +356,20 @@ trait TicketsInboxFlow
                 return;
             }
 
+            // #2307: the destination changed between validation and the locked
+            // re-check inside the transition transaction.
+            if ($transition->has(TicketTransitionFailure::MissingTargetUnit)) {
+                $this->dispatch('swal', ['title' => TicketTargetUnit::MISSING_REFUSAL, 'icon' => 'error']);
+
+                return;
+            }
+
+            if ($transition->has(TicketTransitionFailure::IneligibleTarget)) {
+                $this->dispatch('swal', ['title' => TicketTargetUnit::INELIGIBLE_REFUSAL, 'icon' => 'error']);
+
+                return;
+            }
+
             $this->dispatch('swal', ['title' => 'تیکت بسته قابل ارجاع مجدد نیست.', 'icon' => 'error']);
 
             return;
@@ -621,6 +635,12 @@ trait TicketsInboxFlow
             if (! $transition->ok) {
                 if ($transition->has(TicketTransitionFailure::Missing)) {
                     $this->addError('completionNote', 'تیکت یافت نشد.');
+                } elseif ($transition->has(TicketTransitionFailure::MissingTargetUnit)) {
+                    // #2307: destination changed between validation and the
+                    // locked re-check inside the transition transaction.
+                    $this->addError('completionNote', TicketTargetUnit::MISSING_REFUSAL);
+                } elseif ($transition->has(TicketTransitionFailure::IneligibleTarget)) {
+                    $this->addError('completionNote', TicketTargetUnit::INELIGIBLE_REFUSAL);
                 } else {
                     $this->addError('completionNote', 'تیکت بسته را نمی‌توان مجدداً ارجاع داد یا مختومه کرد.');
                 }

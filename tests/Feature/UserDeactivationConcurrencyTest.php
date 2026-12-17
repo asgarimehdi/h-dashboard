@@ -371,7 +371,7 @@ class UserDeactivationConcurrencyTest extends TestCase
     }
 
     /**
-     * @return array{unit: Unit, actor: User, target: User, plain: string, tokenId: int, adminRoleId: int, permissionIds: list<int>, emptyLookupTables: list<string>}
+     * @return array{unit: Unit, actor: User, target: User, plain: string, tokenId: int, adminRoleId: int, adminRoleCreated: bool, permissionIds: list<int>, emptyLookupTables: list<string>}
      */
     private function createFixture(): array
     {
@@ -396,13 +396,14 @@ class UserDeactivationConcurrencyTest extends TestCase
             'plain' => $new->plainTextToken,
             'tokenId' => (int) $new->accessToken->id,
             'adminRoleId' => $world['adminRoleId'],
+            'adminRoleCreated' => $world['adminRoleCreated'],
             'permissionIds' => $world['permissionIds'],
             'emptyLookupTables' => $world['emptyLookupTables'],
         ];
     }
 
     /**
-     * @return array{unit: Unit, adminRoleId: int, permissionIds: list<int>, emptyLookupTables: list<string>}
+     * @return array{unit: Unit, adminRoleId: int, adminRoleCreated: bool, permissionIds: list<int>, emptyLookupTables: list<string>}
      */
     private function createWorld(): array
     {
@@ -439,6 +440,7 @@ class UserDeactivationConcurrencyTest extends TestCase
         return [
             'unit' => Unit::factory()->create(),
             'adminRoleId' => (int) $adminRole->id,
+            'adminRoleCreated' => $adminRole->wasRecentlyCreated,
             'permissionIds' => $permissionIds,
             'emptyLookupTables' => $emptyLookupTables,
         ];
@@ -800,20 +802,21 @@ PHP;
     }
 
     /**
-     * @param  array{unit: Unit, actor: User, target: User, plain: string, tokenId: int, adminRoleId: int, permissionIds: list<int>, emptyLookupTables: list<string>}  $fixture
+     * @param  array{unit: Unit, actor: User, target: User, plain: string, tokenId: int, adminRoleId: int, adminRoleCreated: bool, permissionIds: list<int>, emptyLookupTables: list<string>}  $fixture
      */
     private function cleanUp(array $fixture): void
     {
         $this->cleanUpWorld([
             'unit' => $fixture['unit'],
             'adminRoleId' => $fixture['adminRoleId'],
+            'adminRoleCreated' => $fixture['adminRoleCreated'],
             'permissionIds' => $fixture['permissionIds'],
             'emptyLookupTables' => $fixture['emptyLookupTables'],
         ], [$fixture['actor'], $fixture['target']]);
     }
 
     /**
-     * @param  array{unit: Unit, adminRoleId: int, permissionIds: list<int>, emptyLookupTables: list<string>}  $world
+     * @param  array{unit: Unit, adminRoleId: int, adminRoleCreated: bool, permissionIds: list<int>, emptyLookupTables: list<string>}  $world
      * @param  list<User>  $users
      */
     private function cleanUpWorld(array $world, array $users): void
@@ -844,6 +847,12 @@ PHP;
             DB::table('role_has_permissions')->where('permission_id', $permissionId)->delete();
             DB::table('model_has_permissions')->where('permission_id', $permissionId)->delete();
             DB::table('permissions')->where('id', $permissionId)->delete();
+        }
+
+        if ($world['adminRoleCreated']) {
+            DB::table('role_has_permissions')->where('role_id', $world['adminRoleId'])->delete();
+            DB::table('model_has_roles')->where('role_id', $world['adminRoleId'])->delete();
+            DB::table('roles')->where('id', $world['adminRoleId'])->delete();
         }
 
         foreach ($world['emptyLookupTables'] as $table) {

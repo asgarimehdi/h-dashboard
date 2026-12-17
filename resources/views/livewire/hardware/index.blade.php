@@ -26,6 +26,18 @@ return new class extends Component
     use Toast;
     use WithPagination;
 
+    /**
+     * Issue #2288 (#2265 audit, finding 1): the route gate
+     * (`role_or_permission:manage_hardware`) runs once on the page load and
+     * never on `/livewire/update`, so the read/render path had no
+     * re-authorization after a mid-session revoke. `boot()` runs on mount AND
+     * hydrate, before every public method and render.
+     */
+    public function boot(): void
+    {
+        $this->authorize('manage_hardware');
+    }
+
     public string $search = '';
 
     public int $perPage = 20;
@@ -285,7 +297,7 @@ return new class extends Component
         ]);
     }
 
-    /** @var array<string, string> $toggleFilterAllowlist Explicit allowlist of client-supplied property names. */
+    /** @var list<string> Explicit allowlist of client-supplied property names. */
     private const TOGGLE_FILTER_ALLOWLIST = [
         'filterType',
         'filterOs',
@@ -359,19 +371,26 @@ return new class extends Component
 
         $this->validate(HardwareRules::webRules($accessibleIds));
 
-        $person = Person::where('n_code', $this->n_code)->firstOrFail();
-
-        if (! in_array($person->u_id, $accessibleIds)) {
-            $this->error('شما به این پرسنل دسترسی ندارید.', position: 'toast-bottom');
+        // #2274: the write path locks the person row and re-checks existence
+        // and scope inside the transaction. The validation above is a
+        // snapshot; a concurrent person delete/transfer must not leave an
+        // orphan or out-of-scope hardware row behind.
+        try {
+            app(\App\Services\HardwareWriteService::class)->create($this->only([
+                'n_code', 'pc_name', 'type', 'os', 'ip_valid', 'ip_local', 'mac',
+                'net_type', 'switch', 'port', 'shutdown', 'vlan', 'motherboard',
+                'cpu', 'ram', 'hdd', 'comments', 'mark', 'clean_at',
+            ]), $accessibleIds);
+        } catch (\App\Exceptions\HardwareWriteException $e) {
+            $this->error(
+                $e->reason === \App\Exceptions\HardwareWriteException::PERSON_MISSING
+                    ? 'این پرسنل دیگر وجود ندارد.'
+                    : 'شما به این پرسنل دسترسی ندارید.',
+                position: 'toast-bottom'
+            );
 
             return;
         }
-
-        Hardware::create($this->only([
-            'n_code', 'pc_name', 'type', 'os', 'ip_valid', 'ip_local', 'mac',
-            'net_type', 'switch', 'port', 'shutdown', 'vlan', 'motherboard',
-            'cpu', 'ram', 'hdd', 'comments', 'mark', 'clean_at',
-        ]));
 
         $this->success("سخت افزار {$this->pc_name} ایجاد شد", 'با موفقیت', position: 'toast-bottom');
         $this->cancelEdit();
@@ -440,11 +459,24 @@ return new class extends Component
             return;
         }
 
-        $hw->update($this->only([
-            'n_code', 'pc_name', 'type', 'os', 'ip_valid', 'ip_local', 'mac',
-            'net_type', 'switch', 'port', 'shutdown', 'vlan', 'motherboard',
-            'cpu', 'ram', 'hdd', 'comments', 'mark', 'clean_at',
-        ]));
+        // #2274: lock and re-check both the current and destination person
+        // under the transaction; the checks above remain the fast path.
+        try {
+            app(\App\Services\HardwareWriteService::class)->update($hw, $this->only([
+                'n_code', 'pc_name', 'type', 'os', 'ip_valid', 'ip_local', 'mac',
+                'net_type', 'switch', 'port', 'shutdown', 'vlan', 'motherboard',
+                'cpu', 'ram', 'hdd', 'comments', 'mark', 'clean_at',
+            ]), $accessibleIds);
+        } catch (\App\Exceptions\HardwareWriteException $e) {
+            $this->error(
+                $e->forCurrentPerson || $e->reason === \App\Exceptions\HardwareWriteException::HARDWARE_MISSING
+                    ? 'شما به این سخت‌افزار دسترسی ندارید.'
+                    : 'شما به این پرسنل دسترسی ندارید.',
+                position: 'toast-bottom'
+            );
+
+            return;
+        }
 
         $this->success("سخت افزار {$this->pc_name} بروزرسانی شد", 'با موفقیت', position: 'toast-bottom');
         $this->cancelEdit();
@@ -517,38 +549,6 @@ return new class extends Component
         }
 
         $accessibleIds = $this->accessibleUnitIds();
-        // #1026/#1675: load the rows, not just the ids — the pre-update `mark`
-        // is the audit diff's `old`, exactly like HardwareController::bulkMark().
-        $hardwares = Hardware::whereIn('id', $selectedIds)
-            ->whereHas('person', fn ($q) => $q->whereIn('u_id', $accessibleIds))
-            ->get();
-
-        if ($hardwares->isEmpty()) {
-            $this->error('هیچ ردیفی در محدوده دسترسی شما نیست.', position: 'toast-bottom');
-
-            return;
-        }
-
-        // #1973: refuse the WHOLE request when any distinct submitted id is not
-        // in the accessible subset — the API twin returns 403 here. Refusing
-        // (not acting on the subset) makes a partial bulk delete impossible and
-        // keeps `$this->selected` intact so the operator can correct it.
-        // #1670: compare against the DISTINCT count, so a retried `[5, 5]` is
-        // not treated as inaccessible.
-        if ($hardwares->count() !== count($selectedIds)) {
-            $this->error('برخی از دستگاه‌های انتخاب شده در محدوده دسترسی شما نیستند.', position: 'toast-bottom');
-
-            return;
-        }
-
-        $scopedIds = $hardwares->pluck('id')->all();
-
-        // #1670: the writer inserts one row per model it is handed (an empty diff
-        // still lands as `changes = null`), so rows already at the target value
-        // must be filtered out before the mass update.
-        $auditTargets = $hardwares
-            ->filter(fn (Hardware $hw): bool => $hw->mark !== $value)
-            ->values();
 
         // A query-builder update fires no model events, so the observer cannot
         // double-audit these rows; the window is kept for structural parity with
@@ -556,10 +556,51 @@ return new class extends Component
         // silently double-audit.
         request()->attributes->set('suppress_audit', true);
         try {
+            // #2303 (F-09): the preload, scope check and audit diff run under
+            // the target row lock inside the transaction. Loading the rows
+            // outside it left a stale snapshot: a concurrent mark flip was
+            // overwritten with no audit row for the real change, and a person
+            // moved out of scope between preload and write still got updated.
+            //
             // #1744: the mass update and its audit rows are one atomic unit — a
             // failed audit insert rolls the update back. Order stays write →
             // audit (#1675/#1362).
-            \Illuminate\Support\Facades\DB::transaction(function () use ($scopedIds, $value, $auditTargets): void {
+            $refusal = \Illuminate\Support\Facades\DB::transaction(function () use ($selectedIds, $accessibleIds, $value): ?string {
+                // #1026/#1675: load the rows, not just the ids — the pre-update
+                // `mark` is the audit diff's `old`, exactly like
+                // HardwareController::bulkMark(). The join locks the `persons`
+                // rows too, so a concurrent unit transfer cannot move a target
+                // out of scope mid-transaction.
+                $hardwares = Hardware::join('persons', 'hardwares.n_code', '=', 'persons.n_code')
+                    ->whereIn('hardwares.id', $selectedIds)
+                    ->whereIn('persons.u_id', $accessibleIds)
+                    ->select('hardwares.*')
+                    ->lockForUpdate()
+                    ->get();
+
+                if ($hardwares->isEmpty()) {
+                    return 'empty';
+                }
+
+                // #1973: refuse the WHOLE request when any distinct submitted id is not
+                // in the accessible subset — the API twin returns 403 here. Refusing
+                // (not acting on the subset) makes a partial bulk delete impossible and
+                // keeps `$this->selected` intact so the operator can correct it.
+                // #1670: compare against the DISTINCT count, so a retried `[5, 5]` is
+                // not treated as inaccessible.
+                if ($hardwares->count() !== count($selectedIds)) {
+                    return 'partial';
+                }
+
+                $scopedIds = $hardwares->pluck('id')->all();
+
+                // #1670: the writer inserts one row per model it is handed (an empty diff
+                // still lands as `changes = null`), so rows already at the target value
+                // must be filtered out before the mass update.
+                $auditTargets = $hardwares
+                    ->filter(fn (Hardware $hw): bool => $hw->mark !== $value)
+                    ->values();
+
                 Hardware::whereIn('id', $scopedIds)->update(['mark' => $value]);
 
                 // #1675/#1362: written only AFTER the update succeeds, and only for rows
@@ -574,9 +615,23 @@ return new class extends Component
                         ],
                     );
                 }
+
+                return null;
             });
         } finally {
             request()->attributes->remove('suppress_audit');
+        }
+
+        if ($refusal === 'empty') {
+            $this->error('هیچ ردیفی در محدوده دسترسی شما نیست.', position: 'toast-bottom');
+
+            return;
+        }
+
+        if ($refusal === 'partial') {
+            $this->error('برخی از دستگاه‌های انتخاب شده در محدوده دسترسی شما نیستند.', position: 'toast-bottom');
+
+            return;
         }
 
         // After the commit, synchronously — not inside the transaction and not
@@ -665,24 +720,6 @@ return new class extends Component
         }
 
         $accessibleIds = $this->accessibleUnitIds();
-        $hardwares = Hardware::whereIn('id', $selectedIds)
-            ->whereHas('person', fn ($q) => $q->whereIn('u_id', $accessibleIds))
-            ->get();
-
-        if ($hardwares->isEmpty()) {
-            $this->error('هیچ ردیفی در محدوده دسترسی شما نیست.', position: 'toast-bottom');
-
-            return;
-        }
-
-        // #1973: a partial delete reported as complete must be impossible.
-        if ($hardwares->count() !== count($selectedIds)) {
-            $this->error('برخی از دستگاه‌های انتخاب شده در محدوده دسترسی شما نیستند.', position: 'toast-bottom');
-
-            return;
-        }
-
-        $scopedIds = $hardwares->pluck('id')->all();
 
         // #1026: a mass delete fires no model `deleting` event, so the audit must
         // be written manually — but only AFTER the delete succeeds to avoid
@@ -692,10 +729,32 @@ return new class extends Component
         // mirrors HardwareController::bulkDelete().
         request()->attributes->set('suppress_audit', true);
         try {
+            // #2303 (F-09): preload, scope check and deletion snapshot are all
+            // read under the row lock inside the transaction, so a concurrent
+            // update cannot interleave between the snapshot and the delete.
+            //
             // #1744: the mass delete and its audit rows are one atomic unit — a
             // failed audit insert rolls the delete back. Order stays delete →
             // audit (#1362).
-            \Illuminate\Support\Facades\DB::transaction(function () use ($scopedIds, $hardwares): void {
+            $refusal = \Illuminate\Support\Facades\DB::transaction(function () use ($selectedIds, $accessibleIds): ?string {
+                $hardwares = Hardware::join('persons', 'hardwares.n_code', '=', 'persons.n_code')
+                    ->whereIn('hardwares.id', $selectedIds)
+                    ->whereIn('persons.u_id', $accessibleIds)
+                    ->select('hardwares.*')
+                    ->lockForUpdate()
+                    ->get();
+
+                if ($hardwares->isEmpty()) {
+                    return 'empty';
+                }
+
+                // #1973: a partial delete reported as complete must be impossible.
+                if ($hardwares->count() !== count($selectedIds)) {
+                    return 'partial';
+                }
+
+                $scopedIds = $hardwares->pluck('id')->all();
+
                 $count = Hardware::whereIn('id', $scopedIds)->delete();
 
                 // #1026: a mass delete fires no model `deleting` event, so the audit must
@@ -709,9 +768,23 @@ return new class extends Component
                         fn (Hardware $hw) => HardwareAuditChange::deletionSnapshot($hw),
                     );
                 }
+
+                return null;
             });
         } finally {
             request()->attributes->remove('suppress_audit');
+        }
+
+        if ($refusal === 'empty') {
+            $this->error('هیچ ردیفی در محدوده دسترسی شما نیست.', position: 'toast-bottom');
+
+            return;
+        }
+
+        if ($refusal === 'partial') {
+            $this->error('برخی از دستگاه‌های انتخاب شده در محدوده دسترسی شما نیستند.', position: 'toast-bottom');
+
+            return;
         }
 
         // #1026: parity with the API path — the stats cache must see a web bulk

@@ -6,14 +6,16 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\UnitScopedRequest;
 use App\Http\Resources\TicketActorResource;
 use App\Http\Resources\TicketCommentResource;
-use App\Jobs\SendNotificationJob;
 use App\Models\Ticket;
 use App\Models\TicketComment;
 use App\Models\TicketCommentReaction;
 use App\Models\User;
 use App\Rules\PerPage;
 use App\Rules\StrictInteger;
+use App\Services\NotificationService;
+use App\Services\TicketTransitionService;
 use App\Support\ActorLabel;
+use Dedoc\Scramble\Attributes\QueryParameter;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\DB;
 
@@ -26,15 +28,16 @@ class TicketCommentController extends Controller
      * 11 characters (`@` + a 10-digit n_code, `\w+` stops at the next
      * non-word character so no separator is needed), so ONE maximum-length
      * comment fits 909 distinct handles — measured, not estimated. Without a
-     * bound that becomes 909 `IN` values and 909 queued `SendNotificationJob`s
+     * bound that becomes 909 `IN` values and 909 notification rows written in the same transaction
      * from a single request on a route gated only by `create_ticket`, which
      * the lowest role holds.
      *
      * The cap is applied to the MATCHED HANDLES, before the database lookup,
      * not to the notifications actually created: the amplification is the
-     * 909-element `whereIn` plus one job per match, and unmatched handles are
-     * the majority of any spam attempt, so counting only the recipients that
-     * resolved would let unknown names consume the whole quota.
+     * 909-element `whereIn` plus one notification row per match written in
+     * the same transaction, and unmatched handles are the majority of any spam
+     * attempt, so counting only the recipients that resolved would let unknown
+     * names consume the whole quota.
      */
     public const MAX_MENTIONS = 20;
 
@@ -72,6 +75,7 @@ class TicketCommentController extends Controller
     /**
      * List comments for a ticket.
      */
+    #[QueryParameter('per_page', type: 'integer', description: 'Number of results per page (1-100). Defaults to 20.', default: 20, infer: false)]
     public function index(UnitScopedRequest $request, Ticket $ticket): JsonResponse
     {
         $accessibleIds = $request->accessibleIds();
@@ -84,7 +88,9 @@ class TicketCommentController extends Controller
         $threaded = $request->boolean('threaded');
         // Issue #894: see UnitController::index(). 422 instead of a silent one-sided
         // clamp; `min()` kept as defence in depth.
-        $request->validate(['per_page' => ['sometimes', new PerPage(100)]]);
+        // #2293: strict T4 contract — booleans/floats/decimal/exponent strings
+        // and arrays are a 422, not a silent fallback or clamp.
+        $request->validate(['per_page' => ['sometimes', new StrictInteger, new PerPage(100)]]);
         $perPage = min($request->integer('per_page', 20), 100);
 
         // #2144: root and reply authors use the same ActorLabel eager load, so
@@ -106,8 +112,18 @@ class TicketCommentController extends Controller
             $comments = $query->paginate($perPage);
         }
 
+        // #2293: T4 envelope — keep filters/window (`threaded`, `per_page`) in
+        // the generated links so following one cannot reset the page size.
+        $comments->withQueryString();
+
         return response()->json([
             'data' => TicketCommentResource::collection($comments->items()),
+            'links' => [
+                'first' => $comments->url(1),
+                'last' => $comments->url($comments->lastPage()),
+                'prev' => $comments->previousPageUrl(),
+                'next' => $comments->nextPageUrl(),
+            ],
             'meta' => [
                 'current_page' => $comments->currentPage(),
                 'last_page' => $comments->lastPage(),
@@ -137,48 +153,78 @@ class TicketCommentController extends Controller
             'parent_id' => ['bail', 'nullable', new StrictInteger, 'exists:ticket_comments,id'],
         ]);
 
-        // If parent_id provided, verify it belongs to same ticket
-        if ($validated['parent_id'] ?? null) {
-            $parent = TicketComment::find($validated['parent_id']);
-            if (! $parent || $parent->ticket_id !== $ticket->id) {
-                return response()->json(['message' => 'Invalid parent comment.'], 422);
-            }
-            // Limit thread depth to 3
-            $depth = $this->getThreadDepth($parent);
-            if ($depth >= 3) {
-                return response()->json(['message' => 'Maximum thread depth reached (3).'], 422);
-            }
-        }
-
-        // Process @mentions and markdown
         $bodyHtml = $this->processMarkdown($validated['body']);
         $mentions = $this->extractMentions($validated['body'], $accessibleIds);
+        $parentId = isset($validated['parent_id']) ? (int) $validated['parent_id'] : null;
+        $user = $request->user();
 
-        $comment = TicketComment::create([
-            'ticket_id' => $ticket->id,
-            'user_id' => $request->user()->id,
-            'parent_id' => $validated['parent_id'] ?? null,
-            'body' => $validated['body'],
-            'body_html' => $bodyHtml,
-            'is_system' => false,
-        ]);
-
-        // Notify mentioned users
-        if (! empty($mentions)) {
-            $this->notifyMentions($mentions, $comment, $request->user());
-        }
-
-        // Notify parent comment author (if reply)
-        if ($comment->parent_id) {
-            $parentComment = TicketComment::find($comment->parent_id);
-            if ($parentComment && $parentComment->user_id !== $request->user()->id) {
-                $this->notifyReply($parentComment, $comment, $request->user());
+        /** @var array{status: int, message: string}|TicketComment $result */
+        $result = DB::transaction(function () use ($ticket, $validated, $bodyHtml, $mentions, $parentId, $user): array|TicketComment {
+            // #2284: the closed-ticket lock every ticket/attachment write
+            // carries (#929/#1633/#2140) applies to comments too. The guard,
+            // the insert and its notifications share one transaction on the
+            // locked ticket row, so a concurrent complete() or reject() cannot
+            // slip between the check and the write.
+            $failure = $this->lockedClosedTicketFailure($ticket);
+            if ($failure !== null) {
+                return [
+                    'status' => 422,
+                    'message' => $failure === 'missing'
+                        ? 'Ticket no longer exists.'
+                        : 'Closed tickets cannot be edited.',
+                ];
             }
+
+            $parent = null;
+
+            if ($parentId !== null) {
+                // #2305: read the parent under `FOR UPDATE` inside the same
+                // transaction as the insert. A concurrent `deleteWithReplies()`
+                // serializes on this row; once it commits, `lockActive()`
+                // returns null (the soft-delete re-check under READ COMMITTED)
+                // and no live orphan reply is created beneath a trashed parent.
+                $parent = TicketComment::lockActive($parentId);
+                if (! $parent || $parent->ticket_id !== $ticket->id) {
+                    return ['status' => 422, 'message' => 'Invalid parent comment.'];
+                }
+
+                // Limit thread depth to 3 (parent chain is stable under the lock)
+                if ($this->getThreadDepth($parent) >= 3) {
+                    return ['status' => 422, 'message' => 'Maximum thread depth reached (3).'];
+                }
+            }
+
+            $comment = TicketComment::create([
+                'ticket_id' => $ticket->id,
+                'user_id' => $user->id,
+                'parent_id' => $parentId,
+                'body' => $validated['body'],
+                'body_html' => $bodyHtml,
+                'is_system' => false,
+            ]);
+
+            // #2305: comment and its notifications are one atomic unit —
+            // a notification failure rolls the comment back. Notification
+            // cache invalidation is deferred to afterCommit by
+            // NotificationService::send().
+            if (! empty($mentions)) {
+                $this->notifyMentions($mentions, $comment, $user);
+            }
+
+            if ($parent && $parent->user_id !== $user->id) {
+                $this->notifyReply($parent, $comment, $user);
+            }
+
+            return $comment;
+        });
+
+        if (is_array($result)) {
+            return response()->json(['message' => $result['message']], 422);
         }
 
         return response()->json([
             'success' => true,
-            'data' => new TicketCommentResource($comment->load([
+            'data' => new TicketCommentResource($result->load([
                 'user' => fn ($q) => ActorLabel::eagerLoadActor($q),
                 'reactions',
             ])),
@@ -219,22 +265,62 @@ class TicketCommentController extends Controller
             return response()->json(['message' => 'Comment not accessible.'], 403);
         }
 
-        if (! $comment->canBeEditedBy($request->user())) {
-            return response()->json(['message' => 'Cannot edit this comment.'], 403);
+        /** @var array{status: int, message: string}|TicketComment $result */
+        $result = DB::transaction(function () use ($request, $ticket, $comment, $accessibleIds): array|TicketComment {
+            // #2284: closed tickets reject comment edits before the author
+            // window is even considered — the guard, the row lock and the
+            // write are one transaction.
+            $failure = $this->lockedClosedTicketFailure($ticket);
+            if ($failure !== null) {
+                return [
+                    'status' => 422,
+                    'message' => $failure === 'missing'
+                        ? 'Ticket no longer exists.'
+                        : 'Closed tickets cannot be edited.',
+                ];
+            }
+
+            // #2305: re-read under the row lock; a concurrent soft-delete
+            // committed while we waited makes the row disappear instead of
+            // letting the update land on a trashed comment.
+            $locked = TicketComment::lockActive((int) $comment->id);
+
+            if (! $locked || $locked->ticket_id !== $ticket->id || ! in_array($ticket->unit_id, $accessibleIds)) {
+                return ['status' => 404, 'message' => 'Comment not accessible.'];
+            }
+
+            $user = $request->user();
+            if (! $locked->canBeEditedBy($user)) {
+                return ['status' => 403, 'message' => 'Cannot edit this comment.'];
+            }
+
+            $validated = $request->validate([
+                'body' => 'required|string|max:10000',
+            ]);
+
+            $locked->update([
+                'body' => $validated['body'],
+                'body_html' => $this->processMarkdown($validated['body']),
+            ]);
+
+            return $locked;
+        });
+
+        if (is_array($result)) {
+            if ($result['status'] === 404) {
+                return response()->json(['message' => $result['message']], 404);
+            }
+
+            if ($result['status'] === 422) {
+                return response()->json(['message' => $result['message']], 422);
+            }
+
+            return response()->json(['message' => $result['message']], 403);
         }
-
-        $validated = $request->validate([
-            'body' => 'required|string|max:10000',
-        ]);
-
-        $comment->update([
-            'body' => $validated['body'],
-            'body_html' => $this->processMarkdown($validated['body']),
-        ]);
 
         return response()->json([
             'success' => true,
-            'data' => new TicketCommentResource($comment->fresh()->load([
+            'data' => new TicketCommentResource($result->fresh()->load([
                 'user' => fn ($q) => ActorLabel::eagerLoadActor($q),
                 'reactions',
             ])),
@@ -252,17 +338,48 @@ class TicketCommentController extends Controller
             return response()->json(['message' => 'Comment not accessible.'], 403);
         }
 
-        if (! $comment->canBeDeletedBy($request->user())) {
-            return response()->json(['message' => 'Cannot delete this comment.'], 403);
-        }
+        // #2284: deleting a comment (and its subtree) is a write on the ticket
+        // and must honour the same locked closed-ticket guard (#929/#1633).
+        $failure = null;
+        $forbidden = false;
 
-        $comment->deleteWithReplies();
+        $deleted = DB::transaction(function () use ($ticket, $comment, $request, &$failure, &$forbidden): bool {
+            $failure = $this->lockedClosedTicketFailure($ticket);
+
+            if ($failure !== null) {
+                return false;
+            }
+
+            if (! $comment->canBeDeletedBy($request->user())) {
+                $forbidden = true;
+
+                return false;
+            }
+
+            $comment->deleteWithReplies();
+
+            return true;
+        });
+
+        if (! $deleted) {
+            if ($forbidden) {
+                return response()->json(['message' => 'Cannot delete this comment.'], 403);
+            }
+
+            return response()->json([
+                'message' => $failure === 'missing'
+                    ? 'Ticket no longer exists.'
+                    : 'Closed tickets cannot be edited.',
+            ], 422);
+        }
 
         return response()->json(['success' => true]);
     }
 
     /**
      * Add a reaction to a comment.
+     *
+     * @response array{success: true, data: TicketCommentReaction}
      */
     public function react(UnitScopedRequest $request, Ticket $ticket, TicketComment $comment): JsonResponse
     {
@@ -276,20 +393,51 @@ class TicketCommentController extends Controller
             'reaction' => 'required|string|in:+1,-1,heart,tada,rocket,eyes',
         ]);
 
-        $reaction = TicketCommentReaction::firstOrCreate([
-            'comment_id' => $comment->id,
-            'user_id' => $request->user()->id,
-            'reaction' => $validated['reaction'],
-        ]);
+        $user = $request->user();
 
-        // Notify comment author (batched - could be improved with a job)
-        if ($comment->user_id !== $request->user()->id) {
-            $this->notifyReaction($comment, $request->user(), $validated['reaction']);
+        /** @var array{status: int, message: string}|TicketCommentReaction $result */
+        $result = DB::transaction(function () use ($ticket, $comment, $accessibleIds, $validated, $user): array|TicketCommentReaction {
+            // #2284: a reaction is a write on the ticket — same locked closed guard.
+            $failure = $this->lockedClosedTicketFailure($ticket);
+            if ($failure !== null) {
+                return [
+                    'status' => 422,
+                    'message' => $failure === 'missing'
+                        ? 'Ticket no longer exists.'
+                        : 'Closed tickets cannot be edited.',
+                ];
+            }
+
+            $locked = TicketComment::lockActive((int) $comment->id);
+
+            if (! $locked || $locked->ticket_id !== $ticket->id || ! in_array($ticket->unit_id, $accessibleIds)) {
+                return ['status' => 404, 'message' => 'Comment not accessible.'];
+            }
+
+            $reaction = TicketCommentReaction::firstOrCreate([
+                'comment_id' => $locked->id,
+                'user_id' => $user->id,
+                'reaction' => $validated['reaction'],
+            ]);
+
+            if ($locked->user_id !== $user->id) {
+                $this->notifyReaction($locked, $user, $validated['reaction']);
+            }
+
+            return $reaction;
+        });
+
+        if (is_array($result)) {
+            if ($result['status'] === 404) {
+                return response()->json(['message' => $result['message']], 404);
+            }
+
+            return response()->json(['message' => $result['message']], 422);
         }
 
         return response()->json([
             'success' => true,
-            'data' => $reaction,
+            'data' => $result,
         ]);
     }
 
@@ -308,11 +456,43 @@ class TicketCommentController extends Controller
             'reaction' => 'required|string|in:+1,-1,heart,tada,rocket,eyes',
         ]);
 
-        TicketCommentReaction::where([
-            'comment_id' => $comment->id,
-            'user_id' => $request->user()->id,
-            'reaction' => $validated['reaction'],
-        ])->delete();
+        $user = $request->user();
+
+        /** @var array{status: int, message: string}|bool $result */
+        $result = DB::transaction(function () use ($ticket, $comment, $accessibleIds, $validated, $user): array|bool {
+            // #2284: removing a reaction is likewise blocked once the ticket closes.
+            $failure = $this->lockedClosedTicketFailure($ticket);
+            if ($failure !== null) {
+                return [
+                    'status' => 422,
+                    'message' => $failure === 'missing'
+                        ? 'Ticket no longer exists.'
+                        : 'Closed tickets cannot be edited.',
+                ];
+            }
+
+            $locked = TicketComment::lockActive((int) $comment->id);
+
+            if (! $locked || $locked->ticket_id !== $ticket->id || ! in_array($ticket->unit_id, $accessibleIds)) {
+                return ['status' => 404, 'message' => 'Comment not accessible.'];
+            }
+
+            TicketCommentReaction::where([
+                'comment_id' => $locked->id,
+                'user_id' => $user->id,
+                'reaction' => $validated['reaction'],
+            ])->delete();
+
+            return true;
+        });
+
+        if (is_array($result)) {
+            if ($result['status'] === 404) {
+                return response()->json(['message' => $result['message']], 404);
+            }
+
+            return response()->json(['message' => $result['message']], 422);
+        }
 
         return response()->json(['success' => true]);
     }
@@ -371,6 +551,29 @@ class TicketCommentController extends Controller
         );
 
         return (int) ($depth->max_depth ?? 0);
+    }
+
+    /**
+     * #2284: the locked closed-ticket guard shared by every comment/reaction
+     * write. Must be called inside a transaction; the same `FOR UPDATE` row
+     * lock and `TicketTransitionService::isClosed()` definition every ticket
+     * and attachment write uses (#929/#1633/#2140).
+     *
+     * @return 'missing'|'closed'|null
+     */
+    private function lockedClosedTicketFailure(Ticket $ticket): ?string
+    {
+        $row = TicketTransitionService::lockTicket($ticket->id);
+
+        if ($row === null) {
+            return 'missing';
+        }
+
+        if (TicketTransitionService::isClosed($row)) {
+            return 'closed';
+        }
+
+        return null;
     }
 
     /**
@@ -479,7 +682,7 @@ class TicketCommentController extends Controller
                 continue;
             }
 
-            SendNotificationJob::dispatch(
+            NotificationService::send(
                 $userId,
                 'mention',
                 "شما در یک نظر به تیکت {$comment->ticket->ticket_code} منشن شدید",
@@ -498,7 +701,7 @@ class TicketCommentController extends Controller
      */
     private function notifyReply(TicketComment $parentComment, TicketComment $reply, User $author): void
     {
-        SendNotificationJob::dispatch(
+        NotificationService::send(
             $parentComment->user_id,
             'reply',
             "{$author->n_code} به نظر شما در تیکت {$reply->ticket->ticket_code} پاسخ داد",
@@ -531,7 +734,7 @@ class TicketCommentController extends Controller
 
         $emoji = $emojiMap[$reaction] ?? $reaction;
 
-        SendNotificationJob::dispatch(
+        NotificationService::send(
             $comment->user_id,
             'reaction',
             "{$reactor->n_code} واکنش {$emoji} را به نظر شما در تیکت {$comment->ticket->ticket_code} اضافه کرد",

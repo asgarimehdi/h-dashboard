@@ -18,6 +18,17 @@ new class extends Component
     use Toast;
     use WithFileUploads;
 
+    /**
+     * Issue #2288 (#2265 audit, finding 1): the route gate
+     * (`role_or_permission:create_ticket`) does not run on `/livewire/update`,
+     * so `loadData()` stayed reachable after a mid-session revoke. `boot()`
+     * re-authorizes on mount AND hydrate, before every public method.
+     */
+    public function boot(): void
+    {
+        $this->authorize('create_ticket');
+    }
+
     public bool $showHelpModal = false;
 
     public string $search = '';

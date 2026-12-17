@@ -2,6 +2,7 @@
 
 namespace App\Jobs\Concerns;
 
+use App\Exceptions\ImportStaleRecordException;
 use App\Models\ImportRun;
 use App\Support\ImportStatus;
 use Illuminate\Support\Facades\Log;
@@ -103,6 +104,32 @@ trait FinishesImportRun
         } catch (\Throwable) {
             // Logging is a side effect too: never let it flip a committed run.
         }
+    }
+
+    /**
+     * #2311: refuse a confirm whose preview snapshot no longer matches.
+     *
+     * The exception was thrown before any write inside the sheet transaction,
+     * so the run is cleanly rejected: publish the clear message, free the
+     * slot and delete the stored sheet (the operator must re-upload/re-preview).
+     */
+    private function rejectImportRun(ImportStaleRecordException $exception): void
+    {
+        Storage::delete($this->path);
+
+        if ($this->userId !== null) {
+            if ($this->statusToken !== null) {
+                ImportStatus::publishFailure($this->userId, $this->statusToken, $exception->getMessage());
+            }
+
+            ImportStatus::release($this->userId, $this->statusToken);
+        }
+
+        Log::warning(static::class.': import rejected — records changed since preview', [
+            'path' => $this->path,
+            'user_id' => $this->userId,
+            'error' => $exception->getMessage(),
+        ]);
     }
 
     /**

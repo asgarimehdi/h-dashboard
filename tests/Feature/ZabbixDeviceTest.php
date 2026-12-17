@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Livewire\Livewire;
 use Spatie\Permission\Models\Role;
+use Spatie\Permission\PermissionRegistrar;
 use Tests\Support\Concerns\InteractsWithAtomicToggles;
 use Tests\Support\Concerns\InteractsWithTestSetup;
 use Tests\TestCase;
@@ -506,12 +507,18 @@ test('connection test reports success even without item IDs when api is reachabl
 });
 
 test('connection test is denied without manage_zabbix', function () {
-    ['user' => $user] = $this->createUserWithUnit(['map']);
+    ['user' => $user] = $this->createUserWithUnit(['manage_zabbix']);
     $this->actingAs($user);
 
     $device = ZabbixDevice::factory()->create();
 
-    Livewire::test('it.zabbix-devices')->call('testConnection', $device->id)->assertForbidden();
+    // #2288: mount while the permission is held, then revoke mid-session.
+    $component = Livewire::test('it.zabbix-devices')->assertStatus(200);
+
+    $user->revokePermissionTo('manage_zabbix');
+    app(PermissionRegistrar::class)->forgetCachedPermissions();
+
+    $component->call('testConnection', $device->id)->assertForbidden();
 });
 
 test('type select renders non-empty option labels (issue #706)', function () {

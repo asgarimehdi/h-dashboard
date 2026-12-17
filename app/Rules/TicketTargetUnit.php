@@ -27,6 +27,18 @@ use Illuminate\Database\Eloquent\Builder;
 class TicketTargetUnit implements ValidationRule
 {
     /**
+     * #2307 (audit #2266 F-12): what the adapters tell the operator when the
+     * destination fails the re-check INSIDE the forward transaction. The
+     * adapter's validation ran before that transaction, so it can pass and the
+     * locked row can still disagree; the wording matches the validator's so the
+     * race is indistinguishable from an ordinary validation error.
+     */
+    public const INELIGIBLE_REFUSAL = 'واحد مقصد امکان دریافت تیکت ندارد یا غیرفعال است.';
+
+    /** #2307: the destination row was DELETEd before the forward transaction read it. */
+    public const MISSING_REFUSAL = 'واحد مقصد یافت نشد.';
+
+    /**
      * The one destination predicate (#2139): a unit may receive a ticket when
      * it BOTH accepts tickets and is active.
      *
@@ -41,6 +53,28 @@ class TicketTargetUnit implements ValidationRule
         return Unit::query()
             ->where('can_receive_tickets', true)
             ->where('is_active', true);
+    }
+
+    /**
+     * #2307: the ROW-level twin of `eligibleUnits()`, for a unit already read
+     * under `FOR UPDATE` inside the forward transaction. Same two flags, one
+     * definition — `TicketTransitionService::forward()` and the inbox bulk
+     * branch call this instead of re-spelling the predicate.
+     */
+    public static function isEligible(Unit $unit): bool
+    {
+        return $unit->can_receive_tickets === true && $unit->is_active === true;
+    }
+
+    /**
+     * #2307: the per-flag message `validate()` reports, reused by the
+     * in-transaction re-check so both paths word the refusal the same way.
+     */
+    public static function ineligibilityMessage(Unit $unit): string
+    {
+        return $unit->can_receive_tickets
+            ? 'این واحد غیرفعال است.'
+            : 'این واحد امکان دریافت تیکت ندارد.';
     }
 
     public function validate(string $attribute, mixed $value, Closure $fail): void
@@ -75,13 +109,7 @@ class TicketTargetUnit implements ValidationRule
         // Re-run the shared predicate (one definition) instead of copying its
         // two flags here; the per-flag messages below keep the 422 contract.
         if (! self::eligibleUnits()->whereKey($unit->getKey())->exists()) {
-            if (! $unit->can_receive_tickets) {
-                $fail('این واحد امکان دریافت تیکت ندارد.');
-
-                return;
-            }
-
-            $fail('این واحد غیرفعال است.');
+            $fail(self::ineligibilityMessage($unit));
         }
     }
 }

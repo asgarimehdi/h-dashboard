@@ -2,7 +2,9 @@
 
 namespace App\Services;
 
+use App\Models\Hardware;
 use App\Models\Person;
+use App\Models\User;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -45,5 +47,50 @@ final class PersonService
         }
 
         return $person;
+    }
+
+    /**
+     * #2274 (audit #2266 F-03): the single locked person-delete path.
+     *
+     * The hardware guard and the delete used to be separate statements with no
+     * transaction or lock, so a concurrent hardware create/update could commit
+     * on `n_code` between them and leave an orphan hardware row (invisible to
+     * every scope because scope derives from `persons.u_id`). Both that writer
+     * (`HardwareWriteService`) and this delete serialize on the person row's
+     * `FOR UPDATE` lock. Existence of hardware and linked users, plus the
+     * organizational scope, are re-checked while the lock is held.
+     *
+     * @param  list<int>  $accessibleUnitIds
+     */
+    public function delete(Person $person, array $accessibleUnitIds): PersonDeletionOutcome
+    {
+        return DB::transaction(function () use ($person, $accessibleUnitIds): PersonDeletionOutcome {
+            $locked = Person::query()
+                ->whereKey($person->getKey())
+                ->lockForUpdate()
+                ->first();
+
+            if ($locked === null) {
+                return PersonDeletionOutcome::Deleted;
+            }
+
+            $accessible = array_map('intval', $accessibleUnitIds);
+
+            if (! in_array((int) $locked->u_id, $accessible, true)) {
+                return PersonDeletionOutcome::OutOfScope;
+            }
+
+            if (Hardware::query()->where('n_code', $locked->n_code)->exists()) {
+                return PersonDeletionOutcome::HardwareExists;
+            }
+
+            if (User::withTrashed()->where('n_code', $locked->n_code)->exists()) {
+                return PersonDeletionOutcome::UserLinked;
+            }
+
+            $locked->delete();
+
+            return PersonDeletionOutcome::Deleted;
+        });
     }
 }

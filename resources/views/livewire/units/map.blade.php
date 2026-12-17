@@ -7,7 +7,8 @@ use Livewire\Attributes\Locked;
 use Livewire\Component;
 use Mary\Traits\Toast;
 
-return new class extends Component {
+return new class extends Component
+{
     // Issue #1632 / #1926: the route gate (`role_or_permission:organization`)
     // runs only on the full page load, never on `/livewire/update`.
     public function boot(): void
@@ -21,8 +22,11 @@ return new class extends Component {
 
     #[Locked]
     public int $unitId;
+
     public ?array $unit = null;
+
     public ?string $geojson = null;
+
     public bool $hasBoundary = false;
 
     public function mount(int $id): void
@@ -76,6 +80,7 @@ return new class extends Component {
 
         if (! $unit) {
             $this->error('واحد یافت نشد.');
+
             return;
         }
 
@@ -103,26 +108,26 @@ return new class extends Component {
 
         if (! isset($feature['geometry']['type']) || ! in_array($feature['geometry']['type'], ['Polygon', 'MultiPolygon'])) {
             $this->error('فقط نوع‌های Polygon یا MultiPolygon پشتیبانی می‌شوند.');
+
             return;
         }
 
         $geometry = json_encode($feature['geometry']);
 
-        $unit = Unit::find($this->unitId);
-        if (! $unit) return;
+        // #2295: transaction + unit/boundary row locks + atomic create/link.
+        try {
+            $saved = app(\App\Services\MapBoundaryService::class)->save($this->unitId, $geometry);
+        } catch (\Throwable $e) {
+            report($e);
+            $this->error('ذخیره مرز ناموفق بود.');
 
-        if ($unit->boundary_id) {
-            $boundary = \App\Models\Boundary::query()->find($unit->boundary_id);
-            if ($boundary) {
-                $boundary->update([
-                    'boundary' => DB::raw("ST_GeomFromGeoJSON(" . DB::getPdo()->quote($geometry) . ")"),
-                ]);
-            }
-        } else {
-            $boundary = \App\Models\Boundary::create([
-                'boundary' => DB::raw("ST_GeomFromGeoJSON(" . DB::getPdo()->quote($geometry) . ")"),
-            ]);
-            $unit->update(['boundary_id' => $boundary->id]);
+            return;
+        }
+
+        if (! $saved) {
+            $this->error('واحد یافت نشد.');
+
+            return;
         }
 
         $this->success('مرز با موفقیت ذخیره شد.');
@@ -142,30 +147,20 @@ return new class extends Component {
             return;
         }
 
-        $unit = Unit::find($this->unitId);
-
-        if (! $unit || ! $unit->boundary_id) {
-            return;
-        }
-
-        $boundaryId = $unit->boundary_id;
-
-        // #702: nulling boundary_id alone left the geometry row orphaned in
-        // `boundaries` forever.
-        //
-        // ORDER MATTERS: units.boundary_id is ON DELETE CASCADE, so deleting the
-        // `boundaries` row first would cascade-delete THIS unit (and any child
-        // units). Null the FK first so the boundary row is unreferenced, then
-        // remove it.
+        // #702/#2295: nulling boundary_id alone left the geometry row orphaned
+        // in `boundaries` forever; the service now locks the unit and boundary
+        // rows and preserves the order: clear the FK, then delete the boundary
+        // (units.boundary_id is ON DELETE CASCADE).
         try {
-            DB::transaction(function () use ($unit, $boundaryId): void {
-                $unit->update(['boundary_id' => null]);
-                \App\Models\Boundary::destroy($boundaryId);
-            });
+            $deleted = app(\App\Services\MapBoundaryService::class)->delete($this->unitId);
         } catch (\Throwable $e) {
             report($e);
             $this->error('حذف مرز ناموفق بود.');
 
+            return;
+        }
+
+        if (! $deleted) {
             return;
         }
 

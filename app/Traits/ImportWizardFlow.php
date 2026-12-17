@@ -41,6 +41,9 @@ trait ImportWizardFlow
      * `ImportPreviewStore` behind this public token. Only the token ships in
      * the Livewire snapshot — never the rows. The token is the same handle the
      * queued confirm job (#1167) will receive next to the stored file path.
+     *
+     * #2290: the cache entry is bound to the creating user; possessing the
+     * token never lets another user read, delete or confirm it.
      */
     public ?string $previewToken = null;
 
@@ -161,6 +164,7 @@ trait ImportWizardFlow
     /**
      * @param  array<string, string>  $selectedActions
      * @param  array<int, int>  $accessibleUnitIds
+     * @param  array<string, mixed>|null  $optimisticSnapshots
      */
     abstract protected function dispatchImportJob(
         string $path,
@@ -168,6 +172,7 @@ trait ImportWizardFlow
         array $accessibleUnitIds,
         ?int $userId,
         string $statusToken,
+        ?array $optimisticSnapshots = null,
     ): void;
 
     public function mount(): void
@@ -178,7 +183,7 @@ trait ImportWizardFlow
 
     public function resetForm(): void
     {
-        ImportPreviewStore::forget($this->previewToken);
+        ImportPreviewStore::forget($this->previewToken, (int) Auth::id());
 
         $this->reset(['file', 'importResults', 'previewToken', 'rowActions', 'showPreview', 'importConfirmed']);
         $this->importResults = null;
@@ -201,7 +206,7 @@ trait ImportWizardFlow
             return; // first upload: there is no preview to invalidate
         }
 
-        ImportPreviewStore::forget($this->previewToken);
+        ImportPreviewStore::forget($this->previewToken, (int) Auth::id());
         $this->reset(['previewToken', 'importResults', 'rowActions', 'showPreview', 'importConfirmed']);
         $this->importResults = null;
         $this->rowActions = [];
@@ -236,7 +241,9 @@ trait ImportWizardFlow
                 @unlink($previewPath);
             }
 
-            $results = $import->getImportResults();
+            // #2311: capture the preview-time snapshot of every matched record.
+            // Confirm compares against it under row locks before writing.
+            $results = $import->getImportResults(includeOptimisticSnapshots: true);
 
             // #1678: bind the preview to the *bytes* of the uploaded file. The
             // hash lives in the server-side store, never in the snapshot; the
@@ -254,9 +261,9 @@ trait ImportWizardFlow
             // goes to the server-side store; only its token enters the
             // snapshot. `importResults` keeps the small counters so the rest
             // of the component can tell "a preview exists".
-            ImportPreviewStore::forget($this->previewToken);
+            ImportPreviewStore::forget($this->previewToken, (int) Auth::id());
             $token = (string) Str::uuid();
-            ImportPreviewStore::put($token, $results, $fileHash);
+            ImportPreviewStore::put($token, $results, $fileHash, (int) Auth::id());
 
             $this->previewToken = $token;
             $this->rowActions = [];
@@ -304,8 +311,9 @@ trait ImportWizardFlow
 
         // Issue #1168: confirm reads the choices from the cached preview. An
         // expired/unknown token must produce a readable message, not a raw
-        // exception from a half-hydrated component.
-        $preview = ImportPreviewStore::get($this->previewToken);
+        // exception from a half-hydrated component. #2290: a foreign user's
+        // token is indistinguishable from an expired one.
+        $preview = ImportPreviewStore::get($this->previewToken, (int) Auth::id());
 
         if ($preview === null) {
             $this->error('پیش‌نمایش ایمپورت منقضی شده است؛ لطفاً فایل را دوباره بارگذاری کنید.', 'خطا');
@@ -354,6 +362,11 @@ trait ImportWizardFlow
             }
 
             $accessibleUnitIds = app(AccessService::class)->accessibleUnitIds();
+            $optimisticSnapshots = $preview['optimistic_snapshots'] ?? null;
+
+            if (! is_array($optimisticSnapshots)) {
+                $optimisticSnapshots = null;
+            }
 
             // #1194: the token links this dispatch to the browser, so the
             // parent table is refreshed once the rows actually exist.
@@ -375,6 +388,7 @@ trait ImportWizardFlow
                 accessibleUnitIds: $accessibleUnitIds,
                 userId: Auth::id(),
                 statusToken: $token,
+                optimisticSnapshots: $optimisticSnapshots,
             );
 
             $this->statusToken = $token;
@@ -663,7 +677,7 @@ trait ImportWizardFlow
      */
     private function previewRows(): array
     {
-        return ImportPreviewStore::rows($this->previewToken);
+        return ImportPreviewStore::rows($this->previewToken, (int) Auth::id());
     }
 
     /**
@@ -729,7 +743,7 @@ trait ImportWizardFlow
     #[Computed]
     public function previewErrors(): array
     {
-        $results = ImportPreviewStore::get($this->previewToken);
+        $results = ImportPreviewStore::get($this->previewToken, (int) Auth::id());
         $errors = $results['errors'] ?? [];
 
         return is_array($errors) ? $errors : [];
