@@ -575,6 +575,8 @@ return new class extends Component
                     ->whereIn('hardwares.id', $selectedIds)
                     ->whereIn('persons.u_id', $accessibleIds)
                     ->select('hardwares.*')
+                    // #2344 (F9): deterministic lock order (see API bulkMark()).
+                    ->orderBy('hardwares.id')
                     ->lockForUpdate()
                     ->get();
 
@@ -741,6 +743,8 @@ return new class extends Component
                     ->whereIn('hardwares.id', $selectedIds)
                     ->whereIn('persons.u_id', $accessibleIds)
                     ->select('hardwares.*')
+                    // #2344 (F9): deterministic lock order (see API bulkDelete()).
+                    ->orderBy('hardwares.id')
                     ->lockForUpdate()
                     ->get();
 

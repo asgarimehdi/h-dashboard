@@ -109,6 +109,14 @@ class HardwareBulkLockTest extends TestCase
                 strtolower($preload['sql']),
                 'The bulk preload must lock the target rows with FOR UPDATE: '.$preload['sql']
             );
+            // #2344 F9: a multi-row FOR UPDATE without ORDER BY lets the
+            // planner pick a scan order; two overlapping bulks can then lock
+            // the same rows in opposite orders and deadlock (40P01).
+            $this->assertStringContainsString(
+                'order by "hardwares"."id"',
+                strtolower($preload['sql']),
+                'The bulk preload must lock target rows in deterministic id order: '.$preload['sql']
+            );
             $this->assertGreaterThan(
                 $preload['baseline'],
                 $preload['level'],

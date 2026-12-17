@@ -476,6 +476,9 @@ new class extends Component
                 ->whereNotIn('status', ['completed', 'rejected'])
                 ->whereNull('archived_at')
                 ->whereIn('unit_id', $accessibleIds)
+                // #2344 (F9): deterministic lock order — overlapping bulks
+                // must not acquire the same ticket rows in planner order.
+                ->orderBy('id')
                 ->lockForUpdate()
                 ->get(['id', 'status', 'current_assignee_id']);
 

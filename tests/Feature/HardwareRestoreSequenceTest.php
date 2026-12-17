@@ -10,6 +10,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Session;
+use Livewire\Livewire;
 use Spatie\Permission\Models\Permission;
 use Tests\Support\Concerns\InteractsWithTestSetup;
 use Tests\TestCase;
@@ -197,4 +198,139 @@ it('restore-record source code contains pgsql sequence guard', function () {
     expect($controllerFile)->toContain('pg_get_serial_sequence');
     expect($controllerFile)->toContain('setval');
     expect($controllerFile)->toContain('hardwares');
+});
+
+/**
+ * Create a deleted hardware row and its `created` audit for the sequence clamp
+ * tests (#2344 F8).
+ *
+ * @return array{hardwareId: int, audit: HardwareAudit}
+ */
+function makeSequenceRewindAudit(User $user, string $nCode): array
+{
+    $suffix = uniqid('rew-');
+    $hardware = Hardware::create([
+        'n_code' => $nCode,
+        'pc_name' => 'SEQ_OLD_'.$suffix,
+        'type' => 'pc',
+        'mac' => 'seq-old-'.$suffix,
+        'shutdown' => false,
+        'mark' => false,
+    ]);
+    $hardwareId = (int) $hardware->id;
+    $audit = HardwareAudit::where('hardware_id', $hardwareId)
+        ->where('action', 'created')
+        ->firstOrFail();
+    $hardware->delete();
+
+    return ['hardwareId' => $hardwareId, 'audit' => $audit];
+}
+
+/**
+ * A real second database session that holds an uncommitted hardware INSERT
+ * with a higher id than the row being restored (#2344 F8).
+ */
+function openSequenceRaceConnection(): PDO
+{
+    $config = config('database.connections.pgsql');
+
+    return new PDO(
+        sprintf(
+            'pgsql:host=%s;port=%s;dbname=%s',
+            $config['host'],
+            $config['port'],
+            $config['database'],
+        ),
+        (string) $config['username'],
+        (string) $config['password'],
+        [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION],
+    );
+}
+
+/**
+ * @param  array{hardwareId: int, audit: HardwareAudit}  $fixture
+ * @return array{issuedId: int, nextId: int}
+ */
+function runSequenceRestoreRace(array $fixture, string $nCode, callable $restore): array
+{
+    $pdo = openSequenceRaceConnection();
+    $pdo->beginTransaction();
+    $committed = false;
+    $issuedId = 0;
+
+    try {
+        $statement = $pdo->prepare(
+            "INSERT INTO hardwares (n_code, pc_name, type, created_at, updated_at)
+             VALUES (?, 'SEQ_CONCURRENT_CREATE', 'pc', now(), now())
+             RETURNING id"
+        );
+        $statement->execute([$nCode]);
+        $issuedId = (int) $statement->fetchColumn();
+
+        expect($issuedId)->toBeGreaterThan($fixture['hardwareId']);
+
+        // Restore the OLD id while the competing create's higher id is
+        // uncommitted and therefore invisible to MAX(id).
+        $restore();
+
+        $pdo->commit();
+        $committed = true;
+
+        // The competing create commits. The next auto-increment must never
+        // reuse the already-issued id.
+        $next = Hardware::create([
+            'n_code' => $nCode,
+            'pc_name' => 'SEQ_AFTER_'.$issuedId,
+            'type' => 'laptop',
+            'mac' => 'seq-after-'.$issuedId,
+            'shutdown' => false,
+            'mark' => false,
+        ]);
+
+        return ['issuedId' => $issuedId, 'nextId' => (int) $next->id];
+    } finally {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+
+        if ($committed) {
+            $pdo->prepare('DELETE FROM hardwares WHERE id = ?')->execute([$issuedId]);
+        }
+
+        $pdo = null;
+    }
+}
+
+it('API restore never rewinds the sequence below an uncommitted create id', function () {
+    if (DB::connection()->getDriverName() !== 'pgsql') {
+        $this->markTestSkipped('Sequence reset only applies to PostgreSQL.');
+    }
+
+    [$user, $nCode, , $token] = makeSequenceTestUser();
+    $fixture = makeSequenceRewindAudit($user, $nCode);
+
+    $result = runSequenceRestoreRace($fixture, $nCode, function () use ($fixture, $token): void {
+        $this->withHeaders(['Authorization' => "Bearer $token"])
+            ->postJson("/api/hardware/audits/{$fixture['audit']->id}/restore-record")
+            ->assertStatus(200)
+            ->assertJsonPath('success', true);
+    });
+
+    expect($result['nextId'])->toBeGreaterThan($result['issuedId']);
+});
+
+it('Livewire restore never rewinds the sequence below an uncommitted create id', function () {
+    if (DB::connection()->getDriverName() !== 'pgsql') {
+        $this->markTestSkipped('Sequence reset only applies to PostgreSQL.');
+    }
+
+    [$user, $nCode] = makeSequenceTestUser();
+    $fixture = makeSequenceRewindAudit($user, $nCode);
+
+    $result = runSequenceRestoreRace($fixture, $nCode, function () use ($user, $fixture): void {
+        $this->actingAs($user);
+        Livewire::test('hardware.index')->call('restoreRecord', $fixture['audit']->id);
+    });
+
+    expect($result['nextId'])->toBeGreaterThan($result['issuedId']);
 });

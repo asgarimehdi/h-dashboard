@@ -358,6 +358,9 @@ class HardwareController extends Controller
                     ->whereIn('hardwares.id', $ids)
                     ->whereIn('persons.u_id', $accessibleIds)
                     ->select('hardwares.*')
+                    // #2344 (F9): deterministic lock order — overlapping
+                    // bulks must not acquire the same rows in planner order.
+                    ->orderBy('hardwares.id')
                     ->lockForUpdate()
                     ->get();
 
@@ -446,6 +449,8 @@ class HardwareController extends Controller
                     ->whereIn('hardwares.id', $ids)
                     ->whereIn('persons.u_id', $accessibleIds)
                     ->select('hardwares.*')
+                    // #2344 (F9): deterministic lock order (see bulkMark()).
+                    ->orderBy('hardwares.id')
                     ->lockForUpdate()
                     ->get();
 

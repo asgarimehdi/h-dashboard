@@ -883,7 +883,12 @@ trait HardwareIndexHelpers
 
         $seq = DB::selectOne("SELECT pg_get_serial_sequence('hardwares','id') as seq");
         if ($seq && $seq->seq) {
-            DB::statement('SELECT setval(?, (SELECT COALESCE(MAX(id), 0) FROM hardwares))', [$seq->seq]);
+            // #2344 (F8): only advance, never rewind below an id another
+            // transaction already drew from the sequence (invisible to MAX).
+            DB::statement(
+                'SELECT setval(?, GREATEST((SELECT COALESCE(MAX(id), 1) FROM hardwares), COALESCE(pg_sequence_last_value(?::regclass), 1)))',
+                [$seq->seq, $seq->seq]
+            );
         }
     }
 }
