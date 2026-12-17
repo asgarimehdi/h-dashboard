@@ -43,8 +43,9 @@ class DatabaseSeeder extends Seeder
         // the batch would abort every seeder after it there. isAllowed() keeps
         // that decision owned by the seeder itself.
         //
-        // It must stay *before* RoleSeeder below, which grants `admin` to users
-        // with id 1..3 — the ids these three accounts get on a fresh database.
+        // It must stay *before* RoleSeeder below, which (outside production)
+        // grants `admin` to users with id 1..3 — the ids these three accounts
+        // get on a fresh database.
         if (UsersTableSeeder::isAllowed()) {
             $this->call(UsersTableSeeder::class);
         }
@@ -54,12 +55,36 @@ class DatabaseSeeder extends Seeder
             UserUnitSeeder::class,
             PermissionSeeder::class,
             RoleSeeder::class,
-            PersonUserFromDeviceSeeder::class,
+        ]);
+
+        // #2322: staff/demo seeders carry the same production guard as
+        // UsersTableSeeder. Their isAllowed() calls stay interleaved with the
+        // reference-data batch below, because each one depends on the seeders
+        // that precede it in this historical order (units/roles, then
+        // hardware, then the demo rows). In production every guard skips and
+        // the seed remains reference data only.
+        if (PersonUserFromDeviceSeeder::isAllowed()) {
+            $this->call(PersonUserFromDeviceSeeder::class);
+        }
+
+        $this->call([
             HardwareSeeder::class,
             HardwareHistorySeeder::class,
-            TodoSeeder::class,
-            ActivityLogSeeder::class,
-            TicketSeeder::class,
+        ]);
+
+        if (TodoSeeder::isAllowed()) {
+            $this->call(TodoSeeder::class);
+        }
+
+        if (ActivityLogSeeder::isAllowed()) {
+            $this->call(ActivityLogSeeder::class);
+        }
+
+        if (TicketSeeder::isAllowed()) {
+            $this->call(TicketSeeder::class);
+        }
+
+        $this->call([
             PersonUserSeeder::class,
             CenterBoundarySeeder::class,
             HealthHouseBoundarySeeder::class,

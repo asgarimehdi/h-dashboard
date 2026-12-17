@@ -59,11 +59,16 @@ class RoleSeeder extends Seeder
             'create_ticket',
         ]);
 
-        // Assign roles to demo users
-        $superadmins = User::whereIn('id', [1, 2, 3])->get();
+        // Assign roles to demo users. #2322: ids 1..3 are the demo/device
+        // accounts on a fresh non-production database only. A production
+        // re-seed must never promote whichever accounts happen to hold those
+        // ids; the first administrator there is provisioned out of band.
+        if (! app()->isProduction()) {
+            $superadmins = User::whereIn('id', [1, 2, 3])->get();
 
-        foreach ($superadmins as $user) {
-            $user->assignRole('admin');
+            foreach ($superadmins as $user) {
+                $user->assignRole('admin');
+            }
         }
     }
 }

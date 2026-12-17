@@ -8,11 +8,33 @@ use App\Models\Unit;
 use App\Models\User;
 use Carbon\Carbon;
 use Illuminate\Database\Seeder;
+use RuntimeException;
 
 class TicketSeeder extends Seeder
 {
+    /**
+     * This seeder fabricates demo tickets and task activities attributed to
+     * real staff accounts, so it has no business running in production (#2322).
+     *
+     * DatabaseSeeder asks this before calling the seeder, so the refusal in
+     * run() cannot abort the reference-data batch of a production
+     * `php artisan migrate --seed`. The decision intentionally lives here and
+     * not at the call site.
+     */
+    public static function isAllowed(): bool
+    {
+        return ! app()->isProduction();
+    }
+
     public function run(): void
     {
+        if (! self::isAllowed()) {
+            throw new RuntimeException(
+                'TicketSeeder is disabled in production: it seeds demo tickets and task activities. '
+                .'اجرای TicketSeeder در محیط production مسدود است (#2322).'
+            );
+        }
+
         $users = User::with('person')->get();
 
         if ($users->isEmpty()) {
