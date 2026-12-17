@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\ReadinessController;
 use App\Http\Middleware\NoStoreApiResponses;
 use App\Http\Middleware\NoStoreAuthenticatedResponses;
 use App\Http\Middleware\RequestId;
@@ -18,6 +19,7 @@ use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Middleware\SubstituteBindings;
 use Illuminate\Session\Middleware\AuthenticateSession;
+use Illuminate\Support\Facades\Route;
 use Laravel\Sanctum\Http\Middleware\CheckAbilities;
 use Laravel\Sanctum\Http\Middleware\CheckForAnyAbility;
 use Sentry\Laravel\Integration;
@@ -33,6 +35,12 @@ return Application::configure(basePath: dirname(__DIR__))
         api: __DIR__.'/../routes/api.php',
         commands: __DIR__.'/../routes/console.php',
         health: '/up',
+        then: function () {
+            // Issue #2276: readiness is deliberately outside the `web`
+            // middleware group — a probe must not depend on session/cookie
+            // storage to report that Redis is down.
+            Route::get('/ready', ReadinessController::class)->name('health.ready');
+        },
     )
     ->withSchedule(function (Schedule $schedule) {
         // Issue #864: the schedule used to live in App\Console\Kernel, which
