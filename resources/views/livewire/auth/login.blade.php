@@ -47,7 +47,21 @@ return new class extends Component
 
             $this->ensureIsNotRateLimited();
 
-            if (! Auth::attempt(['n_code' => $this->n_code, 'password' => $this->password], $this->remember)) {
+            // #2343: mirror API login — always pay one password-hash check so
+            // latency cannot reveal whether n_code belongs to an active user.
+            // Soft-deleted accounts are excluded by the default scope and take
+            // the same dummy-hash path as an unknown n_code.
+            $user = \App\Models\User::where('n_code', $this->n_code)->first();
+
+            static $dummyHash = null;
+            if ($dummyHash === null) {
+                $dummyHash = \Illuminate\Support\Facades\Hash::make(Str::random(32));
+            }
+
+            $userHash = $user !== null ? $user->password : $dummyHash;
+            $passwordMatches = \Illuminate\Support\Facades\Hash::check($this->password, $userHash);
+
+            if (! $user || ! $passwordMatches) {
                 RateLimiter::hit($this->throttleKey());
                 RateLimiter::hit($this->accountThrottleKey());
                 RateLimiter::hit($this->ipOnlyThrottleKey());
@@ -56,6 +70,16 @@ return new class extends Component
                     'n_code' => __('نام کاربری یا رمز عبور اشتباه است'),
                 ]);
             }
+
+            // #2343: transparently upgrade outdated/weaker password hashes on
+            // successful authentication. Persist before Auth::login() so the
+            // session stores the upgraded hash (AuthenticateSession compares it).
+            if (\Illuminate\Support\Facades\Hash::needsRehash($user->password)) {
+                $user->password = \Illuminate\Support\Facades\Hash::make($this->password);
+                $user->save();
+            }
+
+            Auth::login($user, $this->remember);
 
             // Only the account-scoped budgets are cleared here; the per-IP
             // failure budget (#2326) must survive a successful login.

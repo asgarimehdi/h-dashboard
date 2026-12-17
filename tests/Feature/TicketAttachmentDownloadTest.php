@@ -134,6 +134,48 @@ class TicketAttachmentDownloadTest extends TestCase
             ->assertStatus(302);
     }
 
+    // #2343: non-numeric / out-of-bigint path segments must 404 at route
+    // matching instead of reaching implicit binding and PostgreSQL's 22P02/22003.
+    public function test_non_numeric_ticket_id_is_not_found(): void
+    {
+        Storage::fake('local');
+        ['user' => $user, 'attachment' => $attachment] = $this->ticketWithAttachment();
+
+        $this->actingAs($user)
+            ->get("/tickets/abc/attachments/{$attachment->id}")
+            ->assertNotFound();
+    }
+
+    public function test_overflow_ticket_id_is_not_found(): void
+    {
+        Storage::fake('local');
+        ['user' => $user, 'attachment' => $attachment] = $this->ticketWithAttachment();
+
+        $this->actingAs($user)
+            ->get("/tickets/9999999999999999999/attachments/{$attachment->id}")
+            ->assertNotFound();
+    }
+
+    public function test_non_numeric_attachment_id_is_not_found(): void
+    {
+        Storage::fake('local');
+        ['user' => $user, 'ticket' => $ticket] = $this->ticketWithAttachment();
+
+        $this->actingAs($user)
+            ->get("/tickets/{$ticket->id}/attachments/abc")
+            ->assertNotFound();
+    }
+
+    public function test_overflow_attachment_id_is_not_found(): void
+    {
+        Storage::fake('local');
+        ['user' => $user, 'ticket' => $ticket] = $this->ticketWithAttachment();
+
+        $this->actingAs($user)
+            ->get("/tickets/{$ticket->id}/attachments/9999999999999999999")
+            ->assertNotFound();
+    }
+
     public function test_attachment_belonging_to_another_ticket_is_not_found(): void
     {
         Storage::fake('local');

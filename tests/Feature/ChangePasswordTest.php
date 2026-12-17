@@ -53,7 +53,10 @@ class ChangePasswordTest extends TestCase
 
         $store->put('login_web_'.sha1(SessionGuard::class), $user->id);
         $store->put('password_hash_web', $user->password);
-        $store->put('current_unit_id', $user->units()->first()->id);
+        $unitId = $user->units()->first()?->id;
+        if ($unitId !== null) {
+            $store->put('current_unit_id', $unitId);
+        }
         $store->put('_token', 'token-'.$id);
         $store->save();
 
@@ -150,6 +153,45 @@ class ChangePasswordTest extends TestCase
 
         $this->get('/dashboard')->assertRedirect('/login');
         $this->assertGuest();
+    }
+
+    // #2343: memberships removed (or a pre-assignment account) must still
+    // reach self-service password change; `/select-context` can never satisfy
+    // `unit_context` for a zero-unit account.
+    public function test_zero_unit_user_can_reach_change_password_page(): void
+    {
+        $user = User::factory()->create(['password' => Hash::make('password')]);
+        $this->assertSame(0, $user->units()->count());
+        $this->actingAs($user);
+
+        $this->get('/users/changepassword')
+            ->assertOk()
+            ->assertSee('تغییر رمز ورود به سیستم');
+    }
+
+    public function test_zero_unit_user_completes_password_change(): void
+    {
+        $user = User::factory()->create(['password' => Hash::make('password')]);
+        $user->createToken('test-token');
+
+        $deviceA = $this->craftAuthenticatedSession('deviceA', $user);
+        $deviceB = $this->craftAuthenticatedSession('deviceB', $user);
+
+        $this->getAsSession('/users/changepassword', $deviceB)->assertOk();
+
+        $this->changePasswordOverHttp($deviceB, 'password', 'new-password-123');
+
+        $user->refresh();
+        $this->assertTrue(Hash::check('new-password-123', $user->password));
+        $this->assertDatabaseCount('personal_access_tokens', 0);
+
+        $this->getAsSession('/users/changepassword', $deviceA)->assertRedirect('/login');
+        $this->getAsSession('/users/changepassword', $deviceB)->assertOk();
+    }
+
+    public function test_guest_is_redirected_from_change_password_page(): void
+    {
+        $this->get('/users/changepassword')->assertRedirect('/login');
     }
 
     public function test_change_password_page_loads(): void

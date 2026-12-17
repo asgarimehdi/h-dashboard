@@ -11,6 +11,7 @@ use Database\Seeders\PermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Session;
+use Livewire\Features\SupportLockedProperties\CannotUpdateLockedPropertyException;
 use Livewire\Livewire;
 use Tests\Support\Concerns\InteractsWithTestSetup;
 use Tests\TestCase;
@@ -76,6 +77,31 @@ class UnitTreeLivewireTest extends TestCase
         ])
             ->assertStatus(200)
             ->assertSee('1 نفر');
+    }
+
+    // #2343: badgeView is a Blade view name included by the server. A client
+    // must not be able to retarget it (e.g. to a recursive/include stream).
+    public function test_badge_props_reject_client_updates(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['view_hr_dashboard']);
+        $this->actingAs($user);
+
+        $tamper = [
+            'badgeView' => 'livewire.unit.tree',
+            'badgeData' => [1 => 'tampered'],
+            'searchPlaceholder' => 'tampered',
+        ];
+
+        foreach ($tamper as $property => $value) {
+            $component = Livewire::test('unit.tree');
+
+            try {
+                $component->set($property, $value);
+                $this->fail("{$property} accepted a client update");
+            } catch (CannotUpdateLockedPropertyException) {
+                $this->assertTrue(true, "{$property} is locked");
+            }
+        }
     }
 
     public function test_rendering_stays_query_bounded(): void

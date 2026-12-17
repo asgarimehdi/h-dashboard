@@ -121,6 +121,32 @@ class UnitsMapLivewireTest extends TestCase
             ->assertSee('unitMap');
     }
 
+    // #2343: the `{id}` segment is numeric-only so malformed ids 404 at route
+    // matching rather than reaching `mount(int $id)` and producing a 500.
+    public function test_non_numeric_unit_id_route_is_not_found(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['organization']);
+        $this->actingAs($user);
+
+        $this->get('/units/abc/map')->assertNotFound();
+    }
+
+    public function test_overflow_unit_id_route_is_not_found(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['organization']);
+        $this->actingAs($user);
+
+        $this->get('/units/9999999999999999999/map')->assertNotFound();
+    }
+
+    public function test_numeric_unit_id_route_still_renders(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['organization']);
+        $this->actingAs($user);
+
+        $this->get("/units/{$unit->id}/map")->assertOk();
+    }
+
     // ==================== #1023: payload shape ====================
 
     public function test_unit_payload_exposes_expected_keys(): void
