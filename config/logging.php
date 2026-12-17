@@ -5,6 +5,30 @@ use Monolog\Handler\StreamHandler;
 use Monolog\Handler\SyslogUdpHandler;
 use Monolog\Processor\PsrLogMessageProcessor;
 
+/*
+|--------------------------------------------------------------------------
+| Production defaults (#2277)
+|--------------------------------------------------------------------------
+|
+| A production deployment must not log to one unbounded `single` file at
+| debug level: the file grows until the disk is full and debug records carry
+| more payload than an operator needs. Unless the environment says otherwise,
+| production therefore resolves to the rotating `daily` channel at `info`
+| with a bounded retention window. Every other environment keeps the
+| historical `single` + `debug` behavior, and an explicit LOG_STACK /
+| LOG_LEVEL always wins, so an operator can still choose.
+|
+*/
+
+$isProduction = env('APP_ENV', 'production') === 'production';
+
+$defaultStackChannel = $isProduction ? 'daily' : 'single';
+
+$defaultLogLevel = $isProduction ? 'info' : 'debug';
+
+// 0 would mean "keep forever" in the daily handler, which defeats retention.
+$dailyRetentionDays = max(1, (int) env('LOG_DAILY_DAYS', 14));
+
 return [
 
     /*
@@ -54,22 +78,22 @@ return [
 
         'stack' => [
             'driver' => 'stack',
-            'channels' => explode(',', env('LOG_STACK', 'single')),
+            'channels' => explode(',', env('LOG_STACK', $defaultStackChannel)),
             'ignore_exceptions' => false,
         ],
 
         'single' => [
             'driver' => 'single',
             'path' => storage_path('logs/laravel.log'),
-            'level' => env('LOG_LEVEL', 'debug'),
+            'level' => env('LOG_LEVEL', $defaultLogLevel),
             'replace_placeholders' => true,
         ],
 
         'daily' => [
             'driver' => 'daily',
             'path' => storage_path('logs/laravel.log'),
-            'level' => env('LOG_LEVEL', 'debug'),
-            'days' => env('LOG_DAILY_DAYS', 14),
+            'level' => env('LOG_LEVEL', $defaultLogLevel),
+            'days' => $dailyRetentionDays,
             'replace_placeholders' => true,
         ],
 
