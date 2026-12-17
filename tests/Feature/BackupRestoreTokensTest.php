@@ -94,9 +94,13 @@ test('a full restore revokes every pre-existing account token and role', functio
 
     app(RestoreService::class)->restoreArchive($archive->path);
 
-    // The file carried both accounts, so they exist again — with no grants.
+    // The file carried both accounts and the grant tables, so they exist
+    // again WITH their backed-up Spatie grants (#2270). API tokens and web
+    // sessions are not in the backup and stay revoked.
     expect(DB::table('users')->whereIn('id', [951, 952])->count())->toBe(2);
     expect(DB::table('personal_access_tokens')->count())->toBe(0);
-    expect(DB::table('model_has_roles')->where('model_type', User::class)->count())->toBe(0);
+    expect(DB::table('roles')->where('name', 'admin')->count())->toBe(1);
+    expect(DB::table('permissions')->count())->toBeGreaterThan(0);
+    expect(DB::table('model_has_roles')->where('model_type', User::class)->count())->toBe(2);
     expect(DB::table('model_has_permissions')->where('model_type', User::class)->count())->toBe(0);
 });

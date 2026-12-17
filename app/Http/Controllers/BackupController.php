@@ -43,10 +43,12 @@ class BackupController extends Controller
         $this->assertAdmin($request);
 
         // A table that is not part of the registry is not downloadable — the
-        // system tables and the Spatie tables stay out of every backup.
+        // system/Laravel tables stay out of every backup. The five Spatie
+        // authorization tables are registered since #2270 and are therefore
+        // backed up (and downloadable) like any business table.
         abort_unless($this->registry->isRegistered($table), 404);
 
-        $archive = $this->backups->exportTable($table);
+        $archive = $this->backups->exportTable($table, bestEffortOffHost: true);
 
         ActivityLogService::log(
             'backup',
@@ -66,12 +68,12 @@ class BackupController extends Controller
     {
         $this->assertAdmin($request);
 
-        $archive = $this->backups->exportAll();
+        $archive = $this->backups->exportAll(bestEffortOffHost: true);
 
         ActivityLogService::log(
             'backup',
             null,
-            "بک‌آپ کامل تهیه شد: {$archive->rowCount()} ردیف در ۳۲ جدول."
+            "بک‌آپ کامل تهیه شد: {$archive->rowCount()} ردیف در ۳۷ جدول."
         );
 
         return response()

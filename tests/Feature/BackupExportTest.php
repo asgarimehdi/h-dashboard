@@ -153,7 +153,7 @@ test('the manifest matches the pinned schema', function () {
     expect($manifest['version'])->toBe(1);
     expect($manifest['exported_at'])->toBeString();
     expect($manifest['app_version'])->toBeString()->toMatch('/^[0-9a-f]{40}$/');
-    expect($manifest['tables'])->toHaveCount(32);
+    expect($manifest['tables'])->toHaveCount(37);
 
     foreach ($manifest['tables'] as $entry) {
         expect($entry)->toHaveKeys(['table', 'rows']);
@@ -232,10 +232,16 @@ test('a full export holds the id ordered rows of every table', function () {
         // PostgreSQL accepts on a write. Generated columns are excluded — the
         // database refuses an explicit value for them (#1482).
         $columns = app(TableRegistry::class)->columns($table);
+        $keys = app(TableRegistry::class)->primaryKey($table);
+
+        $query = DB::table($table)->select($columns);
+        foreach ($keys as $key) {
+            $query->orderBy($key);
+        }
 
         $expected = array_map(
             fn (object $row): array => (array) $row,
-            DB::table($table)->select($columns)->orderBy('id')->get()->all()
+            $query->get()->all()
         );
 
         expect($entries)->toHaveKey($table.'.json');

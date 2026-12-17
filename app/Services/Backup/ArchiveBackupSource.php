@@ -36,4 +36,44 @@ final readonly class ArchiveBackupSource implements BackupSource
     {
         return $this->reader->rows($this->path, $table);
     }
+
+    /**
+     * Attachment payload paths carried by the archive (issue #2270).
+     *
+     * @return list<string>
+     */
+    public function attachmentPaths(): array
+    {
+        return $this->reader->attachmentPaths($this->path);
+    }
+
+    /**
+     * Refuse an archive whose restored rows reference a missing payload.
+     *
+     * @param  list<string>  $expectedPaths
+     */
+    public function assertAttachmentPayloads(array $expectedPaths): void
+    {
+        $this->reader->assertAttachmentPayloads($this->path, $expectedPaths);
+    }
+
+    /**
+     * Refuse restored attachment destinations that escape the local disk root.
+     *
+     * @param  list<string>  $onlyPaths
+     */
+    public function assertAttachmentDestinations(array $onlyPaths): void
+    {
+        $this->reader->assertSafeAttachmentDestinations($onlyPaths);
+    }
+
+    /**
+     * Write the archive's attachment files whose relative paths are allowed.
+     *
+     * @param  list<string>  $onlyPaths
+     */
+    public function writeAttachments(array $onlyPaths): int
+    {
+        return $this->reader->writeAttachments($this->path, $onlyPaths);
+    }
 }

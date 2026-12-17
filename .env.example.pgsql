@@ -128,3 +128,12 @@ ZABBIX_TOKEN=
 # Unset, the 5-minute sync records a failed run and the dashboard banner flags it.
 ZABBIX_OUT_ITEM_ID=<item-id>
 ZABBIX_IN_ITEM_ID=<item-id>
+
+# Off-host backup copy (issue #2270). Set BACKUP_OFFHOST_DISK to a configured
+# filesystem disk name (for example `s3`, or a custom disk in
+# config/filesystems.php) to copy every completed archive automatically after
+# backup. Leave empty for local-only backups. Disk credentials stay in that
+# disk's own env vars (for example AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY /
+# AWS_BUCKET) and never belong in code.
+BACKUP_OFFHOST_DISK=
+BACKUP_OFFHOST_PATH=backups

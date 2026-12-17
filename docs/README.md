@@ -86,3 +86,7 @@
 ## API
 
 - [OpenAPI](api/openapi.json)
+
+## عملیات (operations)
+
+- [راهنمای بک‌آپ، کپی off-host و تمرین بازیابی](operations/backup-restore-drill.md)

@@ -23,7 +23,7 @@ uses(TestCase::class, RefreshDatabase::class, InteractsWithTestSetup::class, Int
 /**
  * Seed a small but REAL graph: a unit tree, a person in a unit, a user
  * bound to that person, a ticket with a comment, and the rows that hang on
- * them. The full restore has to empty all 32 tables and fill them again —
+ * them. The full restore has to empty all 37 tables and fill them again —
  * with the foreign keys switched on — so the graph is what proves the
  * ordering.
  *
@@ -160,7 +160,7 @@ test('a full backup restores every table without a foreign key error', function 
     $result = app(RestoreService::class)->restoreArchive($archive->path);
 
     expect($result->full)->toBeTrue();
-    expect($result->tables)->toHaveCount(32);
+    expect($result->tables)->toHaveCount(37);
 
     // Every table holds exactly what the file carried.
     foreach ($manifest['tables'] as $entry) {
@@ -207,7 +207,7 @@ test('an archive that carries only some tables is refused as a full backup', fun
     $entries = $this->backupZipEntries($archive->path);
 
     // Two tables make the archive a FULL backup — but a full backup has to
-    // carry all 32 of them. The name carries a random suffix: the backup
+    // carry all 37 of them. The name carries a random suffix: the backup
     // directory is shared by the parallel test workers, and a fixed name
     // would let one worker overwrite another one's archive.
     $partial = $this->backupMakeZip(
