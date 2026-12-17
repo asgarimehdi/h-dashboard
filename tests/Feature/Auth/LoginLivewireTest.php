@@ -37,6 +37,7 @@ class LoginLivewireTest extends TestCase
         Session::flush();
         RateLimiter::clear($this->ipKey());
         RateLimiter::clear($this->accountKey());
+        RateLimiter::clear($this->ipOnlyKey());
     }
 
     /**
@@ -53,6 +54,14 @@ class LoginLivewireTest extends TestCase
     private function accountKey(string $nCode = '1234567890'): string
     {
         return 'login-account:'.hash('sha256', Str::transliterate(Str::lower($nCode)));
+    }
+
+    /**
+     * Per-source-IP throttle key, independent of the submitted account.
+     */
+    private function ipOnlyKey(string $ip = '127.0.0.1'): string
+    {
+        return 'login-ip-only:'.hash('sha256', Str::transliterate($ip));
     }
 
     protected function makeUser(string $nCode = '1234567890', string $password = 'secret123'): User
@@ -316,6 +325,118 @@ class LoginLivewireTest extends TestCase
         Livewire::test('auth.login')
             ->set('n_code', '0987654321')
             ->set('password', 'secret456')
+            ->call('login')
+            ->assertHasNoErrors()
+            ->assertRedirect('/');
+
+        $this->assertTrue(Auth::check());
+    }
+
+    public function test_password_spraying_distinct_accounts_from_one_ip_is_throttled(): void
+    {
+        $ipOnlyBudget = 25;
+
+        for ($i = 0; $i < $ipOnlyBudget; $i++) {
+            Livewire::test('auth.login')
+                ->set('n_code', sprintf('10000000%02d', $i))
+                ->set('password', 'common-password')
+                ->call('login')
+                ->assertHasErrors('n_code');
+        }
+
+        $this->assertSame($ipOnlyBudget, RateLimiter::attempts($this->ipOnlyKey()));
+        $this->assertTrue(RateLimiter::tooManyAttempts($this->ipOnlyKey(), $ipOnlyBudget));
+
+        // The next distinct account is blocked by the IP-only budget even
+        // though no per-account or account+IP counter reached its 5/min limit.
+        $component = Livewire::test('auth.login')
+            ->set('n_code', '1000000099')
+            ->set('password', 'common-password')
+            ->call('login');
+
+        $this->assertNotSame('نام کاربری یا رمز عبور اشتباه است', (string) $component->errors()->first('n_code'));
+        $this->assertSame($ipOnlyBudget, RateLimiter::attempts($this->ipOnlyKey()));
+        $this->assertSame(1, RateLimiter::attempts($this->ipKey('1000000000')));
+        $this->assertSame(1, RateLimiter::attempts($this->accountKey('1000000000')));
+    }
+
+    public function test_same_account_rotating_ips_still_locks_at_five_per_minute(): void
+    {
+        $this->makeUser('1234567890', 'secret123');
+
+        for ($i = 0; $i < 5; $i++) {
+            // Rotate the source IP keys between failures so only the
+            // account-wide budget persists.
+            RateLimiter::clear($this->ipKey());
+            RateLimiter::clear($this->ipOnlyKey());
+
+            Livewire::test('auth.login')
+                ->set('n_code', '1234567890')
+                ->set('password', 'wrong-password')
+                ->call('login')
+                ->assertHasErrors('n_code');
+        }
+
+        $this->assertSame(5, RateLimiter::attempts($this->accountKey()));
+        $this->assertSame(1, RateLimiter::attempts($this->ipOnlyKey()));
+
+        // A fresh source IP cannot reset the per-account budget.
+        RateLimiter::clear($this->ipKey());
+        RateLimiter::clear($this->ipOnlyKey());
+
+        $component = Livewire::test('auth.login')
+            ->set('n_code', '1234567890')
+            ->set('password', 'wrong-password')
+            ->call('login');
+
+        $this->assertNotSame('نام کاربری یا رمز عبور اشتباه است', (string) $component->errors()->first('n_code'));
+        $this->assertSame(5, RateLimiter::attempts($this->accountKey()));
+        $this->assertSame(0, RateLimiter::attempts($this->ipOnlyKey()));
+    }
+
+    public function test_successful_login_does_not_reset_ip_only_budget(): void
+    {
+        $this->makeUser('1234567890', 'secret123');
+
+        Livewire::test('auth.login')
+            ->set('n_code', '1234567890')
+            ->set('password', 'wrong-password')
+            ->call('login')
+            ->assertHasErrors('n_code');
+
+        $this->assertSame(1, RateLimiter::attempts($this->ipOnlyKey()));
+
+        Livewire::test('auth.login')
+            ->set('n_code', '1234567890')
+            ->set('password', 'secret123')
+            ->call('login')
+            ->assertHasNoErrors()
+            ->assertRedirect('/');
+
+        // A successful login clears the account-scoped budgets but must not
+        // reset the source-IP failure budget.
+        $this->assertSame(1, RateLimiter::attempts($this->ipOnlyKey()));
+        $this->assertSame(0, RateLimiter::attempts($this->ipKey()));
+        $this->assertSame(0, RateLimiter::attempts($this->accountKey()));
+    }
+
+    public function test_normal_login_still_works_below_ip_only_threshold(): void
+    {
+        $this->makeUser('1234567890', 'secret123');
+
+        for ($i = 0; $i < 2; $i++) {
+            Livewire::test('auth.login')
+                ->set('n_code', '1234567890')
+                ->set('password', 'wrong-password')
+                ->call('login')
+                ->assertHasErrors('n_code');
+        }
+
+        $this->assertLessThan(25, RateLimiter::attempts($this->ipOnlyKey()));
+
+        Livewire::test('auth.login')
+            ->set('n_code', '1234567890')
+            ->set('password', 'secret123')
             ->call('login')
             ->assertHasNoErrors()
             ->assertRedirect('/');

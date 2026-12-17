@@ -1,18 +1,24 @@
 <?php
-use Livewire\Attributes\Layout;
-use Livewire\Attributes\Rule;
-use Livewire\Attributes\Title;
-use Livewire\Component;
 use Illuminate\Auth\Events\Lockout;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Session;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use Livewire\Attributes\Layout;
+use Livewire\Attributes\Rule;
+use Livewire\Attributes\Title;
+use Livewire\Component;
 
 return new class extends Component
 {
     protected $layout = 'components.layouts.auth';
+
+    // #2326: per-source-IP failure budget across all accounts, matching the
+    // API's IP-only dimension. 25/min instead of the API's 5/min because many
+    // staff share a hospital NAT gateway; only failed logins spend this budget,
+    // and 25 still cuts the audited ~120/min/IP password-spraying rate sharply.
+    protected const IP_ONLY_MAX_ATTEMPTS = 25;
 
     public string $title = 'Login';
 
@@ -44,12 +50,15 @@ return new class extends Component
             if (! Auth::attempt(['n_code' => $this->n_code, 'password' => $this->password], $this->remember)) {
                 RateLimiter::hit($this->throttleKey());
                 RateLimiter::hit($this->accountThrottleKey());
+                RateLimiter::hit($this->ipOnlyThrottleKey());
 
                 throw ValidationException::withMessages([
                     'n_code' => __('نام کاربری یا رمز عبور اشتباه است'),
                 ]);
             }
 
+            // Only the account-scoped budgets are cleared here; the per-IP
+            // failure budget (#2326) must survive a successful login.
             RateLimiter::clear($this->throttleKey());
             RateLimiter::clear($this->accountThrottleKey());
 
@@ -76,8 +85,9 @@ return new class extends Component
     {
         $ipLocked = RateLimiter::tooManyAttempts($this->throttleKey(), 5);
         $accountLocked = RateLimiter::tooManyAttempts($this->accountThrottleKey(), 5);
+        $ipOnlyLocked = RateLimiter::tooManyAttempts($this->ipOnlyThrottleKey(), self::IP_ONLY_MAX_ATTEMPTS);
 
-        if (! $ipLocked && ! $accountLocked) {
+        if (! $ipLocked && ! $accountLocked && ! $ipOnlyLocked) {
             return;
         }
 
@@ -86,6 +96,7 @@ return new class extends Component
         $seconds = max(
             RateLimiter::availableIn($this->throttleKey()),
             RateLimiter::availableIn($this->accountThrottleKey()),
+            RateLimiter::availableIn($this->ipOnlyThrottleKey()),
         );
 
         throw ValidationException::withMessages([
@@ -114,6 +125,15 @@ return new class extends Component
     protected function accountThrottleKey(): string
     {
         return 'login-account:'.hash('sha256', Str::transliterate(Str::lower($this->n_code)));
+    }
+
+    /**
+     * #2326: per-source-IP failed-login budget across all accounts, hashed so
+     * raw IPs never reach the cache. A successful login never clears it.
+     */
+    protected function ipOnlyThrottleKey(): string
+    {
+        return 'login-ip-only:'.hash('sha256', Str::transliterate((string) request()->ip()));
     }
 };
 ?>
