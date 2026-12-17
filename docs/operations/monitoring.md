@@ -42,9 +42,9 @@ with 503; `/up` remains reachable.
 
 ## Alert configuration
 
-`config/monitoring.php` is the single source of truth for the thresholds an
-external monitoring runner (cron, systemd timer or the hospital monitoring
-stack) compares against. All keys are env-overridable; defaults are conservative
+`config/monitoring.php` is the single source of truth for the thresholds the
+in-repo `ops:check` command evaluates every five minutes via the Laravel
+scheduler (issue #2333). All keys are env-overridable; defaults are conservative
 and contain no secrets.
 
 | Alert | Config keys / env | Default | Meaning |
@@ -58,10 +58,77 @@ and contain no secrets.
 | Certificate host/port | `MONITORING_CERT_HOST`, `MONITORING_CERT_PORT` | empty / `443` | Hostname served by the certificate |
 | Certificate warning | `monitoring.certificate.warn_days`, `MONITORING_CERT_WARN_DAYS` | `21` | Warn when fewer days remain |
 | Certificate critical | `monitoring.certificate.critical_days`, `MONITORING_CERT_CRITICAL_DAYS` | `7` | Critical when fewer days remain |
+| Backup freshness | `monitoring.backup.max_age_hours`, `MONITORING_BACKUP_MAX_AGE_HOURS` | `26` | Alert when the last successful `backup_runs` row is older than this (or absent) |
+| Scheduler heartbeat | `monitoring.scheduler.stale_minutes`, `MONITORING_SCHEDULER_STALE_MINUTES` | `15` | Alert when the previous `ops:check` heartbeat is older than this |
 
 Set the matching variables in `.env`, then rebuild the cached config
-(`php artisan config:clear && php artisan optimize`). The runner is operator
-owned; the repository ships the thresholds, not outbound notification secrets.
+(`php artisan config:clear && php artisan optimize`).
+
+### Built-in runner (`ops:check`)
+
+`php artisan ops:check` is registered in the scheduler every five minutes
+(`bootstrap/app.php`) and needs no external service, secret or outbound
+notification webhook. On each run it evaluates every enabled threshold, then:
+
+- **logs** each alert through `Log` (`error` for critical, `warning` for
+  warning) with `check` and `severity` context;
+- **records** each alert as a Bell notification (`type = monitoring_alert`)
+  for every user with the `admin` role via `NotificationService::send`, with a
+  per-check/per-day dedupe key so a persistent condition does not spam the bell;
+- **writes the scheduler heartbeat row** in `scheduler_heartbeats`
+  (`task = ops:check`, `last_run_at`, `last_status = ok|warning|alert`,
+  `alerts_count`). If the previous row is older than
+  `MONITORING_SCHEDULER_STALE_MINUTES`, the run emits a
+  `scheduler_heartbeat` alert before refreshing it;
+- exits **1** when at least one critical alert was emitted, **0** otherwise.
+
+The log + bell-record channel is the default delivery because choosing an
+external paging provider is an owner decision; wire an external channel to the
+`ops:check` exit status or the `ops:check alert:` log line if one is later
+approved. The check also runs from a manual `php artisan ops:check` and is
+covered by `tests/Feature/OpsCheckCommandTest.php`.
+
+The scheduler itself must be alive for any scheduled task to run. The existing
+cron line in `install-guid.md` §11 (`schedule:run`) covers `ops:check`; if this
+deployment prefers systemd over cron, install a timer equivalent to:
+
+```ini
+# /etc/systemd/system/h-dashboard-scheduler.timer
+[Unit]
+Description=Run the h-dashboard Laravel scheduler every minute
+
+[Timer]
+OnCalendar=*-*-* *:*:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+```ini
+# /etc/systemd/system/h-dashboard-scheduler.service
+[Unit]
+Description=h-dashboard Laravel scheduler
+
+[Service]
+Type=oneshot
+User=dashboard
+WorkingDirectory=/home/dashboard/h-dashboard
+ExecStart=/usr/bin/php artisan schedule:run
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now h-dashboard-scheduler.timer
+systemctl list-timers h-dashboard-scheduler.timer
+```
+
+To verify the heartbeat outside Laravel:
+
+```sql
+SELECT task, last_run_at, last_status, alerts_count
+FROM scheduler_heartbeats WHERE task = 'ops:check';
+```
 
 ### Failed jobs
 
@@ -70,10 +137,10 @@ SELECT count(*) FROM failed_jobs
 WHERE failed_at >= now() - interval '15 minutes';
 ```
 
-Compare the count with `MONITORING_FAILED_JOBS_THRESHOLD` (1 by default) and
-route the alert to the same on-call channel as the readiness probe. Inspect a
-sample with `php artisan queue:failed --json` (do not paste payloads or
-exception traces into a ticket — they can contain personal data).
+`ops:check` runs this query and compares the count with
+`MONITORING_FAILED_JOBS_THRESHOLD` (1 by default). Inspect a sample with
+`php artisan queue:failed --json` (do not paste payloads or exception traces
+into a ticket — they can contain personal data).
 
 ### Disk
 
@@ -81,7 +148,8 @@ exception traces into a ticket — they can contain personal data).
 df -Pk "$MONITORING_DISK_PATH" | awk 'NR==2 {gsub("%","",$5); print $5}'
 ```
 
-Alert at `MONITORING_DISK_WARN_PERCENT` (85) and page at
+`ops:check` calculates the same used percentage and emits a warning at
+`MONITORING_DISK_WARN_PERCENT` (85) and a critical alert at
 `MONITORING_DISK_CRITICAL_PERCENT` (95). `storage/logs/laravel.log` and the
 local backup archives under `storage/app/private/backup/` share this volume.
 
@@ -98,7 +166,18 @@ openssl s_client -connect "$MONITORING_CERT_HOST:$MONITORING_CERT_PORT" \
 ```
 
 A non-zero exit means the certificate expires within the warning window; repeat
-with `MONITORING_CERT_CRITICAL_DAYS` for the critical alert.
+with `MONITORING_CERT_CRITICAL_DAYS` for the critical alert. `ops:check`
+performs the equivalent TLS handshake itself when
+`MONITORING_CERT_ENABLED=true` and alerts at the same day thresholds.
+
+### Backup freshness and scheduler heartbeat
+
+The backup alert is critical when no successful `backup_runs` row exists or
+when the newest success is older than `MONITORING_BACKUP_MAX_AGE_HOURS` (26 by
+default, covering the daily 02:00 backup with a one-hour grace). The scheduler
+heartbeat alert fires when the previous `ops:check` row is older than
+`MONITORING_SCHEDULER_STALE_MINUTES` (15 by default, i.e. two missed five-minute
+runs); the current run always refreshes the row.
 
 ## Sentry activation
 

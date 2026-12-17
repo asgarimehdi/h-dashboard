@@ -28,6 +28,12 @@ class MonitoringConfigTest extends TestCase
         $this->assertSame(443, config('monitoring.certificate.port'));
         $this->assertSame(21, config('monitoring.certificate.warn_days'));
         $this->assertSame(7, config('monitoring.certificate.critical_days'));
+
+        $this->assertTrue((bool) config('monitoring.backup.enabled'));
+        $this->assertSame(26, config('monitoring.backup.max_age_hours'));
+
+        $this->assertTrue((bool) config('monitoring.scheduler.enabled'));
+        $this->assertSame(15, config('monitoring.scheduler.stale_minutes'));
     }
 
     public function test_production_env_template_documents_sentry_and_monitoring_knobs(): void
@@ -50,6 +56,10 @@ class MonitoringConfigTest extends TestCase
             'MONITORING_CERT_PORT=',
             'MONITORING_CERT_WARN_DAYS=',
             'MONITORING_CERT_CRITICAL_DAYS=',
+            'MONITORING_BACKUP_ENABLED=',
+            'MONITORING_BACKUP_MAX_AGE_HOURS=',
+            'MONITORING_SCHEDULER_ENABLED=',
+            'MONITORING_SCHEDULER_STALE_MINUTES=',
         ] as $key) {
             $this->assertStringContainsString($key, $template, ".env.example.pgsql must expose {$key}");
         }
@@ -78,11 +88,11 @@ class MonitoringConfigTest extends TestCase
         $this->assertIsString($guide, 'install-guid.md must be readable');
         $this->assertIsString($doc, 'docs/operations/monitoring.md must be readable');
 
-        foreach (['/up', '/ready', 'sentry:test', 'SENTRY_LARAVEL_DSN', 'MONITORING_FAILED_JOBS_THRESHOLD', 'MONITORING_CERT_WARN_DAYS', 'docs/operations/monitoring.md'] as $needle) {
+        foreach (['/up', '/ready', 'ops:check', 'sentry:test', 'SENTRY_LARAVEL_DSN', 'MONITORING_FAILED_JOBS_THRESHOLD', 'MONITORING_CERT_WARN_DAYS', 'docs/operations/monitoring.md'] as $needle) {
             $this->assertStringContainsString($needle, $guide, "install-guid.md must document {$needle}");
         }
 
-        foreach (['/ready', '/up', 'failed_jobs', 'disk', 'certificate', 'sentry:test', 'send_default_pii', 'MONITORING_CERT_WARN_DAYS'] as $needle) {
+        foreach (['/ready', '/up', 'failed_jobs', 'disk', 'certificate', 'ops:check', 'scheduler_heartbeats', 'sentry:test', 'send_default_pii', 'MONITORING_CERT_WARN_DAYS'] as $needle) {
             $this->assertStringContainsString($needle, $doc, "operations monitoring doc must document {$needle}");
         }
     }

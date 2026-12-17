@@ -5,11 +5,12 @@
 | Operations Monitoring & Alert Thresholds (Issue #2276)
 |--------------------------------------------------------------------------
 |
-| This file holds the thresholds an external monitoring runner (cron,
-| systemd timer, or the hospital's monitoring stack) compares against.
-| The readiness probe itself lives at /ready and checks database, Redis and
-| the queue connection; these values cover alerts that need an external
-| observer: failed queue jobs, disk usage and certificate expiry.
+| This file holds the thresholds that `php artisan ops:check` (scheduled
+| every five minutes, issue #2333) evaluates. The readiness probe itself
+| lives at /ready and checks database, Redis and the queue connection; these
+| values cover alerts that need an external observer or scheduled sweep:
+| failed queue jobs, disk usage, certificate expiry, backup freshness and
+| scheduler heartbeat staleness.
 |
 | Keep the defaults conservative and never put secrets here. All values are
 | env-overridable so a deployment can tune them without editing code.
@@ -40,6 +41,16 @@ return [
         'port' => (int) env('MONITORING_CERT_PORT', 443),
         'warn_days' => (int) env('MONITORING_CERT_WARN_DAYS', 21),
         'critical_days' => (int) env('MONITORING_CERT_CRITICAL_DAYS', 7),
+    ],
+
+    'backup' => [
+        'enabled' => (bool) env('MONITORING_BACKUP_ENABLED', true),
+        'max_age_hours' => (int) env('MONITORING_BACKUP_MAX_AGE_HOURS', 26),
+    ],
+
+    'scheduler' => [
+        'enabled' => (bool) env('MONITORING_SCHEDULER_ENABLED', true),
+        'stale_minutes' => (int) env('MONITORING_SCHEDULER_STALE_MINUTES', 15),
     ],
 
 ];

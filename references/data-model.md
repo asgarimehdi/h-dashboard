@@ -115,7 +115,8 @@ and PostGIS infrastructure). The entity reference in §4 covers all 49.
 **Disease registry** — `patients`, `diseases`, `disease_field_defs`, `disease_cases`
 
 **Notifications, audit and operations** — `notifications`, `activity_logs`,
-`activity_log_archives`, `backup_runs`, `import_runs`, `zabbix_devices`, `zabbix_sync_logs`
+`activity_log_archives`, `backup_runs`, `import_runs`, `scheduler_heartbeats`,
+`zabbix_devices`, `zabbix_sync_logs`
 
 ### Platform tables (framework / extension)
 
@@ -1239,6 +1240,30 @@ is scheduler state, not restorable hospital data.
 >
 > - `status` is `success` or `failure` (application vocabulary, no CHECK).
 > - `archive` is the archive file name/path; `message` carries the failure reason.
+
+#### `scheduler_heartbeats` — scheduler liveness evidence
+
+One row per scheduled task heartbeat (#2333). `ops:check` updates
+`task = ops:check` every five minutes. Deliberately outside `TableRegistry`:
+scheduler state is not restorable hospital data.
+
+| Column | Type | Null | Default | Key |
+|---|---|---|---|---|
+| `id` | bigint | no | `nextval(scheduler_heartbeats_id_seq)` | PK |
+| `task` | varchar(100) | no | — | U |
+| `last_run_at` | timestamp(0) | yes | — |  |
+| `last_status` | varchar(20) | yes | — |  |
+| `alerts_count` | integer | no | `0` |  |
+| `created_at` | timestamp(0) | yes | — |  |
+| `updated_at` | timestamp(0) | yes | — |  |
+
+- **Primary key:** (`id`)
+- `scheduler_heartbeats_task_unique` — unique (task)
+
+> **Notes**
+>
+> - `last_status` is `ok`, `warning` or `alert` (application vocabulary, no CHECK).
+> - `alerts_count` is the number of alerts emitted by the latest `ops:check` run.
 
 #### `import_runs` — committed import runs
 
