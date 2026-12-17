@@ -7284,9 +7284,6 @@
                                             "urgent"
                                         ]
                                     },
-                                    "unit_id": {
-                                        "type": "integer"
-                                    },
                                     "deadline": {
                                         "type": [
                                             "string",
@@ -7307,6 +7304,9 @@
                                             "description": "Maximum file size: 5120 kilobytes."
                                         },
                                         "maxItems": 5
+                                    },
+                                    "unit_id": {
+                                        "type": "integer"
                                     }
                                 },
                                 "required": [
@@ -8337,15 +8337,15 @@
                             "schema": {
                                 "type": "object",
                                 "properties": {
-                                    "unit_id": {
-                                        "type": "integer"
-                                    },
                                     "note": {
                                         "type": [
                                             "string",
                                             "null"
                                         ],
                                         "maxLength": 500
+                                    },
+                                    "unit_id": {
+                                        "type": "integer"
                                     }
                                 },
                                 "required": [
