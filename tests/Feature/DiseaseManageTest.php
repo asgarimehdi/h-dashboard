@@ -103,6 +103,27 @@ test('slug rejects persian letters and spaces', function () {
     $this->assertDatabaseCount('diseases', 0);
 });
 
+/**
+ * #2330 (audit #2266 F-8 a): `diseases.sort` is a PG `integer`; an oversized
+ * value must fail validation instead of overflowing the column.
+ */
+test('oversized sort is a validation error, not a 500', function () {
+    ['user' => $user] = $this->createUserWithUnit(['manage_diseases']);
+    $this->actingAs($user);
+
+    $countBefore = Disease::query()->count();
+
+    Livewire::test('disease.manage')
+        ->call('startCreateDisease')
+        ->set('nameFa', 'بیماری مرتب‌سازی بزرگ')
+        ->set('slug', 'huge-sort')
+        ->set('sort', 9999999999)
+        ->call('saveDisease')
+        ->assertHasErrors(['sort' => 'max']);
+
+    expect(Disease::query()->count())->toBe($countBefore);
+});
+
 test('update disease', function () {
     ['user' => $user] = $this->createUserWithUnit(['manage_diseases']);
     $this->actingAs($user);

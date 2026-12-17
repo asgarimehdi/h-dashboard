@@ -9,6 +9,9 @@ return new class extends Component
 {
     use Toast;
 
+    /** #2330 — the `<select>` only offers these; `save()` enforces it server-side. */
+    private const array DASHBOARD_REFRESH_OPTIONS = [0, 15, 30, 60];
+
     public bool $browserNotifications = false;
 
     public int $dashboardRefresh = 0; // 0 = off
@@ -65,6 +68,14 @@ return new class extends Component
 
         if (! ThemeFamilies::isValid($this->darkTheme, 'dark')) {
             $this->error('تم تیره انتخاب‌شده معتبر نیست.', position: 'toast-bottom');
+
+            return;
+        }
+
+        // #2330 (audit #2266 F-8 b): the select only offers 0/15/30/60; a
+        // crafted payload must not persist a 1-second poll interval.
+        if (! in_array($this->dashboardRefresh, self::DASHBOARD_REFRESH_OPTIONS, true)) {
+            $this->error('بازه بروزرسانی داشبورد معتبر نیست.', position: 'toast-bottom');
 
             return;
         }
