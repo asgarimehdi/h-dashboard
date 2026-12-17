@@ -20,6 +20,11 @@ use Illuminate\Support\Facades\Cache;
  * missing). The hash is written here by `put()` and is never read from the
  * Livewire snapshot: the snapshot is client-round-tripped and cannot be a
  * trust anchor.
+ *
+ * #2290: the payload is also bound to the user who created it (`owner_id`).
+ * The token is public in the Livewire snapshot, so possession of the UUID
+ * does not grant access: every read/delete must supply the current user and
+ * mismatch (or a legacy entry without `owner_id`) is treated as missing.
  */
 final class ImportPreviewStore
 {
@@ -33,9 +38,11 @@ final class ImportPreviewStore
     /**
      * @param  array<string, mixed>  $results  `HardwareImport`/`PersonImport` results (preview, counters, errors)
      * @param  string  $fileHash  sha256 of the previewed file's bytes (#1678)
+     * @param  int  $ownerId  user the preview belongs to (#2290)
      */
-    public static function put(string $token, array $results, string $fileHash): void
+    public static function put(string $token, array $results, string $fileHash, int $ownerId): void
     {
+        $results['owner_id'] = $ownerId;
         $results['file_hash'] = $fileHash;
 
         Cache::put(self::key($token), $results, self::TTL_SECONDS);
@@ -44,7 +51,7 @@ final class ImportPreviewStore
     /**
      * @return array<string, mixed>|null
      */
-    public static function get(?string $token): ?array
+    public static function get(?string $token, int $ownerId): ?array
     {
         if ($token === null || $token === '') {
             return null;
@@ -52,12 +59,27 @@ final class ImportPreviewStore
 
         $results = Cache::get(self::key($token));
 
-        return is_array($results) ? $results : null;
+        if (! is_array($results)) {
+            return null;
+        }
+
+        $owner = $results['owner_id'] ?? null;
+
+        // Fail closed: a missing or foreign owner is the same as no preview.
+        if (! is_int($owner) || $owner !== $ownerId) {
+            return null;
+        }
+
+        return $results;
     }
 
-    public static function forget(?string $token): void
+    public static function forget(?string $token, int $ownerId): void
     {
         if ($token === null || $token === '') {
+            return;
+        }
+
+        if (self::get($token, $ownerId) === null) {
             return;
         }
 
@@ -69,9 +91,9 @@ final class ImportPreviewStore
      *
      * @return array<int, array<string, mixed>>
      */
-    public static function rows(?string $token): array
+    public static function rows(?string $token, int $ownerId): array
     {
-        $results = self::get($token);
+        $results = self::get($token, $ownerId);
         $preview = $results['preview'] ?? [];
 
         if (! is_array($preview)) {

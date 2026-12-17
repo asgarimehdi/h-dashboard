@@ -811,7 +811,7 @@ function issue1678ConfirmWithSwappedFile(
         ->assertSet('showPreview', true);
 
     $token = (string) $livewire->get('previewToken');
-    $payload = ImportPreviewStore::get($token);
+    $payload = ImportPreviewStore::get($token, $user->id);
     $results = $livewire->get('importResults');
 
     $livewire->set('file', $swapped);
@@ -906,7 +906,7 @@ test('uploading a new hardware file clears the previous preview', function () {
         ->assertSet('importResults', null)
         ->assertSet('rowActions', []);
 
-    expect(ImportPreviewStore::get($token))->toBeNull();
+    expect(ImportPreviewStore::get($token, $this->user->id))->toBeNull();
 });
 
 test('uploading a new person file clears the previous preview', function () {
@@ -930,7 +930,7 @@ test('uploading a new person file clears the previous preview', function () {
         ->assertSet('importResults', null)
         ->assertSet('rowActions', []);
 
-    expect(ImportPreviewStore::get($token))->toBeNull();
+    expect(ImportPreviewStore::get($token, $this->user->id))->toBeNull();
 });
 
 test('confirm fails closed when the cached preview has no file hash', function () {
@@ -941,6 +941,7 @@ test('confirm fails closed when the cached preview has no file hash', function (
     // when this one lands. It has no `file_hash`, so confirm must refuse.
     $token = (string) Str::uuid();
     Cache::put(ImportPreviewStore::key($token), [
+        'owner_id' => $this->user->id,
         'created' => 1,
         'updated' => 0,
         'skipped' => 0,
