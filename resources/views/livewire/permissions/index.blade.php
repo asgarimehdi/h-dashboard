@@ -87,14 +87,19 @@ return new class extends Component
         \App\Support\RoleGuard::assertCriticalPermissionSurvives($permission);
 
         try {
-            // Issue #1823: capture the holders BEFORE the delete — the pivots
-            // cascade away with the permission, and deleting it strips the
-            // privilege from every holder, so their tokens must die with it.
-            $holderIds = $this->permissionHolderIds($permission);
+            // Issue #1823: deleting a permission strips the privilege from
+            // every holder, so their tokens must die with it.
+            //
+            // Issue #2327: holders are read INSIDE the transaction after the
+            // shared authorization lock is held — a concurrent assignment
+            // committed before the lock must be included in the revocation.
+            \Illuminate\Support\Facades\DB::transaction(function () use ($permission): void {
+                \App\Support\AuthorizationMutationLock::acquire();
+                $holderIds = $this->permissionHolderIds($permission);
 
-            \Illuminate\Support\Facades\DB::transaction(function () use ($permission, $holderIds): void {
                 // #2238: holders first, in id order, before the permission
-                // delete cascades the pivot rows (`users → pivot → tokens`).
+                // delete cascades the pivot rows
+                // (`authorization lock → users → pivot → tokens`).
                 $this->lockHolderIds($holderIds);
                 $permission->delete();
                 $this->revokeTokensForUserIds($holderIds);
@@ -210,10 +215,17 @@ return new class extends Component
             $this->verifyPasswordConfirmation();
         }
 
-        $holderIds = $nameChanged ? $this->permissionHolderIds($permission) : [];
-
         try {
-            \Illuminate\Support\Facades\DB::transaction(function () use ($permission, $holderIds): void {
+            \Illuminate\Support\Facades\DB::transaction(function () use ($permission): void {
+                \App\Support\AuthorizationMutationLock::acquire();
+
+                // #2327: re-read the current name and holders INSIDE the
+                // transaction after the shared authorization lock is held, so
+                // a concurrent rename/assignment cannot be missed.
+                $currentName = Permission::query()->whereKey($permission->getKey())->value('name');
+                $revokesHolders = $currentName !== null && $currentName !== $this->name;
+                $holderIds = $revokesHolders ? $this->permissionHolderIds($permission) : [];
+
                 // #2238: lock the holders before the rename/delete-all, even
                 // when the set is empty for a label-only edit.
                 $this->lockHolderIds($holderIds);
