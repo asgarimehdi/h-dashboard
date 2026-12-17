@@ -10,7 +10,7 @@
 
 **64 spec files** in `tests/e2e/` (`find tests/e2e -name '*.spec.ts' | wc -l`, on `beta @ 7325b6ec`, 2026-11-14) — **63 on an ordinary PR**, because `theme/sweep-35.spec.ts` is ignored unless `SWEEP_35=1` (`playwright.config.ts:21`). For the test total run `npx playwright test --list` under a live e2e env — a static `test(` grep undercounts loop-generated suites, and the list needs the run-state env, so no absolute test count is recorded here. Covers auth, navigation, RBAC, CRUD for users/tickets/personnel/units/hardware, reports, maps, dashboard, settings, search, activity log, tools, org chart, and the IT/Zabbix pages.
 
-> CI runs the suite in the e2e job of `.github/workflows/test.yml` (non-blocking ramp, `continue-on-error: true` until two consecutive green runs — see #867).
+> CI runs the suite in the `e2e-1`/`e2e-2`/`e2e-3` shards of `.github/workflows/test.yml` — **blocking since #867** (the old informational ramp and its counter history are recorded in the job comments).
 
 Newest suites since the 2026-09-25 review: `reports/daily-window`, `dashboard/ticket-trend-window`, `it/zabbix-unavailable`, `it/monitoring`, `organization/units-tree`, `organization/unit-map-boundary`, `hr/org-chart`, `personnel/list`.
 
@@ -64,7 +64,7 @@ npx playwright test --reporter=list    # only if .env is already swapped and the
 ```bash
 npm run typecheck    # tsc --noEmit over tests/e2e/** + playwright.config.ts
 ```
-Playwright only transpiles the specs — it never type-checks them — so a type error used to surface at runtime, and with `retries: 2` in CI it could hide as a flake. `tsconfig.json` scopes the check to exactly the TypeScript that exists in this repo (`tests/e2e/**/*` + `playwright.config.ts`, `strict`, `noEmit`). **No ratchet/ceiling is in place for the e2e surface** — it is clean; if it ever needs one, raise a documented max here instead of dropping `@ts-nocheck` into a spec. `resources/js` has its own, separate ratchet (issue #1438): `tsconfig.js.json` + per-file `// @ts-check`, run by the blocking `js-typecheck` CI job — do not confuse the two signals. Wired **non-blocking** on purpose: the CI `typecheck` job is `continue-on-error: true` (same shape as `coverage-report` and `e2e`), so it never gates and never touches the blocking `lint`/`test`/`phpstan` jobs. `npm ci` in that job doubles as the lock-file consistency check.
+Playwright only transpiles the specs — it never type-checks them — so a type error used to surface at runtime, and with `retries: 2` in CI it could hide as a flake. `tsconfig.json` scopes the check to exactly the TypeScript that exists in this repo (`tests/e2e/**/*` + `playwright.config.ts`, `strict`, `noEmit`). **No ratchet/ceiling is in place for the e2e surface** — it is clean; if it ever needs one, raise a documented max here instead of dropping `@ts-nocheck` into a spec. `resources/js` has its own, separate ratchet (issue #1438): `tsconfig.js.json` + per-file `// @ts-check`, run by the blocking `js-typecheck` CI job — do not confuse the two signals. Wired **non-blocking** on purpose: the CI `typecheck` job is `continue-on-error: true` (same shape as `coverage-report`), so it never gates and never touches the blocking `lint`/`test`/`phpstan` jobs. `npm ci` in that job doubles as the lock-file consistency check.
 
 ### Common failure → cause
 | Symptom | Cause | Fix |
