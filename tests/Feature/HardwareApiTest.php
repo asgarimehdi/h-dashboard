@@ -181,6 +181,32 @@ class HardwareApiTest extends TestCase
             ->assertJsonPath('data.0.person.unit', $unit->name);
     }
 
+    public function test_nullable_hardware_columns_serialize_as_null(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['manage_hardware']);
+        $person = Person::first();
+        $hardware = Hardware::create(['n_code' => $person->n_code, 'pc_name' => 'PC-NULL']);
+
+        $nullable = [
+            'type', 'os', 'ip_valid', 'ip_local', 'mac', 'net_type', 'switch', 'port',
+            'vlan', 'motherboard', 'cpu', 'ram', 'hdd', 'comments',
+        ];
+
+        $token = $this->createApiToken($user, ['hardware:read']);
+
+        $list = $this->apiGet('/api/hardware', $token)->assertStatus(200);
+        foreach ($nullable as $field) {
+            $this->assertArrayHasKey($field, $list->json('data.0'));
+            $this->assertNull($list->json("data.0.{$field}"), "List {$field} must serialize as null.");
+        }
+
+        $show = $this->apiGet("/api/hardware/{$hardware->id}", $token)->assertStatus(200);
+        foreach ($nullable as $field) {
+            $this->assertArrayHasKey($field, $show->json('data'));
+            $this->assertNull($show->json("data.{$field}"), "Show {$field} must serialize as null.");
+        }
+    }
+
     public function test_user_can_create_hardware(): void
     {
         ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['manage_hardware']);

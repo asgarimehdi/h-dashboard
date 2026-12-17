@@ -2,10 +2,14 @@
 
 namespace App\OpenApi\Transformers;
 
+use App\Support\HardwareAuditChange;
 use Dedoc\Scramble\Contracts\DocumentTransformer;
 use Dedoc\Scramble\OpenApiContext;
 use Dedoc\Scramble\Support\Generator\Combined\AnyOf;
 use Dedoc\Scramble\Support\Generator\Components;
+use Dedoc\Scramble\Support\Generator\Header;
+use Dedoc\Scramble\Support\Generator\MediaType;
+use Dedoc\Scramble\Support\Generator\MissingValue;
 use Dedoc\Scramble\Support\Generator\OpenApi;
 use Dedoc\Scramble\Support\Generator\Operation;
 use Dedoc\Scramble\Support\Generator\Parameter;
@@ -83,30 +87,128 @@ final class ApiContractTransformer implements DocumentTransformer
      * (`HardwareController::index`, `HardwareAuditController::index`,
      * `HrStatsController::personnel`, `HrAnalyticsController`, `ReportController`).
      *
-     * @var array<string, list<array{name: string, description: string, default: int}>>
+     * @var array<string, list<array{name: string, description: string, default: int, minimum: int, maximum: int}>>
      */
     private const DOCUMENTED_QUERY_PARAMETERS = [
         'hardware' => [
-            ['name' => 'per_page', 'description' => 'Number of results per page (1-100). Defaults to 10.', 'default' => 10],
+            ['name' => 'per_page', 'description' => 'Number of results per page (1-100). Defaults to 10.', 'default' => 10, 'minimum' => 1, 'maximum' => 100],
         ],
         'hardware/{hardware}/audits' => [
-            ['name' => 'per_page', 'description' => 'Number of results per page (1-50). Defaults to 20.', 'default' => 20],
+            ['name' => 'per_page', 'description' => 'Number of results per page (1-50). Defaults to 20.', 'default' => 20, 'minimum' => 1, 'maximum' => 50],
         ],
         'hr/personnel' => [
-            ['name' => 'per_page', 'description' => 'Number of results per page (1-100). Defaults to 20.', 'default' => 20],
+            ['name' => 'per_page', 'description' => 'Number of results per page (1-100). Defaults to 20.', 'default' => 20, 'minimum' => 1, 'maximum' => 100],
         ],
         'hr/analytics/headcount-trend' => [
-            ['name' => 'months', 'description' => 'Number of monthly buckets, oldest first (1-24). Defaults to 12.', 'default' => 12],
+            ['name' => 'months', 'description' => 'Number of monthly buckets, oldest first (1-24). Defaults to 12.', 'default' => 12, 'minimum' => 1, 'maximum' => 24],
         ],
         'hr/analytics/vacancy-trend' => [
-            ['name' => 'months', 'description' => 'Number of monthly buckets, oldest first (1-24). Defaults to 12.', 'default' => 12],
+            ['name' => 'months', 'description' => 'Number of monthly buckets, oldest first (1-24). Defaults to 12.', 'default' => 12, 'minimum' => 1, 'maximum' => 24],
         ],
         'reports/todos' => [
-            ['name' => 'days', 'description' => 'Length of the by-day window in days (1-365). Defaults to 30.', 'default' => 30],
+            ['name' => 'days', 'description' => 'Length of the by-day window in days (1-365). Defaults to 30.', 'default' => 30, 'minimum' => 1, 'maximum' => 365],
         ],
         'reports/tickets' => [
-            ['name' => 'days', 'description' => 'Length of the by-day window in days (1-365). Defaults to 30.', 'default' => 30],
+            ['name' => 'days', 'description' => 'Length of the by-day window in days (1-365). Defaults to 30.', 'default' => 30, 'minimum' => 1, 'maximum' => 365],
         ],
+    ];
+
+    /**
+     * Laravel's own paginator reads `?page=` on every paginated endpoint; the
+     * `per_page` caps mirror the controllers' `PerPage(...)` rule.
+     *
+     * @var array<string, int>
+     */
+    private const PAGINATED_PATHS = [
+        'hardware' => 100,
+        'hardware/{hardware}/audits' => 50,
+        'hr/personnel' => 100,
+        'persons' => 100,
+        'tickets' => 100,
+        'tickets/{ticket}/comments' => 100,
+        'todos' => 100,
+        'units' => 100,
+        'notifications' => 100,
+    ];
+
+    /**
+     * The allowlists from `HardwareController::index()` and
+     * `PersonController::index()`.
+     *
+     * @var list<string>
+     */
+    private const HARDWARE_SORT_COLUMNS = [
+        'id', 'n_code', 'pc_name', 'type', 'os', 'created_at', 'shutdown',
+        'mark', 'ip_valid', 'ip_local', 'mac', 'cpu', 'ram', 'hdd',
+    ];
+
+    /**
+     * @var list<string>
+     */
+    private const PERSON_SORT_COLUMNS = [
+        'n_code', 'f_name', 'l_name', 'created_at', 'u_id', 's_id', 't_id', 'e_id', 'r_id',
+    ];
+
+    /**
+     * The values `HardwareAuditController::getActionLabel()` and
+     * `getSourceLabel()` know, in the order the controller labels them.
+     *
+     * @var list<string>
+     */
+    private const AUDIT_ACTIONS = [
+        'created', 'updated', 'deleted', 'bulk_mark', 'bulk_delete', 'force_deleted', 'rollback',
+    ];
+
+    /**
+     * @var list<string>
+     */
+    private const AUDIT_SOURCES = ['web', 'api', 'import', 'bulk'];
+
+    /**
+     * @var list<string>
+     */
+    private const GIS_BBOX_PATHS = [
+        'gis/units', 'gis/hardware', 'gis/tickets', 'gis/stats', 'gis/clusters', 'gis/disease-map',
+    ];
+
+    /**
+     * @var list<string>
+     */
+    private const NUMERIC_PATH_PARAMETERS = [
+        'unit', 'hardware', 'audit', 'ticket', 'comment', 'todo', 'attachment', 'unitId',
+    ];
+
+    /**
+     * @var list<string>
+     */
+    private const N_CODE_PATH_PARAMETERS = ['person', 'n_code'];
+
+    /**
+     * @var list<string>
+     */
+    private const HARDWARE_NULLABLE_FIELDS = [
+        'type', 'os', 'ip_valid', 'ip_local', 'mac', 'net_type', 'switch',
+        'port', 'vlan', 'motherboard', 'cpu', 'ram', 'hdd', 'comments',
+    ];
+
+    /**
+     * @var list<string>
+     */
+    private const GIS_HARDWARE_NULLABLE_FIELDS = ['type', 'os', 'cpu', 'ram', 'hdd'];
+
+    /**
+     * Request-body date fields validated with Laravel's `date` rule; Scramble
+     * does not infer the `date` format from it and defaults to `date-time`.
+     *
+     * @var array<string, array<string, list<string>>>
+     */
+    private const REQUEST_DATE_FIELDS = [
+        'post hardware' => ['application/json' => ['clean_at']],
+        'put hardware/{hardware}' => ['application/json' => ['clean_at']],
+        'post tickets' => ['multipart/form-data' => ['deadline']],
+        'put tickets/{ticket}' => ['application/json' => ['deadline']],
+        'post todos' => ['application/json' => ['start_at', 'end_at']],
+        'put todos/{todo}' => ['application/json' => ['start_at', 'end_at']],
     ];
 
     /**
@@ -193,6 +295,8 @@ final class ApiContractTransformer implements DocumentTransformer
         $components = $document->components;
 
         $this->registerComponents($components);
+        $this->pinTicketCommentSchema($components);
+        $this->documentComponentHeaders($components);
 
         // The server URL must not bake a developer's APP_URL into the committed
         // file: the drift check in CI would then fail on every machine.
@@ -540,10 +644,19 @@ final class ApiContractTransformer implements DocumentTransformer
 
         $operation->responses = array_values($responses);
 
+        $key = ltrim($path, '/');
+
         $this->documentBinaryDownloads($operation, $path);
         $this->pinZabbixItemIdSchemas($operation, $path);
         $this->pinLoginAbilitiesSchema($operation, $path);
         $this->repointProjectedSchemas($operation, $path, $components);
+        $this->pinPaginationParameters($operation, $key);
+        $this->pinQueryParameterSemantics($operation, $key);
+        $this->pinRequestDateFormats($operation, $key);
+        $this->pinPathParameterConstraints($operation, $key);
+        $this->pinResponseShapes($operation, $key);
+        $this->documentConditionalRequestParameter($operation, $key);
+        $this->documentResponseHeaders($operation, $key);
         $this->tagAuthenticationOperation($operation, $path);
     }
 
@@ -767,6 +880,8 @@ final class ApiContractTransformer implements DocumentTransformer
 
             $type = new IntegerType;
             $type->default($definition['default']);
+            $type->setMin($definition['minimum']);
+            $type->setMax($definition['maximum']);
 
             $operation->addParameters([
                 Parameter::make($definition['name'], 'query')
@@ -774,6 +889,711 @@ final class ApiContractTransformer implements DocumentTransformer
                     ->setSchema(Schema::fromType($type)),
             ]);
         }
+    }
+
+    /**
+     * The paginator reads `?page=` on every Laravel-paginated endpoint and every
+     * `per_page` is capped by `PerPage(...)` in the controller.
+     */
+    private function pinPaginationParameters(Operation $operation, string $key): void
+    {
+        if ($operation->method !== 'get') {
+            return;
+        }
+
+        $maxPerPage = self::PAGINATED_PATHS[$key] ?? null;
+
+        if ($maxPerPage === null) {
+            return;
+        }
+
+        foreach ($this->queryParameters($operation, 'per_page') as $parameter) {
+            $schema = $parameter->schema;
+            $type = $schema instanceof Schema ? $schema->type : null;
+
+            if ($type instanceof IntegerType) {
+                $type->setMin(1)->setMax($maxPerPage);
+            } elseif ($type instanceof NumberType) {
+                $type->type = 'integer';
+                $type->setMin(1)->setMax($maxPerPage);
+            } else {
+                $replacement = (new IntegerType)->setMin(1)->setMax($maxPerPage);
+
+                if ($type instanceof Type && ! $type->default instanceof MissingValue) {
+                    $replacement->default($type->default);
+                }
+
+                $parameter->setSchema(Schema::fromType($replacement));
+                $type = $replacement;
+            }
+
+            if ($parameter->description === '') {
+                $default = $type instanceof Type && ! $type->default instanceof MissingValue ? $type->default : null;
+                $parameter->description = 'Number of results per page (1-'.$maxPerPage.')'
+                    .(is_int($default) ? ". Defaults to {$default}." : '.');
+            }
+        }
+
+        if ($this->queryParameters($operation, 'page') !== []) {
+            return;
+        }
+
+        $page = new IntegerType;
+        $page->default(1);
+        $page->setMin(1);
+
+        $operation->addParameters([
+            Parameter::make('page', 'query')
+                ->description('Page number to return (1-based). Defaults to 1.')
+                ->setSchema(Schema::fromType($page)),
+        ]);
+    }
+
+    /**
+     * Query parameter types, defaults, enums, bounds and descriptions that the
+     * controller/rules apply but Scramble cannot infer (or infers loosely).
+     */
+    private function pinQueryParameterSemantics(Operation $operation, string $key): void
+    {
+        if ($operation->method !== 'get') {
+            return;
+        }
+
+        if ($key === 'hr/org-chart/expandable') {
+            foreach ($this->queryParameters($operation, 'initial_limit') as $parameter) {
+                $type = new IntegerType;
+                $type->default(20)->setMin(1)->setMax(100);
+                $parameter->setSchema(Schema::fromType($type));
+
+                if ($parameter->description === '') {
+                    $parameter->description = 'Maximum number of root units returned initially (1-100). Defaults to 20.';
+                }
+            }
+        }
+
+        if ($key === 'todos') {
+            foreach ($this->queryParameters($operation, 'is_completed') as $parameter) {
+                $schema = $parameter->schema;
+                $type = $schema instanceof Schema ? $schema->type : null;
+
+                if ($type instanceof BooleanType) {
+                    // Omitted means "no filter"; never document it as false.
+                    $type->default = new MissingValue;
+                    $type->nullable = false;
+                } else {
+                    $parameter->setSchema(Schema::fromType(new BooleanType));
+                }
+
+                if ($parameter->description === '') {
+                    $parameter->description = 'Filter by completion state. Omit to return both completed and open todos.';
+                }
+            }
+
+            foreach (['month' => [1, 12], 'year' => [1, 9999]] as $name => [$min, $max]) {
+                foreach ($this->queryParameters($operation, $name) as $parameter) {
+                    $schema = $parameter->schema;
+                    $type = $schema instanceof Schema ? $schema->type : null;
+
+                    if ($type instanceof NumberType) {
+                        $type->type = 'integer';
+                        $type->nullable = true;
+                        $type->setMin($min)->setMax($max);
+                    } else {
+                        $replacement = new IntegerType;
+                        $replacement->nullable = true;
+                        $replacement->setMin($min)->setMax($max);
+                        $parameter->setSchema(Schema::fromType($replacement));
+                    }
+                }
+            }
+
+            foreach ($this->queryParameters($operation, 'date') as $parameter) {
+                $this->setTypeFormat($parameter, 'date');
+            }
+        }
+
+        if ($key === 'gis/clusters') {
+            foreach ($this->queryParameters($operation, 'zoom') as $parameter) {
+                $this->setIntegerBoundsAndDefault($parameter, 0, 22, 10);
+            }
+        }
+
+        if ($key === 'gis/disease-map') {
+            foreach ($this->queryParameters($operation, 'zoom') as $parameter) {
+                $this->setIntegerBoundsAndDefault($parameter, 0, 22, 0);
+            }
+        }
+
+        if ($key === 'zabbix/traffic') {
+            foreach ($this->queryParameters($operation, 'duration') as $parameter) {
+                $this->setIntegerBoundsAndDefault($parameter, 60, 86400, 3600);
+            }
+        }
+
+        if ($key === 'notifications') {
+            foreach ($this->queryParameters($operation, 'cursor') as $parameter) {
+                $schema = $parameter->schema;
+                $type = $schema instanceof Schema ? $schema->type : null;
+
+                if ($type instanceof IntegerType) {
+                    $type->setMin(1);
+                } elseif ($type instanceof NumberType) {
+                    $type->type = 'integer';
+                    $type->setMin(1);
+                } else {
+                    $replacement = new IntegerType;
+                    $replacement->setMin(1);
+                    $parameter->setSchema(Schema::fromType($replacement));
+                }
+            }
+        }
+
+        if ($key === 'hardware') {
+            $this->setStringEnumAndDefault($operation, 'sort_by', self::HARDWARE_SORT_COLUMNS, 'id');
+            $this->setStringEnumAndDefault($operation, 'sort_dir', ['asc', 'desc'], 'desc');
+        }
+
+        if ($key === 'persons') {
+            $this->setStringEnumAndDefault($operation, 'sort_by', self::PERSON_SORT_COLUMNS, 'n_code');
+            $this->setStringEnumAndDefault($operation, 'sort_dir', ['asc', 'desc'], 'asc');
+        }
+
+        if (in_array($key, ['hardware/{hardware}/audits', 'hardware/{hardware}/audits/export'], true)) {
+            foreach (['date_from', 'date_to'] as $name) {
+                foreach ($this->queryParameters($operation, $name) as $parameter) {
+                    $this->setTypeFormat($parameter, 'date');
+                }
+            }
+
+            $this->setStringEnumIfPresent($operation, 'action', self::AUDIT_ACTIONS);
+            $this->setStringEnumIfPresent($operation, 'source', self::AUDIT_SOURCES);
+            $this->setStringEnumIfPresent($operation, 'field', HardwareAuditChange::AUDITED_FIELDS);
+        }
+
+        if (in_array($key, self::GIS_BBOX_PATHS, true)) {
+            foreach ($this->queryParameters($operation, 'bbox') as $parameter) {
+                $parameter->description = 'Bounding box filter as `minLon,minLat,maxLon,maxLat` in WGS84 degrees '
+                    .'(longitude -180..180, latitude -90..90; requires minLon < maxLon).';
+            }
+        }
+    }
+
+    /**
+     * Pin request-body date fields to `format: date` (validated with Laravel's
+     * `date` rule). Runs for PUT before PATCH is cloned from it.
+     */
+    private function pinRequestDateFormats(Operation $operation, string $key): void
+    {
+        $mediaFields = self::REQUEST_DATE_FIELDS[$operation->method.' '.$key] ?? null;
+
+        if ($mediaFields === null) {
+            return;
+        }
+
+        $body = $operation->requestBodyObject;
+
+        if (! $body instanceof RequestBodyObject) {
+            return;
+        }
+
+        foreach ($mediaFields as $media => $fields) {
+            if (! array_key_exists($media, $body->content)) {
+                continue;
+            }
+
+            $content = $body->getContent($media);
+
+            if (! $content instanceof MediaType || ! $content->schema instanceof Schema) {
+                continue;
+            }
+
+            $schema = $content->schema->type;
+
+            if (! $schema instanceof ObjectType) {
+                continue;
+            }
+
+            foreach ($fields as $field) {
+                $property = $schema->properties[$field] ?? null;
+
+                if ($property instanceof Type) {
+                    $property->format('date');
+                }
+            }
+        }
+    }
+
+    /**
+     * Numeric route parameters are constrained by `->where(…, '[0-9]{1,18}')`,
+     * `{person}`/`{n_code}` are 10-character national codes, and notification
+     * ids are constrained by `whereUuid`.
+     */
+    private function pinPathParameterConstraints(Operation $operation, string $key): void
+    {
+        foreach ($operation->parameters as $parameter) {
+            if (! $parameter instanceof Parameter || $parameter->in !== 'path') {
+                continue;
+            }
+
+            $schema = $parameter->schema;
+
+            if (! $schema instanceof Schema) {
+                continue;
+            }
+
+            $type = $schema->type;
+
+            if (in_array($parameter->name, self::NUMERIC_PATH_PARAMETERS, true)) {
+                if ($type instanceof NumberType) {
+                    $type->type = 'integer';
+                    $type->pattern('^[0-9]{1,18}$');
+                } else {
+                    $parameter->setSchema(Schema::fromType((new IntegerType)->pattern('^[0-9]{1,18}$')));
+                }
+            } elseif (in_array($parameter->name, self::N_CODE_PATH_PARAMETERS, true)) {
+                if ($type instanceof StringType) {
+                    $type->setMin(10)->setMax(10);
+                } else {
+                    $parameter->setSchema(Schema::fromType((new StringType)->setMin(10)->setMax(10)));
+                }
+            } elseif ($parameter->name === 'id' && str_contains($key, 'notifications/')) {
+                if ($type instanceof StringType) {
+                    $type->format('uuid');
+                } else {
+                    $parameter->setSchema(Schema::fromType((new StringType)->format('uuid')));
+                }
+            }
+        }
+    }
+
+    /**
+     * Response-body shape corrections for values Scramble cannot infer from
+     * the controller's array/JSON payloads.
+     */
+    private function pinResponseShapes(Operation $operation, string $key): void
+    {
+        if ($key === 'hardware' && $operation->method === 'get') {
+            $response = $this->inlineResponse($operation, 200);
+            $outer = $response ? $this->jsonObjectType($response) : null;
+            $data = $outer?->properties['data'] ?? null;
+
+            if ($data instanceof ArrayType && $data->items instanceof ObjectType) {
+                $this->pinHardwareObject($data->items);
+            }
+        }
+
+        if ($key === 'hardware' && $operation->method === 'post') {
+            $response = $this->inlineResponse($operation, 201);
+            $outer = $response ? $this->jsonObjectType($response) : null;
+            $data = $outer?->properties['data'] ?? null;
+
+            if ($data instanceof ObjectType) {
+                $this->pinHardwareObject($data);
+            }
+        }
+
+        if ($key === 'hardware/{hardware}' && in_array($operation->method, ['get', 'put'], true)) {
+            $response = $this->inlineResponse($operation, 200);
+            $outer = $response ? $this->jsonObjectType($response) : null;
+            $data = $outer?->properties['data'] ?? null;
+
+            if ($data instanceof ObjectType) {
+                $this->pinHardwareObject($data);
+            }
+        }
+
+        if ($key === 'gis/hardware' && $operation->method === 'get') {
+            $response = $this->inlineResponse($operation, 200);
+            $outer = $response ? $this->jsonObjectType($response) : null;
+            $features = $outer?->properties['features'] ?? null;
+
+            if ($features instanceof ArrayType && $features->items instanceof ObjectType) {
+                $properties = $this->propertyObject($features->items, 'properties');
+
+                if ($properties !== null) {
+                    foreach (self::GIS_HARDWARE_NULLABLE_FIELDS as $field) {
+                        $this->makeNullableString($properties, $field);
+                    }
+
+                    $unit = $this->propertyObject($properties, 'unit');
+
+                    if ($unit !== null) {
+                        $unit->addProperty('id', new IntegerType);
+                    }
+                }
+            }
+        }
+
+        if ($key === 'hardware/{hardware}/audits' && $operation->method === 'get') {
+            $response = $this->inlineResponse($operation, 200);
+            $outer = $response ? $this->jsonObjectType($response) : null;
+            $data = $outer?->properties['data'] ?? null;
+
+            if ($data instanceof ArrayType && $data->items instanceof ObjectType) {
+                // The list never includes `diff_summary`; only `show()` does.
+                unset($data->items->properties['diff_summary']);
+                $data->items->required = array_values(array_diff($data->items->required, ['diff_summary']));
+            }
+        }
+
+        if ($key === 'hardware/{hardware}/audits/{audit}' && $operation->method === 'get') {
+            $response = $this->inlineResponse($operation, 200);
+            $outer = $response ? $this->jsonObjectType($response) : null;
+            $data = $outer?->properties['data'] ?? null;
+
+            if ($data instanceof ObjectType) {
+                // Present only when the audit has changes.
+                $data->required = array_values(array_diff($data->required, ['diff_summary']));
+            }
+        }
+
+        if ($key === 'hardware/{hardware}/audits/{audit}/rollback' && $operation->method === 'post') {
+            $response = $this->inlineResponse($operation, 200);
+            $outer = $response ? $this->jsonObjectType($response) : null;
+            $data = $outer?->properties['data'] ?? null;
+
+            if ($data instanceof ObjectType) {
+                $anyOf = new AnyOf;
+                $anyOf->setItems([new StringType, new BooleanType]);
+                $data->addProperty('restored_value', $anyOf);
+            }
+        }
+
+        if ($key === 'units/{unit}' && $operation->method === 'delete') {
+            $response = $this->inlineResponse($operation, 422);
+
+            if ($response !== null && array_key_exists('application/json', $response->content)) {
+                $schema = $response->getContent('application/json');
+
+                if ($schema instanceof Schema) {
+                    $branch = $this->findObjectWithProperty($schema->type, 'blockers');
+
+                    if ($branch !== null) {
+                        $blockers = (new ObjectType)->additionalProperties(new IntegerType);
+                        $branch->addProperty('blockers', $blockers);
+                    }
+                }
+            }
+        }
+    }
+
+    private function documentConditionalRequestParameter(Operation $operation, string $key): void
+    {
+        if ($operation->method !== 'get' || $key !== 'notifications/unread-count') {
+            return;
+        }
+
+        foreach ($operation->parameters as $parameter) {
+            if ($parameter instanceof Parameter
+                && $parameter->in === 'header'
+                && $parameter->name === 'If-None-Match') {
+                return;
+            }
+        }
+
+        $operation->addParameters([
+            Parameter::make('If-None-Match', 'header')
+                ->description('Previously returned `ETag`. When it matches the current unread set, the endpoint answers 304 with no body.')
+                ->setSchema(Schema::fromType(new StringType)),
+        ]);
+    }
+
+    /**
+     * Every inline response answers through the api middleware group, so it
+     * always carries Cache-Control (and X-Request-Id where the middleware
+     * returns the response). Extra headers are pinned per endpoint.
+     */
+    private function documentResponseHeaders(Operation $operation, string $key): void
+    {
+        foreach ($operation->responses ?? [] as $response) {
+            if (! $response instanceof Response) {
+                continue;
+            }
+
+            $response->addHeader('Cache-Control', $this->stringHeader(
+                'Always `private, no-store, max-age=0` because API payloads are PII-bearing.'
+            ));
+
+            $code = (string) $response->code;
+
+            if (str_starts_with($code, '2') || str_starts_with($code, '3')) {
+                $response->addHeader('X-Request-Id', $this->stringHeader(
+                    'Correlation id for this request, echoed in application logs.'
+                ));
+            }
+
+            if ($code === '429') {
+                $response->addHeader('Retry-After', $this->integerHeader('Seconds until the next request is allowed.'));
+                $response->addHeader('X-RateLimit-Limit', $this->integerHeader('Maximum requests allowed in the current window.'));
+                $response->addHeader('X-RateLimit-Remaining', $this->integerHeader('Requests remaining in the current window.'));
+                $response->addHeader('X-RateLimit-Reset', $this->integerHeader('Unix timestamp when the rate limit window resets.'));
+            }
+        }
+
+        if ($operation->method !== 'get') {
+            return;
+        }
+
+        if ($key === 'notifications/unread-count') {
+            foreach ([200, 304] as $code) {
+                $response = $this->inlineResponse($operation, $code);
+
+                if ($response === null) {
+                    continue;
+                }
+
+                $response->addHeader('ETag', $this->stringHeader(
+                    'Opaque validator derived from the caller\'s unread notification set.'
+                ));
+                $response->addHeader('Vary', $this->stringHeader(
+                    'Always includes `Authorization` so per-caller caches stay separate.'
+                ));
+            }
+
+            return;
+        }
+
+        if ($key === 'tickets/{ticket}/attachments/{attachment}') {
+            $response = $this->inlineResponse($operation, 200);
+
+            if ($response !== null) {
+                $response->addHeader('Content-Disposition', $this->stringHeader(
+                    '`inline` for jpg/jpeg/png/pdf, otherwise `attachment`.'
+                ));
+                $response->addHeader('X-Content-Type-Options', $this->stringHeader('Always `nosniff`.'));
+                $response->addHeader('X-Frame-Options', $this->stringHeader('Always `DENY`.'));
+            }
+
+            return;
+        }
+
+        if ($key === 'hardware/{hardware}/audits/export') {
+            $response = $this->inlineResponse($operation, 200);
+
+            if ($response !== null) {
+                $response->addHeader('Content-Disposition', $this->stringHeader(
+                    'Attachment download with the generated export filename.'
+                ));
+            }
+        }
+    }
+
+    private function documentComponentHeaders(Components $components): void
+    {
+        foreach ($components->responses as $response) {
+            if (! $response instanceof Response) {
+                continue;
+            }
+
+            $response->addHeader('Cache-Control', $this->stringHeader(
+                'Always `private, no-store, max-age=0` because API payloads are PII-bearing.'
+            ));
+        }
+    }
+
+    private function pinTicketCommentSchema(Components $components): void
+    {
+        $schema = $components->schemas['TicketCommentResource'] ?? null;
+
+        if (! $schema instanceof Schema || ! $schema->type instanceof ObjectType) {
+            return;
+        }
+
+        $object = $schema->type;
+
+        if (! array_key_exists('system_event', $object->properties)) {
+            $object->addProperty('system_event', (new StringType)->nullable(true));
+        } else {
+            $this->makeNullableString($object, 'system_event');
+        }
+
+        $userId = $object->properties['user_id'] ?? null;
+
+        if (! $userId instanceof IntegerType) {
+            $object->addProperty('user_id', new IntegerType);
+        }
+
+        $object->addRequired(['system_event', 'user_id']);
+    }
+
+    private function pinHardwareObject(ObjectType $hardware): void
+    {
+        foreach (self::HARDWARE_NULLABLE_FIELDS as $field) {
+            $this->makeNullableString($hardware, $field);
+        }
+
+        $person = $this->propertyObject($hardware, 'person');
+
+        if ($person !== null) {
+            $this->makeNullableString($person, 'unit');
+        }
+    }
+
+    private function makeNullableString(ObjectType $object, string $field): void
+    {
+        $property = $object->properties[$field] ?? null;
+
+        if ($property instanceof StringType) {
+            $property->nullable = true;
+
+            return;
+        }
+
+        if ($property instanceof Type) {
+            $replacement = (new StringType)->nullable(true);
+            $replacement->setDescription($property->description);
+            $object->addProperty($field, $replacement);
+
+            return;
+        }
+
+        $object->addProperty($field, (new StringType)->nullable(true));
+    }
+
+    private function propertyObject(ObjectType $object, string $name): ?ObjectType
+    {
+        $property = $object->properties[$name] ?? null;
+
+        return $property instanceof ObjectType ? $property : null;
+    }
+
+    private function findObjectWithProperty(Type $type, string $property): ?ObjectType
+    {
+        if ($type instanceof ObjectType) {
+            return array_key_exists($property, $type->properties) ? $type : null;
+        }
+
+        if ($type instanceof AnyOf) {
+            foreach ($type->items as $item) {
+                $found = $this->findObjectWithProperty($item, $property);
+
+                if ($found !== null) {
+                    return $found;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private function inlineResponse(Operation $operation, int $code): ?Response
+    {
+        foreach ($operation->responses ?? [] as $response) {
+            if ($response instanceof Response && (string) $response->code === (string) $code) {
+                return $response;
+            }
+        }
+
+        return null;
+    }
+
+    private function jsonObjectType(Response $response): ?ObjectType
+    {
+        if (! array_key_exists('application/json', $response->content)) {
+            return null;
+        }
+
+        $schema = $response->getContent('application/json');
+
+        if ($schema instanceof Schema && $schema->type instanceof ObjectType) {
+            return $schema->type;
+        }
+
+        return null;
+    }
+
+    /**
+     * @return list<Parameter>
+     */
+    private function queryParameters(Operation $operation, string $name): array
+    {
+        $matches = [];
+
+        foreach ($operation->parameters as $parameter) {
+            if ($parameter instanceof Parameter
+                && $parameter->in === 'query'
+                && $parameter->name === $name) {
+                $matches[] = $parameter;
+            }
+        }
+
+        return $matches;
+    }
+
+    private function setTypeFormat(Parameter $parameter, string $format): void
+    {
+        $schema = $parameter->schema;
+
+        if ($schema instanceof Schema) {
+            $schema->type->format($format);
+        }
+    }
+
+    private function setIntegerBoundsAndDefault(Parameter $parameter, int $min, int $max, int $default): void
+    {
+        $schema = $parameter->schema;
+        $type = $schema instanceof Schema ? $schema->type : null;
+
+        if ($type instanceof NumberType) {
+            $type->type = 'integer';
+            $type->setMin($min)->setMax($max);
+            $type->default = $default;
+
+            return;
+        }
+
+        $replacement = new IntegerType;
+        $replacement->setMin($min)->setMax($max)->default($default);
+        $parameter->setSchema(Schema::fromType($replacement));
+    }
+
+    /**
+     * @param  list<string>  $values
+     */
+    private function setStringEnumAndDefault(Operation $operation, string $name, array $values, string $default): void
+    {
+        foreach ($this->queryParameters($operation, $name) as $parameter) {
+            $schema = $parameter->schema;
+            $type = $schema instanceof Schema ? $schema->type : null;
+
+            if (! $type instanceof StringType) {
+                $type = new StringType;
+                $parameter->setSchema(Schema::fromType($type));
+            }
+
+            $type->nullable = false;
+            $type->enum($values);
+            $type->default($default);
+        }
+    }
+
+    /**
+     * @param  list<string>  $values
+     */
+    private function setStringEnumIfPresent(Operation $operation, string $name, array $values): void
+    {
+        foreach ($this->queryParameters($operation, $name) as $parameter) {
+            $schema = $parameter->schema;
+            $type = $schema instanceof Schema ? $schema->type : null;
+
+            if ($type instanceof StringType) {
+                $type->enum($values);
+            }
+        }
+    }
+
+    private function stringHeader(string $description): Header
+    {
+        return (new Header)
+            ->setDescription($description)
+            ->setSchema(Schema::fromType(new StringType));
+    }
+
+    private function integerHeader(string $description): Header
+    {
+        return (new Header)
+            ->setDescription($description)
+            ->setSchema(Schema::fromType(new IntegerType));
     }
 
     /**

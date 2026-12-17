@@ -178,6 +178,32 @@ class GisApiTest extends TestCase
     }
 
     /** @test */
+    public function test_gis_hardware_serializes_nullable_columns_and_integer_unit_id(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createBBoxUserWith(['map', 'manage_hardware']);
+        $person = Person::where('u_id', $unit->id)->first();
+
+        Hardware::create([
+            'n_code' => $person->n_code,
+            'pc_name' => 'PC-NULL',
+        ]);
+
+        $token = $this->createApiToken($user, ['gis:read']);
+        $response = $this->apiGet('/api/gis/hardware?bbox=48,36,49,37', $token)->assertStatus(200);
+
+        $properties = $response->json('features.0.properties');
+        $this->assertIsArray($properties);
+
+        foreach (['type', 'os', 'cpu', 'ram', 'hdd'] as $field) {
+            $this->assertArrayHasKey($field, $properties);
+            $this->assertNull($properties[$field], "{$field} must serialize as null.");
+        }
+
+        $this->assertIsInt($properties['unit']['id']);
+        $this->assertSame($unit->id, $properties['unit']['id']);
+    }
+
+    /** @test */
     public function test_gis_hardware_filters_by_type(): void
     {
         ['user' => $user, 'unit' => $unit] = $this->createBBoxUserWith(['map', 'manage_hardware']);

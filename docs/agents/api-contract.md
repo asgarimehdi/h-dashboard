@@ -67,13 +67,31 @@ the same PR that changes an endpoint.
   - the pagination/window query parameters validated outside the action's
     inferred validation block (`per_page` on hardware, hardware audits and HR
     personnel; `months` on the two HR trends; `days` on the two report
-    aggregates);
+    aggregates), plus `page` on every paginated list and each `per_page`'s
+    1–100 (audits 1–50) bounds;
+  - query parameter types, defaults, enums and bounds the controller/rules
+    apply but Scramble infers loosely (`sort_by`/`sort_dir`, audit filters,
+    todo month/year/date, `initial_limit`, GIS zoom, Zabbix `duration`,
+    notifications `cursor`, GIS `bbox` format description), request date
+    fields' `format: date`, and route path-parameter constraints (numeric
+    pattern, 10-char `n_code`, UUID notification ids);
+  - response header families: `Cache-Control` on every response, `X-Request-Id`
+    on success responses, rate-limit headers on inline 429s, `ETag`/`Vary` +
+    `If-None-Match` on `/notifications/unread-count`, and the download/export
+    `Content-Disposition`/security headers;
+  - response schema corrections Scramble cannot infer (nullable hardware and
+    `person.unit`, nullable `TicketCommentResource.system_event`, required int
+    `user_id`, audit `diff_summary` list/show split, boolean-or-string
+    `restored_value`, `blockers` integer map, GIS `unit.id` integer);
   - a relative `/api` server so the committed file is host-independent.
 - **`App\OpenApi\Transformers\ApiAccessMetadataTransformer`:** copies the route's
   `ability:` / `abilities:` / `role_or_permission:` / `permission:` middleware
   into `x-required-abilities` / `x-required-permissions` and a short access line
-  in the operation description. Sanctum semantics still apply: `ability:a,b` is
-  ANY, `abilities:a,b` is ALL.
+  in the operation description. Each value is an ordered list of per-middleware
+  group objects (`{"any": [...]}` or `{"all": [...]}`) — groups are
+  AND-combined, never flattened. Sanctum `ability:a,b` is ANY, `abilities:a,b`
+  is ALL, and Spatie `permission:` / `role_or_permission:` are ANY (`|` splits
+  alternatives).
 
 ## Phase-1 error contract is documentation-only
 
@@ -200,6 +218,8 @@ exposes only the JSON document route (`/docs/api.json`, local env or the
   availability endpoints; explicit domain-422 operation enumeration; projected
   schemas checked against the controller allowlists; 201-and-no-200 on all
   seven creates; bulk request bodies and login `expires_at` shape;
-- bearer security scheme, unique route-derived operationIds, and the
+- bearer security scheme, unique route-derived operationIds, and the grouped
   `x-required-*` access metadata for representative routes;
-- binary download responses.
+- `page`, `per_page` bounds, and query/path parameter types/defaults/enums;
+- response header families, nullable schema fields, date formats, and binary
+  download responses.

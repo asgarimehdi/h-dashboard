@@ -133,6 +133,38 @@ class HardwareAuditControllerTest extends TestCase
      * UTC, `Z` suffix and microseconds. `created_at_jalali` is intentionally
      * left untouched.
      */
+    public function test_index_never_includes_diff_summary(): void
+    {
+        $this->hardware->update(['cpu' => 'Intel i7']);
+        $audit = HardwareAudit::where('hardware_id', $this->hardware->id)
+            ->where('action', 'updated')
+            ->firstOrFail();
+
+        $token = $this->createTokenForUser($this->user, ['hardware:read']);
+        $response = $this->apiGet("/api/hardware/{$this->hardware->id}/audits", $token)->assertStatus(200);
+
+        $row = collect($response->json('data'))->firstWhere('id', $audit->id);
+        $this->assertIsArray($row);
+        $this->assertArrayNotHasKey('diff_summary', $row);
+    }
+
+    public function test_show_omits_diff_summary_when_the_audit_has_no_changes(): void
+    {
+        $audit = HardwareAudit::create([
+            'hardware_id' => $this->hardware->id,
+            'user_id' => $this->user->id,
+            'action' => 'updated',
+            'changes' => null,
+            'source' => 'web',
+        ]);
+
+        $token = $this->createTokenForUser($this->user, ['hardware:read']);
+        $response = $this->apiGet("/api/hardware/{$this->hardware->id}/audits/{$audit->id}", $token)
+            ->assertStatus(200);
+
+        $this->assertArrayNotHasKey('diff_summary', $response->json('data'));
+    }
+
     public function test_show_serializes_created_at_in_canonical_utc_microsecond_format(): void
     {
         $this->hardware->update(['cpu' => 'Intel i7']);
@@ -307,7 +339,8 @@ class HardwareAuditControllerTest extends TestCase
         ], $token);
 
         $response->assertStatus(200)
-            ->assertJsonPath('success', true);
+            ->assertJsonPath('success', true)
+            ->assertJsonPath('data.restored_value', 'خیر');
         $this->assertDatabaseHas('hardwares', [
             'id' => $this->hardware->id,
             'mark' => false,

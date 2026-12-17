@@ -68,9 +68,9 @@ class HardwareAuditRollbackBooleanTest extends TestCase
             ->assertOk();
     }
 
-    private function apiRollback(Hardware $hardware, HardwareAudit $audit, string $token): void
+    private function apiRollback(Hardware $hardware, HardwareAudit $audit, string $token)
     {
-        $this->withHeaders(['Authorization' => $token])
+        return $this->withHeaders(['Authorization' => $token])
             ->postJson("/api/hardware/{$hardware->id}/audits/{$audit->id}/rollback", [
                 'field' => 'mark',
             ])
@@ -135,8 +135,10 @@ class HardwareAuditRollbackBooleanTest extends TestCase
 
         // #2181: the API parser must accept the raw boolean instead of
         // coercing `false` to '' (which 500s on a Postgres boolean column).
-        $this->apiRollback($hardware, $bulk, $token);
+        $response = $this->apiRollback($hardware, $bulk, $token);
 
+        $this->assertIsBool($response->json('data.restored_value'));
+        $this->assertFalse($response->json('data.restored_value'));
         $this->assertFalse($hardware->fresh()->mark);
     }
 
@@ -157,8 +159,10 @@ class HardwareAuditRollbackBooleanTest extends TestCase
         $this->assertFalse($rollback->changes[0]['new']);
 
         // Rolling back the rollback row restores mark=true through the API too.
-        $this->apiRollback($hardware, $rollback, $token);
+        $response = $this->apiRollback($hardware, $rollback, $token);
 
+        $this->assertIsBool($response->json('data.restored_value'));
+        $this->assertTrue($response->json('data.restored_value'));
         $this->assertTrue($hardware->fresh()->mark);
     }
 
