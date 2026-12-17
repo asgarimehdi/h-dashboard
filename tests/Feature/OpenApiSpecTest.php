@@ -597,6 +597,60 @@ class OpenApiSpecTest extends TestCase
         $this->assertSame(count($ids), count(array_unique($ids)), 'operationId values must be unique.');
     }
 
+    /**
+     * #2305: locking the comment write paths behind DB::transaction made
+     * Scramble emit bogus success schemas (a stray string 200, `anyOf` with
+     * an error array, or `data` nullable). Pin the concrete success envelopes
+     * and the 403/404/422 error responses the controller can actually return.
+     */
+    public function test_comment_write_operations_document_concrete_success_and_error_responses(): void
+    {
+        $paths = $this->paths();
+
+        $success = [
+            ['post', '/tickets/{ticket}/comments', '201', null],
+            ['put', '/tickets/{ticket}/comments/{comment}', '200', null],
+            ['patch', '/tickets/{ticket}/comments/{comment}', '200', null],
+            ['post', '/tickets/{ticket}/comments/{comment}/react', '200', '#/components/schemas/TicketCommentReaction'],
+            ['delete', '/tickets/{ticket}/comments/{comment}/react', '200', null],
+            ['delete', '/tickets/{ticket}/comments/{comment}', '200', null],
+        ];
+
+        foreach ($success as [$method, $path, $status, $dataRef]) {
+            $label = strtoupper($method).' '.$path;
+            $responses = $paths[$path][$method]['responses'] ?? [];
+
+            $schema = $responses[$status]['content']['application/json']['schema'] ?? null;
+            $this->assertIsArray($schema, "{$label} must document a {$status} JSON schema.");
+            $this->assertSame('object', $schema['type'] ?? null, "{$label} {$status} must be an object envelope.");
+            $this->assertArrayNotHasKey('anyOf', $schema, "{$label} {$status} must not be a union schema.");
+
+            if ($status === '201') {
+                $this->assertArrayNotHasKey('200', $responses, "{$label} must not emit a stray 200 response.");
+            }
+
+            if ($dataRef !== null) {
+                $this->assertSame(
+                    $dataRef,
+                    $schema['properties']['data']['$ref'] ?? null,
+                    "{$label} {$status}.data must point at the concrete resource.",
+                );
+            }
+
+            $this->assertSame('#/components/responses/Forbidden', $responses['403']['$ref'] ?? null, "{$label} must document 403.");
+            $this->assertSame('#/components/responses/NotFound', $responses['404']['$ref'] ?? null, "{$label} must document 404.");
+
+            if (isset($responses['422'])) {
+                $this->assertSame('#/components/responses/ValidationError', $responses['422']['$ref'] ?? null, "{$label} must document 422.");
+            }
+        }
+
+        $this->assertArrayHasKey('422', $paths['/tickets/{ticket}/comments']['post']['responses'] ?? []);
+        $this->assertArrayHasKey('422', $paths['/tickets/{ticket}/comments/{comment}']['put']['responses'] ?? []);
+        $this->assertArrayHasKey('422', $paths['/tickets/{ticket}/comments/{comment}/react']['post']['responses'] ?? []);
+        $this->assertArrayHasKey('422', $paths['/tickets/{ticket}/comments/{comment}/react']['delete']['responses'] ?? []);
+    }
+
     public function test_the_document_contains_no_example_values(): void
     {
         $offenders = [];

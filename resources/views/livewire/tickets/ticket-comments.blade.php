@@ -277,33 +277,56 @@ return new class extends Component
             return;
         }
 
-        // والد باید متعلق به همین تیکت باشد (ایشو #814) — وگرنه پاسخ به
-        // کامنتِ تیکتِ دیگری گره می‌خورد.
-        $parent = $this->findTicketComment($commentId);
+        $replyBody = $this->replyBody;
+        $depthExceeded = false;
 
-        // #1662: the API refuses a reply whose parent is already at depth 3
-        // (TicketCommentController:135-139 → 422
-        // `Maximum thread depth reached (3).`); a direct Livewire call must
-        // not be able to grow the thread without bound.
-        if ($this->getThreadDepth($parent) >= 3) {
+        // #2305: lock the parent row inside the same transaction as the
+        // insert. A concurrent deleteWithReplies() serializes on that row;
+        // once it commits, lockActive() returns null and the reply is refused
+        // instead of becoming a live orphan beneath a trashed parent.
+        $parent = \Illuminate\Support\Facades\DB::transaction(function () use ($commentId, $ticket, $replyBody, &$depthExceeded): ?TicketComment {
+            $parent = TicketComment::lockActive($commentId);
+
+            // والد باید متعلق به همین تیکت باشد (ایشو #814) — وگرنه پاسخ به
+            // کامنتِ تیکتِ دیگری گره می‌خورد.
+            if (! $parent || $parent->ticket_id !== $ticket->id) {
+                throw new AuthorizationException;
+            }
+
+            // #1662: the API refuses a reply whose parent is already at depth 3
+            // (TicketCommentController:135-139 → 422
+            // `Maximum thread depth reached (3).`); a direct Livewire call must
+            // not be able to grow the thread without bound.
+            if ($this->getThreadDepth($parent) >= 3) {
+                $depthExceeded = true;
+
+                return null;
+            }
+
+            TicketComment::create([
+                'ticket_id' => $ticket->id,
+                'user_id' => auth()->id(),
+                'parent_id' => $parent->id,
+                'body' => $replyBody,
+            ]);
+
+            return $parent;
+        });
+
+        if ($depthExceeded) {
             $this->addError('replyBody', 'حداکثر عمق پاسخ ۳ سطح است.');
 
             return;
         }
-
-        TicketComment::create([
-            'ticket_id' => $ticket->id,
-            'user_id' => auth()->id(),
-            'parent_id' => $parent->id,
-            'body' => $this->replyBody,
-        ]);
 
         // #2107: replies render oldest-first and are capped at `replyLimit`
         // per parent, so a reply appended to a parent already at the cap lands
         // past the visible window. Widen the window to this parent's full
         // reply count (never shrink it) so the new reply is visible in the
         // same round-trip instead of looking like a failed post.
-        $this->replyLimit = max($this->replyLimit, $parent->children()->count());
+        if ($parent instanceof TicketComment) {
+            $this->replyLimit = max($this->replyLimit, $parent->children()->count());
+        }
 
         $this->replyBody = '';
         $this->replyToId = null;
@@ -345,12 +368,19 @@ return new class extends Component
             return;
         }
 
-        $comment = $this->findTicketComment($this->editCommentId);
-        $this->authorize('update', $comment);
+        $editCommentId = $this->editCommentId;
+        $editBody = $this->editBody;
 
-        $comment->update([
-            'body' => $this->editBody,
-        ]);
+        // #2305: re-read the comment under the row lock; a concurrent
+        // soft-delete committed while we waited makes the row disappear.
+        \Illuminate\Support\Facades\DB::transaction(function () use ($editCommentId, $editBody): void {
+            $comment = $this->lockTicketComment($editCommentId);
+            $this->authorize('update', $comment);
+
+            $comment->update([
+                'body' => $editBody,
+            ]);
+        });
 
         $this->editing = false;
         $this->editCommentId = null;
@@ -391,9 +421,35 @@ return new class extends Component
     private function findTicketComment(int $commentId): TicketComment
     {
         $comment = TicketComment::find($commentId);
+
+        if (! $comment) {
+            throw new AuthorizationException;
+        }
+
+        return $this->assertCommentInThread($comment);
+    }
+
+    /**
+     * Lock a live comment that belongs to the open ticket. Must be called
+     * inside a transaction (#2305). Throws AuthorizationException for a
+     * missing/trashed/cross-ticket comment, matching findTicketComment.
+     */
+    private function lockTicketComment(int $commentId): TicketComment
+    {
+        $comment = TicketComment::lockActive($commentId);
+
+        if (! $comment) {
+            throw new AuthorizationException;
+        }
+
+        return $this->assertCommentInThread($comment);
+    }
+
+    private function assertCommentInThread(TicketComment $comment): TicketComment
+    {
         $threadTicket = $this->accessibleThreadTicket();
 
-        if (! $comment || ! $threadTicket || $comment->ticket_id !== $threadTicket->id) {
+        if (! $threadTicket || $comment->ticket_id !== $threadTicket->id) {
             throw new AuthorizationException;
         }
 
