@@ -104,12 +104,9 @@ npm run build   # produces public/build/manifest.json — REQUIRED
 ## 5. Database + Redis (Docker)
 
 The repo ships `docker-compose-pgsql-.yml` (PostGIS 16-3.4, Redis, pgAdmin,
-phpRedisAdmin):
-
-```bash
-docker compose -f docker-compose-pgsql-.yml up -d
-docker ps     # wait until h-dashboard-postgis shows (healthy)
-```
+phpRedisAdmin). The compose file interpolates `DB_DATABASE`, `DB_USERNAME`,
+`DB_PASSWORD` and `REDIS_PASSWORD` from `.env`, so complete §6 first — create
+`.env` and replace the template passwords **before** the first `up`.
 
 > **Postgres password gotcha:** `POSTGRES_PASSWORD` only applies on FIRST init
 > of the `postgis_data` volume. To change it on an existing volume:
@@ -118,6 +115,9 @@ docker ps     # wait until h-dashboard-postgis shows (healthy)
 > docker exec -it h-dashboard-postgis psql -U <user> -d <db> \
 >   -c "ALTER USER <user> WITH PASSWORD '<new>';"
 > ```
+
+Once §6 has created and edited `.env`, start the stack there (before
+`php artisan migrate`).
 
 ---
 
@@ -231,6 +231,17 @@ pinned in `TRUSTED_PROXIES` (#855); forced on a plain-`http` deployment it
 reproduces the #1003 419 "Page Expired" login wall. The full rationale sits
 beside the key in `.env.example.pgsql` — read it there instead of duplicating it
 here. It is checked again at go-live in §13.4.
+
+Start the stack now that `.env` exists with your passwords:
+
+```bash
+docker compose -f docker-compose-pgsql-.yml up -d
+docker ps     # wait until h-dashboard-postgis shows (healthy)
+```
+
+> Re-running `up` after editing `.env` does not re-apply `POSTGRES_PASSWORD` to
+> an existing `postgis_data` volume (see §5) — change passwords here, before
+> the first start.
 
 Initialize the app:
 
