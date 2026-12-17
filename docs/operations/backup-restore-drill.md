@@ -77,8 +77,9 @@ Rules:
   `<BACKUP_OFFHOST_PATH>/<archive filename>` on `BACKUP_OFFHOST_DISK`.
 - A failed off-host copy makes `backup:create` exit non-zero and records a
   failed `backup_runs` row (the next consecutive failures trigger the admin
-  notification). Check `backup_runs`, `storage/logs/laravel.log` and the backup
-  page after deployment.
+  notification). Check `backup_runs`, the daily-rotated
+  `storage/logs/laravel-YYYY-MM-DD.log` files and the backup page after
+  deployment.
 - Verify the destination manually after enabling it: run `php artisan
   backup:create`, confirm the same archive name exists on the off-host disk,
   and compare its size/checksum.

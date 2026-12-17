@@ -88,6 +88,26 @@ function loggingConfigFromEnv(array $set, array $unset = []): array
     return loggingConfigWithEnv($set, $unset, fn () => require config_path('logging.php'));
 }
 
+/**
+ * Resolve config/logging.php using only the active LOG_* assignments from a
+ * shipped env template, under a given APP_ENV. A commented-out key is absent,
+ * so the config fallback for that APP_ENV applies (issue #2348).
+ */
+function loggingResolutionFromTemplate(string $template, string $appEnv): array
+{
+    $values = loggingEnvTemplateValues($template);
+    $keys = ['LOG_CHANNEL', 'LOG_STACK', 'LOG_LEVEL', 'LOG_DAILY_DAYS', 'LOG_DEPRECATIONS_CHANNEL'];
+    $env = ['APP_ENV' => $appEnv];
+
+    foreach ($keys as $key) {
+        if (isset($values[$key]) && $values[$key] !== '') {
+            $env[$key] = $values[$key];
+        }
+    }
+
+    return loggingConfigFromEnv($env, $keys);
+}
+
 test('production resolves to the rotating daily channel at info with bounded retention', function () {
     $logging = loggingConfigFromEnv(
         ['APP_ENV' => 'production'],
@@ -158,11 +178,22 @@ test('explicit LOG_STACK and LOG_LEVEL still override the production defaults', 
         ->and($logging['channels']['single']['level'])->toBe('debug');
 });
 
+test('the generic env template resolves to the production profile when APP_ENV is production', function () {
+    // Issue #2348: an active LOG_LEVEL=debug in .env.example used to win over
+    // the production fallback when a deployment flipped APP_ENV=production.
+    $logging = loggingResolutionFromTemplate('.env.example', 'production');
+
+    expect($logging['channels']['stack']['channels'])->toBe(['daily'])
+        ->and($logging['channels']['daily']['driver'])->toBe('daily')
+        ->and($logging['channels']['daily']['level'])->toBe('info')
+        ->and($logging['channels']['daily']['days'])->toBe(14);
+});
+
 test('the development env templates leave logging at single-file debug', function () {
     foreach (['.env.example', '.env-example-github', '.env.testing'] as $template) {
-        $values = loggingEnvTemplateValues($template);
+        $logging = loggingResolutionFromTemplate($template, 'local');
 
-        expect($values['LOG_LEVEL'] ?? null)->toBe('debug', "{$template} must keep dev logging at debug")
-            ->and($values['LOG_STACK'] ?? 'single')->toBe('single', "{$template} must keep dev logging single-file");
+        expect($logging['channels']['stack']['channels'])->toBe(['single'], "{$template} must keep dev logging single-file")
+            ->and($logging['channels']['single']['level'])->toBe('debug', "{$template} must keep dev logging at debug");
     }
 });

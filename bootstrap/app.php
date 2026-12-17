@@ -99,6 +99,14 @@ return Application::configure(basePath: dirname(__DIR__))
         // the default 1440-minute token lifetime).
         $schedule->command('sanctum:prune-expired')->dailyAt('05:30')->withoutOverlapping(60);
 
+        // #2348: failed_jobs stores the full serialized payload plus exception
+        // text (which may contain personal data), so it cannot grow forever.
+        // Keep a 7-day (168h) window for inspection and prune daily at 05:45,
+        // between the 05:30 Sanctum prune and 06:00 report generation.
+        $schedule->command('queue:prune-failed', ['--hours' => 168])
+            ->dailyAt('05:45')
+            ->withoutOverlapping(60);
+
         // Report generation — daily at 06:00 Tehran time
         // Issue #1021: withoutOverlapping() so a slow run cannot stack on the
         // next one, matching the Zabbix entry below. This stays a command rather

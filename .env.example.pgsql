@@ -89,6 +89,14 @@ SESSION_ENCRYPT=true
 SESSION_PATH=/
 SESSION_DOMAIN=null
 
+# Sanctum (web session + bearer API)
+# Extra stateful origins only (comma-separated); the request host and APP_URL
+# host are always stateful (#1532). Leave empty in production unless an extra
+# origin (for example a separate frontend host) needs cookie auth.
+SANCTUM_STATEFUL_DOMAINS=
+SANCTUM_TOKEN_EXPIRATION=1440
+SANCTUM_MAX_TOKENS_PER_USER=10
+
 BROADCAST_CONNECTION=log
 FILESYSTEM_DISK=local
 

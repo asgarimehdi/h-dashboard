@@ -41,7 +41,7 @@
 | تمرین بازیابی و جزئیات آرشیو | [`docs/operations/backup-restore-drill.md`](../operations/backup-restore-drill.md) |
 | قواعد backup/restore و rollback در تست‌ها | [`docs/agents/features.md`](../agents/features.md)، [`docs/agents/testing.md`](../agents/testing.md) |
 
-> **وابستگی ترتیب merge:** بررسی `/ready` از PR #2279 می‌آید و باید **قبل از** این runbook merge شود؛ تا آن زمان `/ready` روی deployment وجود ندارد و فقط `/up` در دسترس است. آستانه‌های alerting در `config/monitoring.php` و `docs/operations/monitoring.md` همان PR تعریف شده‌اند و این سند عدد یا آستانهٔ جدیدی نمی‌سازد.
+> **رفتار `/ready`:** probe از PR #2279 در کد زنده است و DB/Redis/queue را می‌سنجد. آستانه‌های alerting در `config/monitoring.php` و `docs/operations/monitoring.md` همان PR تعریف شده‌اند و این سند عدد یا آستانهٔ جدیدی نمی‌سازد.
 
 ## 2. آماده‌سازی (بدون توقف سرویس)
 
@@ -70,7 +70,7 @@ systemctl status nginx php8.5-fpm h-dashboard-queue h-dashboard-queue-maintenanc
 docker ps --filter name=h-dashboard-postgis --filter name=h-dashboard-redis
 ```
 
-اگر فضای آزاد کم است، یا `/ready` با 503 برمی‌گردد، یا سرویسی پیش از deploy از قبل خراب است، release را شروع نکنید؛ اول وضعیت پایه را سالم کنید. `/ready` فقط پس از merge شدن #2279 وجود دارد؛ در نبود آن، سلامت DB/Redis/queue را دستی (بخش 8) بسنجید.
+اگر فضای آزاد کم است، یا `/ready` با 503 برمی‌گردد، یا سرویسی پیش از deploy از قبل خراب است، release را شروع نکنید؛ اول وضعیت پایه را سالم کنید.
 
 ### 2.3 دریافت نسخهٔ هدف (بدون اعمال)
 
@@ -280,7 +280,7 @@ curl -fsS <base-url>/ready && echo READY
 | 12 | backup | `/tools/backup` یا آخرین ردیف `backup_runs` | آخرین اجرا موفق؛ آرشیو کامل شامل ۳۷ جدول + پیوست؛ اگر off-host تنظیم شده، وجود همان نام روی مقصد تأیید شود |
 | 13 | ثبت | ops log | SHA مستقر، زمان، اپراتور، نتیجه |
 
-> `/up` فقط liveness/boot check است (`docs/agents/features.md`)؛ readiness واقعی وابستگی‌ها را `/ready` می‌سنجد (پس از merge شدن #2279). حتی با 200 بودن هر دو، workerها، صف، لاگ و صفحات بخش بالا باید دیده شوند.
+> `/up` فقط liveness/boot check است (`docs/agents/features.md`)؛ readiness واقعی وابستگی‌ها را `/ready` می‌سنجد. حتی با 200 بودن هر دو، workerها، صف، لاگ و صفحات بخش بالا باید دیده شوند.
 
 ## 9. معیارهای توقف (Stop criteria)
 
@@ -334,5 +334,5 @@ Notes:
 - `config/backup.php` — کلیدهای `BACKUP_OFFHOST_DISK` / `BACKUP_OFFHOST_PATH` (کپی off-host، opt-in).
 - [`docs/agents/features.md`](../agents/features.md) — قرارداد backup/restore (۳۷ جدول + پیوست)، زمان‌بندی، رفتار `/up` و retention.
 - [`docs/agents/testing.md`](../agents/testing.md) — ردیف `migrate:rollback` و سه migration دارای گارد rollback (#1525).
-- readiness و آستانه‌های alerting: `GET /ready`، `config/monitoring.php` و `docs/operations/monitoring.md` — از PR #2279 که باید **قبل از** این سند merge شود.
+- readiness و آستانه‌های alerting: `GET /ready`، `config/monitoring.php` و `docs/operations/monitoring.md` — از PR #2279.
 - [`docs/README.md`](../README.md) — فهرست اسناد.
