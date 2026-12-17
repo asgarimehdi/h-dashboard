@@ -18,6 +18,15 @@ use Spatie\Permission\Models\Role;
  * ceiling — and its NAME is reserved too, so a non-admin cannot mint or rename
  * a role into `admin` and pick that route access up under the ceiling.
  *
+ * Issue #2317 — every existing PERMISSION name is reserved as a role name too.
+ * `role_or_permission` gates (the API) accept a role name OR a permission name,
+ * so a role renamed to `organization` would pass `role_or_permission:organization`
+ * without holding that permission — route access the permission ceiling cannot
+ * see. The reserved set is read from the `permissions` table (never hard-coded)
+ * and compared exactly and case-sensitively, like `admin`. In a rename the
+ * reservation applies only when the NAME CHANGES, so a legacy role already
+ * named like a permission stays editable.
+ *
  * The comparison is a DELTA (submitted minus current), so a delegated manager
  * can still save a user or role that already holds privileges above its own
  * ceiling, as long as the write does not ADD any. Removals are always allowed;
@@ -77,7 +86,7 @@ final class RoleGuard
             return;
         }
 
-        self::assertNameIsNotAdmin($name);
+        self::assertNameIsNotReserved($name);
 
         self::assertNoAmplification($actor, $permissionNames, []);
     }
@@ -92,7 +101,13 @@ final class RoleGuard
         }
 
         self::assertRoleIsNotAdmin($role);
-        self::assertNameIsNotAdmin($name);
+
+        // Issue #2317: a reserved name is refused only when the name CHANGES,
+        // so a legacy role already named like a permission is not locked out
+        // of permission/label edits.
+        if ($name !== $role->name) {
+            self::assertNameIsNotReserved($name);
+        }
 
         self::assertNoAmplification($actor, $permissionNames, $role->permissions->pluck('name')->all());
     }
@@ -309,6 +324,23 @@ final class RoleGuard
     {
         if ($role->name === self::ADMIN) {
             abort(403, 'تنها مدیران می‌توانند نقش مدیر را تغییر دهند.');
+        }
+    }
+
+    /**
+     * Issue #2317 — `admin` and every existing permission name are reserved.
+     *
+     * The comparison is exact and case-sensitive, matching the `admin` check
+     * and Spatie's own name lookup. Reading the set from the `permissions`
+     * table means a new permission is reserved automatically, without a
+     * hard-coded list to drift.
+     */
+    private static function assertNameIsNotReserved(string $name): void
+    {
+        self::assertNameIsNotAdmin($name);
+
+        if (Permission::query()->where('name', $name)->exists()) {
+            abort(403, 'نام نقش نمی‌تواند با نام یک دسترسی یکسان باشد.');
         }
     }
 
