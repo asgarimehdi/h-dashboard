@@ -128,7 +128,9 @@ return new class extends Component
             'slug' => ['required', 'string', 'max:100', 'regex:/^[a-z][a-z0-9_-]*$/',
                 Rule::unique('diseases', 'slug')->ignore($this->editingDiseaseId)],
             'isActive' => 'boolean',
-            'sort' => 'required|integer|min:0',
+            // #2330 (audit #2266 F-8 a): `diseases.sort` is a PG `integer`;
+            // cap it so an oversized value is a validation error, not a 500.
+            'sort' => 'required|integer|min:0|max:2147483647',
         ]);
 
         if ($this->editingDiseaseId !== null) {

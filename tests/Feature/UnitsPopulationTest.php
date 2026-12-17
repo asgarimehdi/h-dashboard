@@ -4,6 +4,7 @@ use App\Models\Unit;
 use App\Models\UnitPopulation;
 use App\Models\User;
 use App\Services\CacheInvalidationServiceInterface;
+use App\Services\UnitPopulationService;
 use App\Support\BaseUnitTypes;
 use Database\Seeders\PermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -101,6 +102,29 @@ test('saving a base unit writes the current-year population', function () {
         'year' => $year,
         'population' => 12345,
     ]);
+});
+
+/**
+ * #2330 (audit #2266 F-8 a): the column is a PG `integer`, so a value above
+ * 2147483647 must be a validation error, never a DB overflow after the unit
+ * update already committed.
+ */
+test('an oversized population is rejected by validation instead of overflowing the column', function () {
+    ['user' => $user, 'unit' => $parent] = populationActor();
+    $this->actingAs($user);
+
+    $base = baseUnitUnder($parent);
+    $originalName = $base->name;
+
+    Livewire::test('units.index')
+        ->call('editUnit', $base->id)
+        ->set('name', 'نام نباید ذخیره شود')
+        ->set('population', 9999999999)
+        ->call('saveUnit')
+        ->assertHasErrors(['population' => 'max']);
+
+    $this->assertDatabaseHas('units', ['id' => $base->id, 'name' => $originalName]);
+    $this->assertDatabaseMissing('unit_populations', ['unit_id' => $base->id]);
 });
 
 test('a non-base unit ignores a population payload', function () {
@@ -243,6 +267,100 @@ test('every approved base type is writable and no second list is used', function
             'population' => 1000 + $typeId,
         ]);
     }
+});
+
+/**
+ * #2330 (audit #2266 F6): the unit write and the population write used to be
+ * two separate commits. A population failure left the unit committed with no
+ * population, and on the create path a user retry produced a duplicate unit.
+ *
+ * The failure is injected at the service boundary (the real `UnitPopulationService`
+ * is replaced by a switchable subclass) so the transaction boundary in
+ * `saveUnit()` is what gets exercised. Retrying after the failure must create
+ * exactly one unit — not a duplicate — and write its population.
+ */
+test('a population write failure rolls back a new unit create and retry does not duplicate it', function () {
+    ['user' => $user, 'unit' => $parent] = populationActor();
+    $this->actingAs($user);
+
+    $name = 'واحد با جمعیت ناموفق';
+    $year = now()->year;
+
+    $service = new class extends UnitPopulationService
+    {
+        public bool $fail = true;
+
+        public function sync(Unit $unit, int $year, ?int $population): bool
+        {
+            if ($this->fail) {
+                throw new RuntimeException('simulated population failure');
+            }
+
+            return parent::sync($unit, $year, $population);
+        }
+    };
+    app()->instance(UnitPopulationService::class, $service);
+
+    $component = Livewire::test('units.index')
+        ->call('openModalForCreate')
+        ->set('name', $name)
+        ->set('unit_type_id', 9)
+        ->set('parent_id', $parent->id)
+        ->set('population', 1234)
+        ->call('saveUnit')
+        ->assertSet('modal', true)
+        ->assertSet('name', $name)
+        ->assertSet('population', 1234);
+
+    // The failed population write rolled the unit create back: nothing persisted.
+    $this->assertDatabaseMissing('units', ['name' => $name]);
+    expect(Unit::query()->where('name', $name)->count())->toBe(0);
+
+    // Retry from the still-open modal with a healthy service.
+    $service->fail = false;
+
+    $component->call('saveUnit')
+        ->assertSet('modal', false)
+        ->assertHasNoErrors();
+
+    expect(Unit::query()->where('name', $name)->count())->toBe(1);
+    $this->assertDatabaseHas('units', ['name' => $name, 'parent_id' => $parent->id]);
+    $this->assertDatabaseHas('unit_populations', [
+        'unit_id' => Unit::query()->where('name', $name)->value('id'),
+        'year' => $year,
+        'population' => 1234,
+    ]);
+});
+
+test('a population write failure rolls back an existing unit update', function () {
+    ['user' => $user, 'unit' => $parent] = populationActor();
+    $this->actingAs($user);
+
+    $base = baseUnitUnder($parent);
+    $originalName = $base->name;
+
+    $service = new class extends UnitPopulationService
+    {
+        public function sync(Unit $unit, int $year, ?int $population): bool
+        {
+            throw new RuntimeException('simulated population failure');
+        }
+    };
+    app()->instance(UnitPopulationService::class, $service);
+
+    Livewire::test('units.index')
+        ->call('editUnit', $base->id)
+        ->set('name', 'نام تغییرنکرده')
+        ->set('population', 4321)
+        ->call('saveUnit')
+        ->assertSet('modal', true)
+        ->assertSet('name', 'نام تغییرنکرده');
+
+    $this->assertDatabaseHas('units', ['id' => $base->id, 'name' => $originalName]);
+    $this->assertDatabaseMissing('unit_populations', [
+        'unit_id' => $base->id,
+        'year' => now()->year,
+    ]);
 });
 
 /**
