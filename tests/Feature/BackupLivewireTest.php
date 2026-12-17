@@ -229,11 +229,11 @@ test('the warning about the users table is shown when users is the target', func
 
     Livewire::test('backup.index')
         ->set('restoreTarget', 'users')
-        ->assertSee('نقش‌ها، توکن‌ها و نشست‌های وب همهٔ حساب‌های پیش از بازگردانی باطل می‌شوند');
+        ->assertSee('نقش‌ها و مجوزها، توکن‌ها و نشست‌های وب همهٔ حساب‌های پیش از بازگردانی باطل می‌شوند و بازنمی‌گردند');
 
     Livewire::test('backup.index')
         ->set('restoreTarget', 'tickets')
-        ->assertDontSee('نقش‌ها، توکن‌ها و نشست‌های وب همهٔ حساب‌های پیش از بازگردانی باطل می‌شوند');
+        ->assertDontSee('نقش‌ها و مجوزها، توکن‌ها و نشست‌های وب همهٔ حساب‌های پیش از بازگردانی باطل می‌شوند و بازنمی‌گردند');
 });
 
 test('the users restore only runs after the warning was confirmed', function () {

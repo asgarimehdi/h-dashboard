@@ -107,6 +107,7 @@ class ReportsAdvancedAggregateParityTest extends TestCase
             'title' => 'Todo3',
             'unit_id' => $this->foreign->id,
             'is_completed' => false,
+            'start_at' => now()->subDays(2),
             'end_at' => now()->subDay(),
         ]);
 

@@ -193,7 +193,9 @@ trait InteractsWithBackupFiles
                 $row[$column] = $template[$column] ?? null;
             }
 
-            $row['id'] = $index + 1;
+            foreach (app(TableRegistry::class)->primaryKey($table) as $key) {
+                $row[$key] = $index + 1;
+            }
 
             if ($mutate !== null) {
                 $row = $mutate($index, $row);

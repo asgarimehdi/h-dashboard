@@ -2337,6 +2337,9 @@
                     "403": {
                         "$ref": "#/components/responses/Forbidden"
                     },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationError"
+                    },
                     "429": {
                         "description": "Too many requests",
                         "content": {
@@ -2358,9 +2361,6 @@
                     },
                     "401": {
                         "$ref": "#/components/responses/Unauthorized"
-                    },
-                    "422": {
-                        "$ref": "#/components/responses/ValidationError"
                     }
                 },
                 "x-required-abilities": [
@@ -2952,6 +2952,12 @@
                     "403": {
                         "$ref": "#/components/responses/Forbidden"
                     },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationError"
+                    },
+                    "404": {
+                        "$ref": "#/components/responses/NotFound"
+                    },
                     "429": {
                         "description": "Too many requests",
                         "content": {
@@ -2973,12 +2979,6 @@
                     },
                     "401": {
                         "$ref": "#/components/responses/Unauthorized"
-                    },
-                    "404": {
-                        "$ref": "#/components/responses/NotFound"
-                    },
-                    "422": {
-                        "$ref": "#/components/responses/ValidationError"
                     }
                 },
                 "x-required-abilities": [
@@ -3285,6 +3285,12 @@
                     "403": {
                         "$ref": "#/components/responses/Forbidden"
                     },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationError"
+                    },
+                    "404": {
+                        "$ref": "#/components/responses/NotFound"
+                    },
                     "429": {
                         "description": "Too many requests",
                         "content": {
@@ -3306,12 +3312,6 @@
                     },
                     "401": {
                         "$ref": "#/components/responses/Unauthorized"
-                    },
-                    "404": {
-                        "$ref": "#/components/responses/NotFound"
-                    },
-                    "422": {
-                        "$ref": "#/components/responses/ValidationError"
                     }
                 },
                 "x-required-abilities": [
@@ -3446,7 +3446,10 @@
                                             "type": "string"
                                         },
                                         "count": {
-                                            "type": "integer"
+                                            "type": [
+                                                "integer",
+                                                "null"
+                                            ]
                                         }
                                     },
                                     "required": [
@@ -3541,7 +3544,10 @@
                                             "type": "string"
                                         },
                                         "count": {
-                                            "type": "integer"
+                                            "type": [
+                                                "integer",
+                                                "null"
+                                            ]
                                         }
                                     },
                                     "required": [
@@ -3771,6 +3777,35 @@
                                                 ]
                                             }
                                         },
+                                        "links": {
+                                            "type": "object",
+                                            "properties": {
+                                                "first": {
+                                                    "type": "string"
+                                                },
+                                                "last": {
+                                                    "type": "string"
+                                                },
+                                                "prev": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "next": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                }
+                                            },
+                                            "required": [
+                                                "first",
+                                                "last",
+                                                "prev",
+                                                "next"
+                                            ]
+                                        },
                                         "meta": {
                                             "type": "object",
                                             "properties": {
@@ -3797,6 +3832,7 @@
                                     },
                                     "required": [
                                         "data",
+                                        "links",
                                         "meta"
                                     ]
                                 }
@@ -4363,12 +4399,27 @@
                             }
                         }
                     },
+                    "403": {
+                        "$ref": "#/components/responses/Forbidden"
+                    },
                     "422": {
                         "description": "",
                         "content": {
                             "application/json": {
                                 "schema": {
                                     "anyOf": [
+                                        {
+                                            "type": "object",
+                                            "properties": {
+                                                "message": {
+                                                    "type": "string",
+                                                    "const": "Person not found."
+                                                }
+                                            },
+                                            "required": [
+                                                "message"
+                                            ]
+                                        },
                                         {
                                             "type": "object",
                                             "properties": {
@@ -4443,9 +4494,6 @@
                     },
                     "401": {
                         "$ref": "#/components/responses/Unauthorized"
-                    },
-                    "403": {
-                        "$ref": "#/components/responses/Forbidden"
                     },
                     "404": {
                         "$ref": "#/components/responses/NotFound"
@@ -5022,6 +5070,35 @@
                                                 "additionalProperties": {}
                                             }
                                         },
+                                        "links": {
+                                            "type": "object",
+                                            "properties": {
+                                                "first": {
+                                                    "type": "string"
+                                                },
+                                                "last": {
+                                                    "type": "string"
+                                                },
+                                                "prev": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "next": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                }
+                                            },
+                                            "required": [
+                                                "first",
+                                                "last",
+                                                "prev",
+                                                "next"
+                                            ]
+                                        },
                                         "meta": {
                                             "type": "object",
                                             "properties": {
@@ -5048,6 +5125,7 @@
                                     },
                                     "required": [
                                         "data",
+                                        "links",
                                         "meta"
                                     ]
                                 }
@@ -7266,9 +7344,6 @@
                                             "urgent"
                                         ]
                                     },
-                                    "unit_id": {
-                                        "type": "integer"
-                                    },
                                     "deadline": {
                                         "type": [
                                             "string",
@@ -7289,6 +7364,9 @@
                                             "description": "Maximum file size: 5120 kilobytes."
                                         },
                                         "maxItems": 5
+                                    },
+                                    "unit_id": {
+                                        "type": "integer"
                                     }
                                 },
                                 "required": [
@@ -8319,15 +8397,15 @@
                             "schema": {
                                 "type": "object",
                                 "properties": {
-                                    "unit_id": {
-                                        "type": "integer"
-                                    },
                                     "note": {
                                         "type": [
                                             "string",
                                             "null"
                                         ],
                                         "maxLength": 500
+                                    },
+                                    "unit_id": {
+                                        "type": "integer"
                                     }
                                 },
                                 "required": [
@@ -8618,6 +8696,35 @@
                                                 ]
                                             }
                                         },
+                                        "links": {
+                                            "type": "object",
+                                            "properties": {
+                                                "first": {
+                                                    "type": "string"
+                                                },
+                                                "last": {
+                                                    "type": "string"
+                                                },
+                                                "prev": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "next": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                }
+                                            },
+                                            "required": [
+                                                "first",
+                                                "last",
+                                                "prev",
+                                                "next"
+                                            ]
+                                        },
                                         "meta": {
                                             "type": "object",
                                             "properties": {
@@ -8644,6 +8751,7 @@
                                     },
                                     "required": [
                                         "data",
+                                        "links",
                                         "meta"
                                     ]
                                 }
@@ -8986,6 +9094,12 @@
                     "403": {
                         "$ref": "#/components/responses/Forbidden"
                     },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationError"
+                    },
+                    "404": {
+                        "$ref": "#/components/responses/NotFound"
+                    },
                     "429": {
                         "description": "Too many requests",
                         "content": {
@@ -9007,12 +9121,6 @@
                     },
                     "401": {
                         "$ref": "#/components/responses/Unauthorized"
-                    },
-                    "404": {
-                        "$ref": "#/components/responses/NotFound"
-                    },
-                    "422": {
-                        "$ref": "#/components/responses/ValidationError"
                     }
                 },
                 "x-required-abilities": [
@@ -9106,6 +9214,12 @@
                     "403": {
                         "$ref": "#/components/responses/Forbidden"
                     },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationError"
+                    },
+                    "404": {
+                        "$ref": "#/components/responses/NotFound"
+                    },
                     "429": {
                         "description": "Too many requests",
                         "content": {
@@ -9127,12 +9241,6 @@
                     },
                     "401": {
                         "$ref": "#/components/responses/Unauthorized"
-                    },
-                    "404": {
-                        "$ref": "#/components/responses/NotFound"
-                    },
-                    "422": {
-                        "$ref": "#/components/responses/ValidationError"
                     }
                 },
                 "x-required-abilities": [
@@ -9184,6 +9292,28 @@
                                     },
                                     "required": [
                                         "success"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "enum": [
+                                                "Ticket no longer exists.",
+                                                "Closed tickets cannot be edited."
+                                            ]
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
                                     ]
                                 }
                             }
@@ -9406,9 +9536,6 @@
                             }
                         }
                     },
-                    "403": {
-                        "$ref": "#/components/responses/Forbidden"
-                    },
                     "429": {
                         "description": "Too many requests",
                         "content": {
@@ -9430,6 +9557,9 @@
                     },
                     "401": {
                         "$ref": "#/components/responses/Unauthorized"
+                    },
+                    "403": {
+                        "$ref": "#/components/responses/Forbidden"
                     },
                     "404": {
                         "$ref": "#/components/responses/NotFound"
@@ -9507,6 +9637,12 @@
                             }
                         }
                     },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationError"
+                    },
+                    "404": {
+                        "$ref": "#/components/responses/NotFound"
+                    },
                     "403": {
                         "$ref": "#/components/responses/Forbidden"
                     },
@@ -9531,12 +9667,6 @@
                     },
                     "401": {
                         "$ref": "#/components/responses/Unauthorized"
-                    },
-                    "404": {
-                        "$ref": "#/components/responses/NotFound"
-                    },
-                    "422": {
-                        "$ref": "#/components/responses/ValidationError"
                     }
                 },
                 "x-required-abilities": [
@@ -10964,18 +11094,6 @@
                                                 "message": {
                                                     "type": "string",
                                                     "const": "Cannot delete unit."
-                                                }
-                                            },
-                                            "required": [
-                                                "message"
-                                            ]
-                                        },
-                                        {
-                                            "type": "object",
-                                            "properties": {
-                                                "message": {
-                                                    "type": "string",
-                                                    "const": "Cannot delete unit."
                                                 },
                                                 "blockers": {
                                                     "type": "string"
@@ -10984,6 +11102,18 @@
                                             "required": [
                                                 "message",
                                                 "blockers"
+                                            ]
+                                        },
+                                        {
+                                            "type": "object",
+                                            "properties": {
+                                                "message": {
+                                                    "type": "string",
+                                                    "const": "Cannot delete unit."
+                                                }
+                                            },
+                                            "required": [
+                                                "message"
                                             ]
                                         },
                                         {

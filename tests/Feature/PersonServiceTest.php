@@ -2,10 +2,12 @@
 
 namespace Tests\Feature;
 
+use App\Models\Hardware;
 use App\Models\Person;
 use App\Models\Unit;
 use App\Models\User;
 use App\Services\CacheInvalidationServiceInterface;
+use App\Services\PersonDeletionOutcome;
 use App\Services\PersonService;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -121,5 +123,24 @@ class PersonServiceTest extends TestCase
             'user_id' => $this->user->id,
             'unit_id' => $this->unitB->id,
         ]);
+    }
+
+    public function test_delete_rechecks_scope_before_deleting(): void
+    {
+        $outcome = app(PersonService::class)->delete($this->person, [$this->unitB->id]);
+
+        $this->assertSame(PersonDeletionOutcome::OutOfScope, $outcome);
+        $this->assertDatabaseHas('persons', ['id' => $this->person->id]);
+    }
+
+    public function test_delete_refuses_when_hardware_exists(): void
+    {
+        Hardware::factory()->create(['n_code' => $this->person->n_code]);
+
+        $outcome = app(PersonService::class)->delete($this->person, [$this->unitA->id]);
+
+        $this->assertSame(PersonDeletionOutcome::HardwareExists, $outcome);
+        $this->assertDatabaseHas('persons', ['id' => $this->person->id]);
+        $this->assertDatabaseHas('hardwares', ['n_code' => $this->person->n_code]);
     }
 }

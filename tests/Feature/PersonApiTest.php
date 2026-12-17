@@ -10,6 +10,7 @@ use App\Models\User;
 use App\Services\AccessService;
 use App\Services\CacheInvalidationServiceInterface;
 use Database\Seeders\PermissionSeeder;
+use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -399,6 +400,65 @@ class PersonApiTest extends TestCase
         $this->assertStringContainsString('user account', (string) $response->json('message'));
         $this->assertStringContainsString('deactivated accounts included', (string) $response->json('message'));
         $this->assertDatabaseHas('persons', ['n_code' => $person->n_code]);
+    }
+
+    public function test_delete_person_still_maps_a_fk_violation_to_422(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['manage_personnel']);
+        $existingPerson = Person::first();
+
+        $person = Person::factory()->create([
+            'n_code' => '5656565656',
+            'u_id' => $unit->id,
+            't_id' => $existingPerson->t_id,
+            'e_id' => $existingPerson->e_id,
+            's_id' => $existingPerson->s_id,
+            'r_id' => $existingPerson->r_id,
+        ]);
+
+        // Simulate the #1720 race: a users row appears between the locked
+        // pre-check and DELETE, so the database rejects it with 23503.
+        Person::deleting(fn () => throw $this->fakeQueryException('23503'));
+
+        $token = $this->createApiToken($user, ['persons:read', 'persons:write']);
+        $response = $this->apiDelete("/api/persons/{$person->n_code}", $token);
+
+        $response->assertStatus(422);
+        $this->assertStringContainsString('user account', (string) $response->json('message'));
+        $this->assertDatabaseHas('persons', ['n_code' => $person->n_code]);
+    }
+
+    public function test_delete_person_does_not_map_non_fk_database_errors_to_422(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['manage_personnel']);
+        $existingPerson = Person::first();
+
+        $person = Person::factory()->create([
+            'n_code' => '5757575757',
+            'u_id' => $unit->id,
+            't_id' => $existingPerson->t_id,
+            'e_id' => $existingPerson->e_id,
+            's_id' => $existingPerson->s_id,
+            'r_id' => $existingPerson->r_id,
+        ]);
+
+        // A deadlock (40P01) or infrastructure failure is not "a user account
+        // is linked" — it must surface as a 500 instead of a misleading 422.
+        Person::deleting(fn () => throw $this->fakeQueryException('40P01'));
+
+        $token = $this->createApiToken($user, ['persons:read', 'persons:write']);
+        $response = $this->apiDelete("/api/persons/{$person->n_code}", $token);
+
+        $response->assertStatus(500);
+        $this->assertDatabaseHas('persons', ['n_code' => $person->n_code]);
+    }
+
+    private function fakeQueryException(string $sqlstate): QueryException
+    {
+        $previous = new \PDOException('simulated database failure: '.$sqlstate);
+        (new \ReflectionProperty(\Exception::class, 'code'))->setValue($previous, $sqlstate);
+
+        return new QueryException('pgsql', 'delete from "persons"', [], $previous);
     }
 
     public function test_create_person_requires_required_fields(): void

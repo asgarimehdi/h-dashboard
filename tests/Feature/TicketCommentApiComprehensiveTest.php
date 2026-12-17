@@ -207,6 +207,46 @@ class TicketCommentApiComprehensiveTest extends TestCase
         $this->assertEquals(2, $response->json('meta.total')); // only roots
     }
 
+    /**
+     * #2293: the list response carries the T4 envelope (`data` + `links` +
+     * `meta`), and its links preserve the caller's filters and window.
+     */
+    public function test_index_includes_links_preserving_threaded_and_window(): void
+    {
+        $this->authAsUserA();
+        $this->makeComment(['body' => 'ریشه ۱']);
+        $this->makeComment(['body' => 'ریشه ۲']);
+
+        $base = "/api/tickets/{$this->ticket->id}/comments";
+
+        $first = $this->apiGet("{$base}?threaded=true&per_page=1&page=1", $this->authToken);
+        $first->assertStatus(200)
+            ->assertJsonStructure([
+                'data',
+                'links' => ['first', 'last', 'prev', 'next'],
+                'meta' => ['current_page', 'last_page', 'per_page', 'total'],
+            ]);
+
+        $this->assertCount(1, $first->json('data'));
+        $this->assertSame(1, $first->json('meta.current_page'));
+        $this->assertSame(2, $first->json('meta.last_page'));
+        $this->assertSame(1, $first->json('meta.per_page'));
+        $this->assertSame(2, $first->json('meta.total'));
+
+        $links = $first->json('links');
+        $this->assertNull($links['prev']);
+        $this->assertSame(1, (int) $this->queryValue($links['first'], 'page'));
+        $this->assertSame(2, (int) $this->queryValue($links['next'], 'page'));
+        $this->assertSame(2, (int) $this->queryValue($links['last'], 'page'));
+        $this->assertSame('1', $this->queryValue($links['next'], 'per_page'));
+        $this->assertSame('true', $this->queryValue($links['next'], 'threaded'));
+
+        $last = $this->apiGet("{$base}?threaded=true&per_page=1&page=2", $this->authToken);
+        $last->assertStatus(200)->assertJsonPath('meta.current_page', 2);
+        $this->assertNull($last->json('links.next'));
+        $this->assertSame(1, (int) $this->queryValue($last->json('links.prev'), 'page'));
+    }
+
     public function test_index_threaded_includes_children(): void
     {
         $this->authAsUserA();
@@ -1215,5 +1255,19 @@ class TicketCommentApiComprehensiveTest extends TestCase
         $userC->units()->attach($this->unit->id, ['role' => 'staff', 'is_primary' => true]);
 
         return $this->createApiToken($userC, ['tickets:read', 'tickets:write']);
+    }
+
+    /**
+     * Read the value of one query-string key from a pagination URL.
+     */
+    private function queryValue(?string $url, string $key): ?string
+    {
+        if ($url === null) {
+            return null;
+        }
+
+        parse_str((string) parse_url($url, PHP_URL_QUERY), $query);
+
+        return isset($query[$key]) ? (string) $query[$key] : null;
     }
 }
