@@ -247,7 +247,8 @@ PHP;
 
             $this->assertSame(0, $deleter->wait()->exitCode(), 'The deleter failed: '.$deleter->errorOutput());
 
-            $response->assertNotFound();
+            $response->assertNotFound()
+                ->assertExactJson(['message' => 'Not Found']);
             $this->assertDatabaseMissing('ticket_comments', ['body' => 'ویرایش هم‌زمان']);
         } finally {
             $deleter?->stop(1);
@@ -295,7 +296,8 @@ PHP;
 
             $this->assertSame(0, $deleter->wait()->exitCode(), 'The deleter failed: '.$deleter->errorOutput());
 
-            $response->assertNotFound();
+            $response->assertNotFound()
+                ->assertExactJson(['message' => 'Not Found']);
             $this->assertDatabaseMissing('ticket_comment_reactions', [
                 'comment_id' => $fixture['comment']->id,
                 'user_id' => $fixture['user']->id,

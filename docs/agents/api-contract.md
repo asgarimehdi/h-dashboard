@@ -65,7 +65,10 @@ the same PR that changes an endpoint.
 The documented 401/403/404/422 bodies are what the controllers **already**
 return; no exception renderer was changed (owner decision on #2142). API
 clients depend on the current codes and on `errors.<field>` for 422, so a
-behavioural unification of the envelope is a separate, breaking change.
+behavioural unification of the envelope is a separate, breaking change. The
+one later tightening of the 404 body itself: every `/api/*` 404 now returns
+the identical `{"message":"Not Found"}` (missing record and out-of-scope read
+alike, debug included) — see `api-auth.md` and #2287.
 
 The two 503 responses (the Zabbix availability endpoints) have since been
 normalized to the same envelope: they now return `{"message": "Service

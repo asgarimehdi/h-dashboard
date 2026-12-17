@@ -895,9 +895,9 @@ class HrApiTest extends TestCase
         $token = $this->createApiToken($outsider, ['hr:read']);
         $response = $this->apiGet("/api/hr/org-chart/subtree/{$this->unit->id}", $token);
 
-        // API audit: out-of-scope reads answer 404, not 403.
+        // API audit: out-of-scope reads answer 404, not 403; #2287: generic body.
         $response->assertStatus(404)
-            ->assertJsonPath('message', 'Unit not accessible.');
+            ->assertExactJson(['message' => 'Not Found']);
     }
 
     // === Issue #444: HR Analytics ===

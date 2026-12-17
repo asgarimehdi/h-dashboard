@@ -11,6 +11,7 @@ use App\Rules\StrictInteger;
 use App\Services\CacheInvalidationServiceInterface;
 use App\Services\HardwareBulkAuditWriter;
 use App\Services\HardwareWriteService;
+use App\Support\ApiError;
 use App\Support\HardwareAuditChange;
 use App\Support\HardwareRules;
 use App\Support\ScopeCacheKey;
@@ -49,7 +50,12 @@ class HardwareController extends Controller
             : $hardware->person()->value('u_id');
 
         if (! $unitId || ! in_array($unitId, $accessibleIds)) {
-            abort($read ? 404 : 403, 'Hardware record not accessible.');
+            if ($read) {
+                // #2287: out-of-scope reads are a generic 404 (no oracle).
+                abort(404);
+            }
+
+            abort(403, 'Hardware record not accessible.');
         }
     }
 
@@ -235,7 +241,7 @@ class HardwareController extends Controller
             $hardware = app(HardwareWriteService::class)->update($hardware, $validated, $request->accessibleIds());
         } catch (HardwareWriteException $e) {
             if ($e->reason === HardwareWriteException::HARDWARE_MISSING) {
-                return response()->json(['message' => 'Hardware record not accessible.'], 404);
+                return ApiError::notFound();
             }
 
             if ($e->forCurrentPerson) {

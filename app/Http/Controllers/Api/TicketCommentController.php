@@ -15,6 +15,7 @@ use App\Rules\StrictInteger;
 use App\Services\NotificationService;
 use App\Services\TicketTransitionService;
 use App\Support\ActorLabel;
+use App\Support\ApiError;
 use Dedoc\Scramble\Attributes\QueryParameter;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\DB;
@@ -80,9 +81,9 @@ class TicketCommentController extends Controller
     {
         $accessibleIds = $request->accessibleIds();
 
-        // Read path: out-of-scope is a 404 (API audit).
+        // Read path: out-of-scope is a generic 404 (#2287).
         if (! in_array($ticket->unit_id, $accessibleIds)) {
-            return response()->json(['message' => 'Ticket not accessible.'], 404);
+            return ApiError::notFound();
         }
 
         $threaded = $request->boolean('threaded');
@@ -238,9 +239,9 @@ class TicketCommentController extends Controller
     {
         $accessibleIds = $request->accessibleIds();
 
-        // Read path: out-of-scope is a 404 (API audit).
+        // Read path: out-of-scope is a generic 404 (#2287).
         if (! in_array($ticket->unit_id, $accessibleIds) || $comment->ticket_id !== $ticket->id) {
-            return response()->json(['message' => 'Comment not accessible.'], 404);
+            return ApiError::notFound();
         }
 
         // `children()` no longer force-loads `user.person` (#1177); the detail
@@ -286,7 +287,7 @@ class TicketCommentController extends Controller
             $locked = TicketComment::lockActive((int) $comment->id);
 
             if (! $locked || $locked->ticket_id !== $ticket->id || ! in_array($ticket->unit_id, $accessibleIds)) {
-                return ['status' => 404, 'message' => 'Comment not accessible.'];
+                return ['status' => 404, 'message' => ApiError::NOT_FOUND_MESSAGE];
             }
 
             $user = $request->user();
@@ -308,7 +309,7 @@ class TicketCommentController extends Controller
 
         if (is_array($result)) {
             if ($result['status'] === 404) {
-                return response()->json(['message' => $result['message']], 404);
+                return ApiError::notFound();
             }
 
             if ($result['status'] === 422) {
@@ -411,7 +412,7 @@ class TicketCommentController extends Controller
             $locked = TicketComment::lockActive((int) $comment->id);
 
             if (! $locked || $locked->ticket_id !== $ticket->id || ! in_array($ticket->unit_id, $accessibleIds)) {
-                return ['status' => 404, 'message' => 'Comment not accessible.'];
+                return ['status' => 404, 'message' => ApiError::NOT_FOUND_MESSAGE];
             }
 
             $reaction = TicketCommentReaction::firstOrCreate([
@@ -429,7 +430,7 @@ class TicketCommentController extends Controller
 
         if (is_array($result)) {
             if ($result['status'] === 404) {
-                return response()->json(['message' => $result['message']], 404);
+                return ApiError::notFound();
             }
 
             return response()->json(['message' => $result['message']], 422);
@@ -474,7 +475,7 @@ class TicketCommentController extends Controller
             $locked = TicketComment::lockActive((int) $comment->id);
 
             if (! $locked || $locked->ticket_id !== $ticket->id || ! in_array($ticket->unit_id, $accessibleIds)) {
-                return ['status' => 404, 'message' => 'Comment not accessible.'];
+                return ['status' => 404, 'message' => ApiError::NOT_FOUND_MESSAGE];
             }
 
             TicketCommentReaction::where([
@@ -488,7 +489,7 @@ class TicketCommentController extends Controller
 
         if (is_array($result)) {
             if ($result['status'] === 404) {
-                return response()->json(['message' => $result['message']], 404);
+                return ApiError::notFound();
             }
 
             return response()->json(['message' => $result['message']], 422);
@@ -507,9 +508,9 @@ class TicketCommentController extends Controller
     {
         $accessibleIds = $request->accessibleIds();
 
-        // Read path: out-of-scope is a 404 (API audit).
+        // Read path: out-of-scope is a generic 404 (#2287).
         if (! in_array($ticket->unit_id, $accessibleIds) || $comment->ticket_id !== $ticket->id) {
-            return response()->json(['message' => 'Comment not accessible.'], 404);
+            return ApiError::notFound();
         }
 
         $reactions = $comment->reactions()

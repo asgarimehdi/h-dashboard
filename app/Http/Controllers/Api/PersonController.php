@@ -9,6 +9,7 @@ use App\Rules\PerPage;
 use App\Rules\StrictInteger;
 use App\Services\PersonDeletionOutcome;
 use App\Services\PersonService;
+use App\Support\ApiError;
 use App\Support\PersonRules;
 use App\Traits\PersianNormalizer;
 use Dedoc\Scramble\Attributes\QueryParameter;
@@ -137,9 +138,9 @@ class PersonController extends Controller
     {
         $accessibleIds = $request->accessibleIds();
 
-        // Read path: out-of-scope is a 404 (API audit).
+        // Read path: out-of-scope is a generic 404 (#2287).
         if (! in_array($person->u_id, $accessibleIds)) {
-            return response()->json(['message' => 'Person not accessible.'], 404);
+            return ApiError::notFound();
         }
 
         $data = Person::query()
