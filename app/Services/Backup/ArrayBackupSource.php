@@ -48,6 +48,14 @@ final readonly class ArrayBackupSource implements BackupSource
     public function assertAttachmentPayloads(array $expectedPaths): void {}
 
     /**
+     * Array sources carry no payload bytes, so there is no destination to
+     * validate.
+     *
+     * @param  list<string>  $onlyPaths
+     */
+    public function assertAttachmentDestinations(array $onlyPaths): void {}
+
+    /**
      * @param  list<string>  $onlyPaths
      */
     public function writeAttachments(array $onlyPaths): int

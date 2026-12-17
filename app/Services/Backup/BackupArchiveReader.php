@@ -187,6 +187,28 @@ class BackupArchiveReader
     }
 
     /**
+     * Reject any attachment destination path that runs through a symlink or
+     * leaves the canonical local disk root (issue #2310).
+     *
+     * Called before the restore transaction and again before the first write,
+     * so a symlink escape changes neither the database nor the disk.
+     *
+     * @param  list<string>  $onlyPaths
+     *
+     * @throws BackupValidationException
+     */
+    public function assertSafeAttachmentDestinations(array $onlyPaths): void
+    {
+        foreach ($onlyPaths as $relative) {
+            if (! ArchiveAttachments::isAttachmentPath($relative)) {
+                throw new BackupValidationException("مسیر فایل پیوست نامعتبر است: «{$relative}».");
+            }
+
+            $this->assertSafeAttachmentDestination($relative);
+        }
+    }
+
+    /**
      * Write the archive's attachment files whose relative paths are allowed
      * onto the private `local` disk (issue #2270).
      *
@@ -212,20 +234,12 @@ class BackupArchiveReader
             return 0;
         }
 
-        foreach ($onlyPaths as $relative) {
-            if (! ArchiveAttachments::isAttachmentPath($relative)) {
-                throw new BackupValidationException("مسیر فایل پیوست نامعتبر است: «{$relative}».");
-            }
-        }
-
-        $this->assertPayloadsPresent($onlyPaths, $available);
-
         // Canonicalise every destination before the first write, so a symlink
         // anywhere below the disk root refuses the whole set instead of
-        // letting the earlier files land.
-        foreach ($onlyPaths as $relative) {
-            $this->assertSafeAttachmentDestination($relative);
-        }
+        // letting the earlier files land, and every expected payload must be
+        // present so an archive never silently skips a file.
+        $this->assertSafeAttachmentDestinations($onlyPaths);
+        $this->assertPayloadsPresent($onlyPaths, $available);
 
         $allowed = array_fill_keys($onlyPaths, true);
         $zip = $this->open($path);

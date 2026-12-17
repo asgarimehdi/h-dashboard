@@ -115,11 +115,14 @@ use Spatie\Permission\PermissionRegistrar;
  * files of the rows the SAME file is about to re-insert.
  *
  * Full and `attachments` archives carry their attachment bytes under the
- * reserved `files/` namespace (issue #2270). A restore writes those bytes back
- * to the private `local` disk for the attachment rows it restores, after the
- * transaction commits. Only paths referenced by the restored `attachments`
- * rows (and validated as safe relative paths) are written, so a crafted
- * archive cannot drop arbitrary files.
+ * reserved `files/` namespace (issue #2270). BEFORE the transaction, a restore
+ * reconciles every safe payload referenced by the restored `attachments` rows
+ * against the archive and rejects symlinked destinations that leave the local
+ * disk root (#2310). It writes those bytes back to the private `local` disk
+ * for the attachment rows it restores, after the transaction commits. Only
+ * paths referenced by the restored `attachments` rows (and validated as safe
+ * relative paths) are written, so a crafted archive cannot drop arbitrary
+ * files.
  *
  * Only the files that lost their last row are removed: the set difference
  * between the paths before the replace and the paths the restored rows still
@@ -218,10 +221,13 @@ class RestoreService
         $source->attachmentPaths();
 
         if ($table === 'attachments') {
-            // Reconcile the rows about to be restored with the payloads the
-            // source carries (#2310): a missing file refuses the restore
-            // BEFORE the transaction instead of leaving a dangling row.
-            $source->assertAttachmentPayloads($this->referencedAttachmentPaths($source));
+            // Reconcile the rows about to be restored with the payloads and
+            // destinations the source carries (#2310): a missing file or a
+            // symlinked destination refuses the restore BEFORE the transaction
+            // instead of leaving a dangling row or a partial restore.
+            $attachmentPaths = $this->referencedAttachmentPaths($source);
+            $source->assertAttachmentDestinations($attachmentPaths);
+            $source->assertAttachmentPayloads($attachmentPaths);
         }
 
         if ($table === 'users') {
@@ -302,9 +308,12 @@ class RestoreService
         $source->attachmentPaths();
 
         if (in_array('attachments', $source->tables(), true)) {
-            // See restoreTable(): an archive that references a payload it
-            // does not carry is refused before any row is replaced (#2310).
-            $source->assertAttachmentPayloads($this->referencedAttachmentPaths($source));
+            // See restoreTable(): an archive that references a missing payload
+            // or symlinked destination is refused before any row is replaced
+            // (#2310).
+            $attachmentPaths = $this->referencedAttachmentPaths($source);
+            $source->assertAttachmentDestinations($attachmentPaths);
+            $source->assertAttachmentPayloads($attachmentPaths);
         }
 
         if (in_array('users', $order, true)) {

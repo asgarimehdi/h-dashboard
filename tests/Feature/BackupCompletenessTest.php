@@ -347,15 +347,58 @@ test('a restore refuses an archive that references an attachment payload it does
     DB::table('model_has_roles')->where('model_id', $user->id)->delete();
     Storage::disk('local')->delete($attachment->file_path);
 
-    expect(fn () => app(RestoreService::class)->restoreArchive($incomplete))
-        ->toThrow(BackupValidationException::class);
+    $writes = [];
+    DB::listen(function ($query) use (&$writes): void {
+        if (preg_match('/^\s*(insert|update|delete|create|drop|alter|truncate|setval)\b/i', $query->sql) === 1) {
+            $writes[] = $query->sql;
+        }
+    });
 
+    expect(fn () => app(RestoreService::class)->restoreArchive($incomplete))
+        ->toThrow(BackupValidationException::class, $attachment->file_path);
+
+    expect($writes)->toBeEmpty('The missing payload must be refused before ANY database write.');
     expect(DB::table('model_has_roles')->where('model_id', $user->id)->count())->toBe(0);
     Storage::disk('local')->assertMissing($attachment->file_path);
 });
 
-test('a symlinked attachments directory cannot write outside the local disk root', function () {
+test('a per-table attachments restore refuses an archive whose payload is missing', function () {
     [, , , , $attachment] = seedBackupCompletenessGraph();
+
+    $archive = app(BackupService::class)->exportTable('attachments');
+    $entries = $this->backupZipEntries($archive->path);
+    $entry = ArchiveAttachments::entryName($attachment->file_path);
+
+    expect($entries)->toHaveKey($entry);
+    unset($entries[$entry]);
+
+    $incomplete = $this->backupMakeZip(
+        storage_path('app/private/backup/incomplete-attachments-'.Str::random(8).'.zip'),
+        $entries
+    );
+
+    // The row is gone after export: the refused restore must not re-insert it
+    // or write the missing payload.
+    DB::table('attachments')->where('id', $attachment->id)->delete();
+    Storage::disk('local')->delete($attachment->file_path);
+
+    $writes = [];
+    DB::listen(function ($query) use (&$writes): void {
+        if (preg_match('/^\s*(insert|update|delete|create|drop|alter|truncate|setval)\b/i', $query->sql) === 1) {
+            $writes[] = $query->sql;
+        }
+    });
+
+    expect(fn () => app(RestoreService::class)->restoreArchive($incomplete))
+        ->toThrow(BackupValidationException::class, $attachment->file_path);
+
+    expect($writes)->toBeEmpty('The missing payload must be refused before ANY database write.');
+    expect(DB::table('attachments')->where('id', $attachment->id)->count())->toBe(0);
+    Storage::disk('local')->assertMissing($attachment->file_path);
+});
+
+test('a symlinked attachments directory cannot write outside the local disk root', function () {
+    [, , $user, , $attachment] = seedBackupCompletenessGraph();
 
     $archive = app(BackupService::class)->exportAll();
     $root = Storage::disk('local')->path('');
@@ -365,11 +408,85 @@ test('a symlinked attachments directory cannot write outside the local disk root
     File::deleteDirectory($root.'/attachments');
     expect(symlink($outside, $root.'/attachments'))->toBeTrue();
 
+    // Changes made after the export: an unsafe destination is refused before
+    // the transaction, so the database and the disk stay untouched too.
+    DB::table('model_has_roles')->where('model_id', $user->id)->delete();
+    Storage::disk('local')->delete($attachment->file_path);
+
     expect(fn () => app(RestoreService::class)->restoreArchive($archive->path))
-        ->toThrow(BackupValidationException::class);
+        ->toThrow(BackupValidationException::class, $attachment->file_path);
 
     expect(file_exists($outside.'/'.basename($attachment->file_path)))->toBeFalse();
     expect(File::files($outside))->toBeEmpty();
+    expect(DB::table('model_has_roles')->where('model_id', $user->id)->count())->toBe(0);
+    Storage::disk('local')->assertMissing($attachment->file_path);
+});
+
+test('a symlinked attachments subdirectory cannot write outside the local disk root', function () {
+    [, , $user, $ticket, $attachment] = seedBackupCompletenessGraph();
+
+    $nestedDirectory = 'attachments/nested-'.Str::lower(Str::random(6));
+    $nestedPath = $nestedDirectory.'/'.Str::lower(Str::random(10)).'.pdf';
+    Storage::disk('local')->put($nestedPath, 'nested-bytes');
+
+    Attachment::create([
+        'ticket_id' => $ticket->id,
+        'user_id' => $user->id,
+        'file_path' => $nestedPath,
+        'file_name' => 'nested.pdf',
+        'file_size' => strlen('nested-bytes'),
+    ]);
+
+    $archive = app(BackupService::class)->exportAll();
+    $root = Storage::disk('local')->path('');
+    $outside = storage_path('framework/testing/nested-escape-'.Str::random(8));
+
+    File::ensureDirectoryExists($outside);
+    File::deleteDirectory($root.'/'.$nestedDirectory);
+    expect(symlink($outside, $root.'/'.$nestedDirectory))->toBeTrue();
+
+    DB::table('model_has_roles')->where('model_id', $user->id)->delete();
+    Storage::disk('local')->delete($attachment->file_path);
+
+    expect(fn () => app(RestoreService::class)->restoreArchive($archive->path))
+        ->toThrow(BackupValidationException::class, $nestedPath);
+
+    expect(file_exists($outside.'/'.basename($nestedPath)))->toBeFalse();
+    expect(File::files($outside))->toBeEmpty();
+    expect(DB::table('model_has_roles')->where('model_id', $user->id)->count())->toBe(0);
+    Storage::disk('local')->assertMissing($attachment->file_path);
+    Storage::disk('local')->assertMissing($nestedPath);
+});
+
+test('a legacy attachment path spelling round-trips through export and restore', function () {
+    [, , $user, $ticket] = seedBackupCompletenessGraph();
+
+    $diskPath = 'attachments/legacy-'.Str::lower(Str::random(10)).'.pdf';
+    $legacyStoredPath = '/storage/'.$diskPath;
+    $bytes = 'legacy-attachment-bytes';
+    Storage::disk('local')->put($diskPath, $bytes);
+
+    $attachment = Attachment::create([
+        'ticket_id' => $ticket->id,
+        'user_id' => $user->id,
+        'file_path' => $legacyStoredPath,
+        'file_name' => 'legacy.pdf',
+        'file_size' => strlen($bytes),
+    ]);
+
+    $archive = app(BackupService::class)->exportAll();
+    $entries = $this->backupZipEntries($archive->path);
+
+    expect($entries)->toHaveKey(ArchiveAttachments::entryName($diskPath));
+
+    Storage::disk('local')->delete($diskPath);
+    Storage::disk('local')->assertMissing($diskPath);
+
+    app(RestoreService::class)->restoreArchive($archive->path);
+
+    expect(Storage::disk('local')->get($diskPath))->toBe($bytes);
+    expect(DB::table('attachments')->where('id', $attachment->id)->value('file_path'))
+        ->toBe($legacyStoredPath);
 });
 
 test('export skips missing and escaping attachment paths instead of failing', function () {

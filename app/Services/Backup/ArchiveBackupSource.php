@@ -58,6 +58,16 @@ final readonly class ArchiveBackupSource implements BackupSource
     }
 
     /**
+     * Refuse restored attachment destinations that escape the local disk root.
+     *
+     * @param  list<string>  $onlyPaths
+     */
+    public function assertAttachmentDestinations(array $onlyPaths): void
+    {
+        $this->reader->assertSafeAttachmentDestinations($onlyPaths);
+    }
+
+    /**
      * Write the archive's attachment files whose relative paths are allowed.
      *
      * @param  list<string>  $onlyPaths

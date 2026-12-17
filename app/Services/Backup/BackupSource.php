@@ -50,6 +50,20 @@ interface BackupSource
     public function assertAttachmentPayloads(array $expectedPaths): void;
 
     /**
+     * Refuse restored attachment paths whose destination runs through a
+     * symlink or leaves the canonical local disk root (issue #2310).
+     *
+     * The restore calls this BEFORE its transaction together with
+     * assertAttachmentPayloads(): an escape must change neither database nor
+     * disk.
+     *
+     * @param  list<string>  $onlyPaths
+     *
+     * @throws BackupValidationException
+     */
+    public function assertAttachmentDestinations(array $onlyPaths): void;
+
+    /**
      * Write the source's attachment payloads whose relative paths are
      * allowed onto the private `local` disk (issue #2270).
      *
