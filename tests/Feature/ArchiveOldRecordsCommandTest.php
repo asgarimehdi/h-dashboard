@@ -4,9 +4,11 @@ namespace Tests\Feature;
 
 use App\Console\Commands\ArchiveOldRecords;
 use App\Models\ActivityLog;
+use App\Models\ActivityLogArchive;
 use App\Models\Ticket;
 use App\Models\User;
 use App\Services\ActivityLogService;
+use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -262,6 +264,65 @@ class ArchiveOldRecordsCommandTest extends TestCase
             ->assertExitCode(0);
 
         $this->assertDatabaseCount('activity_log_archives', 1);
+    }
+
+    /**
+     * #2345: a second run that read the same chunk while the first still held
+     * it (lost/expired lock, forceRelease, non-shared cache) must not create a
+     * second archive row for the same source row. The unique `original_id`
+     * index plus insert-or-ignore makes the insert idempotent.
+     */
+    public function test_archive_does_not_duplicate_a_row_already_archived(): void
+    {
+        $user = User::factory()->create();
+
+        $log = ActivityLog::create([
+            'user_id' => $user->id,
+            'type' => 'login',
+            'description' => 'archived already',
+        ]);
+        $log->forceFill(['created_at' => now()->subYears(2)])->save();
+
+        // Simulate the first run having inserted its archive copy before the
+        // second run's chunk was processed.
+        ActivityLogArchive::create([
+            'original_id' => $log->id,
+            'user_id' => $user->id,
+            'type' => 'login',
+            'description' => 'archived already',
+            'original_created_at' => $log->created_at,
+            'original_updated_at' => $log->updated_at,
+            'archived_at' => now(),
+        ]);
+
+        $this->artisan('data:archive', ['--months' => 12])->assertExitCode(0);
+
+        $this->assertDatabaseCount('activity_log_archives', 1);
+        $this->assertDatabaseCount('activity_logs', 0);
+    }
+
+    public function test_archive_original_id_is_unique(): void
+    {
+        $user = User::factory()->create();
+
+        $log = ActivityLog::create([
+            'user_id' => $user->id,
+            'type' => 'login',
+            'description' => 'source',
+        ]);
+
+        $attributes = [
+            'original_id' => $log->id,
+            'user_id' => $user->id,
+            'type' => 'login',
+            'description' => 'copy',
+            'archived_at' => now(),
+        ];
+
+        ActivityLogArchive::create($attributes);
+
+        expect(fn () => ActivityLogArchive::create($attributes))
+            ->toThrow(QueryException::class);
     }
 
     /**

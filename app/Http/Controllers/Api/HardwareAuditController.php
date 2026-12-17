@@ -15,6 +15,7 @@ use App\Rules\StrictInteger;
 use App\Services\HardwareAuditScope;
 use App\Services\HardwareWriteService;
 use App\Support\ApiError;
+use App\Support\DatabaseSnapshot;
 use App\Support\ExcelCell;
 use App\Support\HardwareAuditChange;
 use App\Support\JalaliDateFormatter;
@@ -414,10 +415,11 @@ class HardwareAuditController extends Controller
         $pcName = $this->safeFilenameSegment((string) $hardware->pc_name) ?: "hardware-{$hardware->id}";
         $filename = "hardware-{$pcName}-audits-".now()->format('Ymd-His');
 
-        return Excel::download(
+        // #2345: the chunked OFFSET read needs one stable snapshot.
+        return DatabaseSnapshot::read(fn () => Excel::download(
             new HardwareAuditsExport($query, csv: $format === 'csv'),
             "{$filename}.{$format}"
-        );
+        ));
     }
 
     /**

@@ -6,6 +6,7 @@ use App\Exports\PersonsExport;
 use App\Http\Requests\UnitScopedRequest;
 use App\Models\Person;
 use App\Models\Unit;
+use App\Support\DatabaseSnapshot;
 use App\Support\HardwareFilters;
 use App\Traits\PersianNormalizer;
 use Illuminate\Database\Eloquent\Builder;
@@ -57,7 +58,10 @@ class PersonsExportController extends Controller
         // The builder is handed to the export untouched: the export chunked-reads
         // it (FromQuery), so hydrating the whole filtered set into RAM here would
         // defeat the chunking. `id` keeps the pagination order stable.
-        return Excel::download(new PersonsExport($ordered), "{$filename}.xlsx");
+        // #2345: the chunked OFFSET read needs one stable snapshot.
+        return DatabaseSnapshot::read(
+            fn () => Excel::download(new PersonsExport($ordered), "{$filename}.xlsx")
+        );
     }
 
     /**

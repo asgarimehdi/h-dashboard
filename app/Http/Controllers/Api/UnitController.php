@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Exceptions\UnitCycleException;
+use App\Exceptions\UnitParentMissingException;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\UnitScopedRequest;
 use App\Models\Unit;
@@ -306,6 +307,8 @@ class UnitController extends Controller
             $unit = app(UnitReparentService::class)->update($unit, $validated);
         } catch (UnitCycleException) {
             return response()->json(['message' => 'Cannot set a descendant or self as parent (would create a cycle).'], 422);
+        } catch (UnitParentMissingException) {
+            return response()->json(['message' => 'Parent unit not found.'], 422);
         }
 
         // Check if hierarchy is being changed (compare against pre-update value)

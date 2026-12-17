@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Exceptions\UnitCycleException;
+use App\Exceptions\UnitParentMissingException;
 use App\Models\Unit;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Support\Facades\DB;
@@ -66,6 +67,8 @@ class UnitReparentService
      *
      * @throws UnitCycleException when the submitted `parent_id` is the unit
      *                            itself or one of its structural descendants
+     * @throws UnitParentMissingException when the submitted `parent_id` was
+     *                                    deleted before the lock
      * @throws ModelNotFoundException when the unit was deleted before the lock
      */
     public function update(Unit $unit, array $attributes): Unit
@@ -103,6 +106,13 @@ class UnitReparentService
             }
 
             if ($parentId !== null) {
+                // #2345: the parent was in the requested id set but absent from
+                // the locked rows — it was deleted after validation. Reject it
+                // here instead of letting the FK fail as an unhandled 500.
+                if (! $lockedUnits->has($parentId)) {
+                    throw new UnitParentMissingException($unitId, $parentId);
+                }
+
                 // The check runs AFTER the lock and reads the committed graph,
                 // so any reparent that committed while this call waited is
                 // visible here. `structuralDescendantIds` is deliberately

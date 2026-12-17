@@ -658,6 +658,10 @@ return new class extends Component
             $this->error('نمی‌توان واحد را زیرمجموعه خودش یا یکی از زیرمجموعه‌هایش قرار داد.', position: 'toast-bottom');
 
             return;
+        } catch (\App\Exceptions\UnitParentMissingException $e) {
+            $this->error('واحد والد دیگر وجود ندارد.', position: 'toast-bottom');
+
+            return;
         } catch (\Exception $e) {
             // #1707: a failed write must leave the modal open with the user's
             // input, and must not reach the success tail (population write,

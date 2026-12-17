@@ -5,6 +5,7 @@ namespace App\Console\Commands;
 use App\Models\Attachment;
 use App\Support\AttachmentPath;
 use Illuminate\Console\Command;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Storage;
 use League\Flysystem\UnableToRetrieveMetadata;
 
@@ -84,11 +85,7 @@ class PruneOrphanAttachments extends Command
         // Both sides go through the shared normaliser (issue #1735): rows
         // written with a legacy `/storage/...` or `public/...` prefix must
         // still match their file, or the prune would delete it.
-        $referencedPaths = Attachment::query()
-            ->pluck('file_path')
-            ->filter(fn (?string $path): bool => filled($path))
-            ->map(fn (?string $path): string => AttachmentPath::normalize((string) $path))
-            ->flip();
+        $referencedPaths = $this->referencedPaths();
 
         foreach ($disk->allFiles(self::DIRECTORY) as $file) {
             $path = AttachmentPath::normalize($file);
@@ -163,16 +160,46 @@ class PruneOrphanAttachments extends Command
 
         $deleted = 0;
         foreach (array_chunk($orphans, self::CHUNK) as $chunk) {
+            // #2345: the scan's referenced set can go stale while a large
+            // directory is walked. Re-read it before each delete chunk so a
+            // restore/upload that wrote a row for one of these paths in the
+            // meantime never loses its file.
+            $currentReferenced = $this->referencedPaths();
+            $deletable = array_values(array_filter(
+                $chunk,
+                static fn (string $path): bool => ! isset($currentReferenced[$path])
+            ));
+
+            if ($deletable === []) {
+                continue;
+            }
+
             // The local disk sets `throw => false`, so a file removed between
             // the scan and here is skipped rather than aborting the run.
-            $disk->delete($chunk);
-            $deleted += count($chunk);
+            $disk->delete($deletable);
+            $deleted += count($deletable);
         }
 
         $this->line("  Deleted {$deleted} file(s).");
         $this->info('Orphan attachment prune complete.');
 
         return 0;
+    }
+
+    /**
+     * Normalised set of every currently referenced attachment path, keyed by
+     * path for O(1) membership. Issue #1178 replaced per-file queries with
+     * this single bounded lookup; #2345 re-reads it before each delete chunk.
+     *
+     * @return Collection<string, int>
+     */
+    private function referencedPaths(): Collection
+    {
+        return Attachment::query()
+            ->pluck('file_path')
+            ->filter(fn (?string $path): bool => filled($path))
+            ->map(fn (?string $path): string => AttachmentPath::normalize((string) $path))
+            ->flip();
     }
 
     /**

@@ -8,6 +8,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 /**
  * @property int $id
+ * @property int|null $original_id
  * @property int|null $user_id
  * @property string|null $type
  * @property string|null $subject_type
@@ -35,6 +36,7 @@ class ActivityLogArchive extends Model
     public $timestamps = false;
 
     protected $fillable = [
+        'original_id',
         'user_id',
         'type',
         'subject_type',

@@ -467,6 +467,97 @@ test('editing a todo preserves the original owner', function () {
     $this->assertDatabaseHas('todos', ['id' => $todo->id, 'user_id' => $owner->id]);
 });
 
+// ==================== #2345: no resurrection / stale completion ====================
+
+test('saving an edit after the todo was concurrently deleted does not resurrect it', function () {
+    $this->actingAs($this->user);
+
+    $todo = Todo::factory()->create([
+        'unit_id' => $this->unit->id,
+        'user_id' => $this->user->id,
+        'title' => 'عنوان اصلی',
+    ]);
+
+    $component = Livewire::test('todo.todo')->call('editEvent', $todo->id);
+
+    // Delete the row AFTER save()'s scope-check read returns it and BEFORE the
+    // write. `updateOrCreate` used to insert an ownerless replacement here.
+    $deleted = false;
+    DB::listen(function ($query) use (&$deleted, $todo): void {
+        if ($deleted) {
+            return;
+        }
+
+        if (! str_contains($query->sql, 'from "todos"')
+            || (int) ($query->bindings[0] ?? 0) !== $todo->id) {
+            return;
+        }
+
+        $deleted = true;
+        DB::table('todos')->where('id', $todo->id)->delete();
+    });
+
+    $component
+        ->set('title', 'عنوان احیاشده')
+        ->set('start_date_picker', '1405/07/01')
+        ->call('save');
+
+    expect($deleted)->toBeTrue();
+    $this->assertDatabaseMissing('todos', ['id' => $todo->id]);
+    $this->assertDatabaseMissing('todos', ['title' => 'عنوان احیاشده']);
+});
+
+test('editing a todo does not overwrite a concurrent completion toggle', function () {
+    $this->actingAs($this->user);
+
+    $todo = Todo::factory()->create([
+        'unit_id' => $this->unit->id,
+        'user_id' => $this->user->id,
+        'is_completed' => false,
+    ]);
+
+    $component = Livewire::test('todo.todo')->call('editEvent', $todo->id);
+
+    // The modal still holds `is_completed = false`; a correctly locked toggle
+    // commits `true` before the form is saved.
+    $todo->update(['is_completed' => true]);
+
+    $component
+        ->set('title', 'عنوان ویرایش‌شده')
+        ->set('is_completed', false)
+        ->set('start_date_picker', '1405/07/01')
+        ->call('save')
+        ->assertHasNoErrors();
+
+    expect((bool) $todo->fresh()->is_completed)->toBeTrue();
+});
+
+test('creating a todo writes user_id in the initial insert, not a second update', function () {
+    $this->actingAs($this->user);
+
+    $queries = [];
+    DB::listen(function ($query) use (&$queries): void {
+        $queries[] = $query->sql;
+    });
+
+    Livewire::test('todo.todo')
+        ->call('openModal')
+        ->set('title', 'تسک اتمیک')
+        ->set('start_date_picker', '1405/07/01')
+        ->call('save')
+        ->assertHasNoErrors();
+
+    $inserts = array_values(array_filter(
+        $queries,
+        fn (string $sql): bool => str_starts_with($sql, 'insert into "todos"')
+    ));
+
+    expect($inserts)->toHaveCount(1)
+        ->and($inserts[0])->toContain('"user_id"')
+        ->and(array_filter($queries, fn (string $sql): bool => str_starts_with($sql, 'update "todos"')))
+        ->toBeEmpty();
+});
+
 // ==================== Delete Todo ====================
 
 test('can delete a todo', function () {
