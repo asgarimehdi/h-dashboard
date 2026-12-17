@@ -27,6 +27,15 @@ return new class extends Component
     use Toast;
     use WithPagination;
 
+    /**
+     * Issue #2347 (F-7): route middleware runs only on the full page load, not
+     * on `/livewire/update`. `boot()` re-authorizes on mount AND hydrate.
+     */
+    public function boot(): void
+    {
+        $this->authorize('manage_diseases');
+    }
+
     // ── filters ──
     public string $search = '';
 

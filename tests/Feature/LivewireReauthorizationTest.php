@@ -121,6 +121,9 @@ dataset('reauthorizedComponents', [
     'kargozini.radif' => ['kargozini.radif', ['kargozini'], fn (Testable $c) => $c->set('search', 'x')],
     'kargozini.semat' => ['kargozini.semat', ['kargozini'], fn (Testable $c) => $c->set('search', 'x')],
     'kargozini.tahsil' => ['kargozini.tahsil', ['kargozini'], fn (Testable $c) => $c->set('search', 'x')],
+    'disease.index' => ['disease.index', ['manage_diseases'], fn (Testable $c) => $c->call('diseaseOptions')],
+    'disease.create' => ['disease.create', ['manage_diseases'], fn (Testable $c) => $c->call('diseaseOptions')],
+    'disease.patients' => ['disease.patients', ['manage_diseases'], fn (Testable $c) => $c->call('genderOptions')],
 ]);
 
 test('an update request is refused after the page permission is revoked', function (string $component, array $abilities, Closure $probe) {
@@ -266,6 +269,9 @@ test('every mutator-bearing page pins the same gate its route uses', function ()
         'resources/views/livewire/roles/index.blade.php' => 'manage_roles',
         'resources/views/livewire/permissions/index.blade.php' => 'manage_roles',
         'resources/views/livewire/disease/manage.blade.php' => 'manage_diseases',
+        'resources/views/livewire/disease/index.blade.php' => 'manage_diseases',
+        'resources/views/livewire/disease/create.blade.php' => 'manage_diseases',
+        'resources/views/livewire/disease/patients.blade.php' => 'manage_diseases',
         'resources/views/livewire/kargozini/estekhdam.blade.php' => 'kargozini',
         'resources/views/livewire/kargozini/radif.blade.php' => 'kargozini',
         'resources/views/livewire/kargozini/semat.blade.php' => 'kargozini',

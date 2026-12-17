@@ -86,6 +86,8 @@ dataset('readOnlyPages', [
     'maps.unit' => ['maps.unit', ['map'], fn ($c, $u) => $c->call('loadUnits')],
     'maps.county' => ['maps.county', ['map'], fn ($c, $u) => $c->call('loadData')],
     'maps.point' => ['maps.point', ['map'], fn ($c, $u) => $c->set('showHelpModal', true)],
+    'maps.route' => ['maps.route', ['map'], fn ($c, $u) => $c->set('showHelpModal', true)],
+    'maps.route2' => ['maps.route2', ['map'], fn ($c, $u) => $c->call('swapPoints')],
 ]);
 
 test('an update request is refused after the page permission is revoked', function (string $component, array $abilities, Closure $probe) {
@@ -169,6 +171,8 @@ test('every read-only page pins the same gate its route uses', function () {
         'resources/views/livewire/maps/unit.blade.php' => 'map',
         'resources/views/livewire/maps/county.blade.php' => 'map',
         'resources/views/livewire/maps/point.blade.php' => 'map',
+        'resources/views/livewire/maps/route.blade.php' => 'map',
+        'resources/views/livewire/maps/route2.blade.php' => 'map',
         'resources/views/livewire/units/map.blade.php' => 'organization',
     ];
 

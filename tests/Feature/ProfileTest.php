@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\Person;
+use App\Models\Ticket;
 use App\Models\Todo;
 use App\Models\Unit;
 use App\Models\User;
@@ -143,4 +144,30 @@ test('todo stats count only the viewer rows of the accessible unit', function ()
     Livewire::test('profile.index')
         ->assertSet('totalTodos', 1)
         ->assertSet('completedTodos', 1);
+});
+
+// Issue #2347 (F-5): pendingTickets used to be `totalTickets - completedTickets`,
+// which counted rejected and archived tickets as active. The canonical definition
+// is Ticket::scopeOpen(): created/forwarded/accepted and not archived.
+test('pending ticket stat counts only open non-archived tickets', function () {
+    $this->actingAs($this->user);
+
+    foreach (['created', 'accepted', 'forwarded', 'completed', 'rejected'] as $status) {
+        Ticket::factory()->create([
+            'user_id' => $this->user->id,
+            'unit_id' => $this->unit->id,
+            'status' => $status,
+        ]);
+    }
+
+    Ticket::factory()->created()->create([
+        'user_id' => $this->user->id,
+        'unit_id' => $this->unit->id,
+        'archived_at' => now(),
+    ]);
+
+    Livewire::test('profile.index')
+        ->assertSet('totalTickets', 6)
+        ->assertSet('completedTickets', 1)
+        ->assertSet('pendingTickets', 3);
 });

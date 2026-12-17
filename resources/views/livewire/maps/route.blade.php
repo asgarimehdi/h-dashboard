@@ -2,12 +2,25 @@
 
 use Livewire\Component;
 
-return new class extends Component {
+return new class extends Component
+{
+    /**
+     * Issue #2347 (F-7): route middleware runs only on the full page load, not
+     * on `/livewire/update`. `boot()` re-authorizes on mount AND hydrate.
+     */
+    public function boot(): void
+    {
+        $this->authorize('map');
+    }
+
     public bool $showHelpModal = false;
 
     public string $map_tile_template;
+
     public string $routing_url;
+
     public string $waypoint1;
+
     public string $waypoint2;
 
     public function mount(): void

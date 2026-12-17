@@ -73,6 +73,10 @@ class MapsRoute2LivewireTest extends TestCase
      */
     public function test_mount_cannot_be_called_as_a_client_action(): void
     {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['map']);
+        $this->actingAs($user);
+        session()->put('current_unit_id', $unit->id);
+
         Config::set('map.routing_url', 'http://gateway.test/routing');
 
         $page = Livewire::test('maps/route2')

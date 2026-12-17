@@ -4,7 +4,7 @@
     include; the reply/edit forms live inside the node so they also open on
     replies. Depth 3 is the hard cap: no reply button and no children block.
 --}}
-@props(['comment', 'depth' => 0, 'replyToId' => null, 'editing' => false, 'editCommentId' => null])
+@props(['comment', 'depth' => 0, 'replyToId' => null, 'editing' => false, 'editCommentId' => null, 'ticketIsOpen' => true])
 
 <div class="border border-base-300 rounded-lg p-3" wire:key="comment-{{ $comment->id }}">
     <div class="flex items-center justify-between mb-1">
@@ -41,20 +41,25 @@
     @endif
 
     @if ($depth < 3)
-        {{-- Reply button --}}
-        <div class="mt-2">
-            <x-button icon="o-chat-bubble-left" label="پاسخ" wire:click="startReply({{ $comment->id }})" class="btn-ghost btn-xs text-primary" />
-        </div>
+        {{-- Issue #2347 (F-6): reply affordances only for a create_ticket holder on an open ticket. --}}
+        @can('create_ticket')
+            @if ($ticketIsOpen)
+                {{-- Reply button --}}
+                <div class="mt-2">
+                    <x-button icon="o-chat-bubble-left" label="پاسخ" wire:click="startReply({{ $comment->id }})" class="btn-ghost btn-xs text-primary" />
+                </div>
 
-        {{-- Reply form --}}
-        @if ($replyToId === $comment->id)
-            <div class="flex gap-2 items-start mt-2 border-t border-base-200 pt-2">
-                <x-input wire:model="replyBody" placeholder="پاسخ شما..." class="flex-1" />
-                <x-ui.icon-button name="ارسال پاسخ" icon="o-paper-airplane" wire:click="addReply({{ $comment->id }})" class="btn-primary btn-xs" spinner />
-                <x-ui.icon-button name="انصراف از ارسال پاسخ" icon="o-x-mark" wire:click="cancelReply" class="btn-ghost btn-xs" />
-            </div>
-            @error('replyBody') <p class="text-error text-xs">{{ $message }}</p> @enderror
-        @endif
+                {{-- Reply form --}}
+                @if ($replyToId === $comment->id)
+                    <div class="flex gap-2 items-start mt-2 border-t border-base-200 pt-2">
+                        <x-input wire:model="replyBody" placeholder="پاسخ شما..." class="flex-1" />
+                        <x-ui.icon-button name="ارسال پاسخ" icon="o-paper-airplane" wire:click="addReply({{ $comment->id }})" class="btn-primary btn-xs" spinner />
+                        <x-ui.icon-button name="انصراف از ارسال پاسخ" icon="o-x-mark" wire:click="cancelReply" class="btn-ghost btn-xs" />
+                    </div>
+                    @error('replyBody') <p class="text-error text-xs">{{ $message }}</p> @enderror
+                @endif
+            @endif
+        @endcan
 
         {{-- Replies (children) --}}
         @if ($comment->children->isNotEmpty())
@@ -66,6 +71,7 @@
                         'replyToId' => $replyToId,
                         'editing' => $editing,
                         'editCommentId' => $editCommentId,
+                        'ticketIsOpen' => $ticketIsOpen,
                     ])
                 @endforeach
                 {{-- #2072: each level is capped per parent; never hide the

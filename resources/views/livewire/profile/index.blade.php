@@ -1,21 +1,30 @@
 <?php
 
-use Livewire\Component;
-use Livewire\Attributes\Layout;
-use Livewire\WithPagination;
-use App\Models\{User, Ticket, Todo, ActivityLog};
+use App\Models\ActivityLog;
+use App\Models\Ticket;
+use App\Models\Todo;
+use App\Models\User;
 use App\Services\AccessService;
+use Livewire\Attributes\Layout;
+use Livewire\Component;
+use Livewire\WithPagination;
 
 return new class extends Component
 {
     use WithPagination;
 
     public $user;
+
     public int $totalTickets = 0;
+
     public int $completedTickets = 0;
+
     public int $pendingTickets = 0;
+
     public int $totalTodos = 0;
+
     public int $completedTodos = 0;
+
     public bool $showHelpModal = false;
 
     public function mount(): void
@@ -26,7 +35,9 @@ return new class extends Component
 
         $this->totalTickets = Ticket::where('user_id', $userId)->accessible()->count();
         $this->completedTickets = Ticket::where('user_id', $userId)->accessible()->where('status', 'completed')->count();
-        $this->pendingTickets = $this->totalTickets - $this->completedTickets;
+        // Issue #2347 (F-5): canonical open definition — created/forwarded/accepted
+        // and not archived. Rejected and archived tickets are closed, not pending.
+        $this->pendingTickets = Ticket::where('user_id', $userId)->accessible()->open()->count();
 
         // Issue #893: these two counts used to be `Todo::accessible()` alone, so
         // the profile page reported every todo in the unit as the viewer's own —
@@ -79,7 +90,6 @@ return new class extends Component
             ->latest()
             ->paginate(15, pageName: 'activities_page');
     }
-
 }; ?>
 
 <div dir="rtl">
