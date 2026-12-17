@@ -88,10 +88,10 @@
 - [agents/triage-labels.md](agents/triage-labels.md)
 - [agents/zabbix.md](agents/zabbix.md)
 
-## عملیات (Operations)
+## استقرار (deployment)
 
+- [راهنمای TLS/443 و پایش انقضای گواهی](deployment/tls-443.md)
 - [runbooks/deployment-and-rollback.md](runbooks/deployment-and-rollback.md) — استقرار، snapshot پیش از migration، maintenance، rollback کد و داده، چک‌لیست پس از استقرار و معیارهای توقف
-- [operations/backup-restore-drill.md](operations/backup-restore-drill.md) — راهنمای بک‌آپ، کپی off-host و تمرین بازیابی
 
 ## API
 
