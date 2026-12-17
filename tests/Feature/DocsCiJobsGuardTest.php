@@ -17,8 +17,11 @@ use Tests\TestCase;
  * `explode("\n")`, never bare `/\R/`: the UTF-8 checkmark in `testing.md:51`
  * makes byte-wise PCRE read `0x85` as NEL and shift every later line by one.
  * Columns are resolved by header name, so an added `Timeout` column is
- * harmless. Display names, timeouts and triggers stay unpinned: those are
- * per-job config, not contract (the `e2e` timeout already moved 35 → 45).
+ * harmless. Display names and timeouts stay unpinned: those are per-job
+ * config, not contract (the `e2e` timeout already moved 35 → 45). The
+ * push-to-beta trigger (#2341), contract-validation step, redis digest,
+ * e2e blocking comments and CodeQL action pins are asserted below because
+ * each is an explicit CI-policy contract from its own issue.
  */
 final class DocsCiJobsGuardTest extends TestCase
 {
@@ -29,6 +32,10 @@ final class DocsCiJobsGuardTest extends TestCase
     private const SUMMARY = 'AGENTS.md';
 
     private const REFERENCE = 'references/api-endpoints.md';
+
+    private const CODEQL = '.github/workflows/codeql.yml';
+
+    private const REDIS_IMAGE = 'redis:8.12.0@sha256:56a1737794e36c3ebe8a4544a8ab421af3ab1a6488fb2238aec228c404933fed';
 
     /**
      * Raw Gate cells keyed by job key, captured by canonicalRows() so the
@@ -391,6 +398,209 @@ final class DocsCiJobsGuardTest extends TestCase
                 'testing.md:'.$number.' `yq` output ('.$label.') vs .github/workflows/test.yml'
             );
         }
+    }
+
+    /**
+     * A8 (#2341 F1) — merged beta is verified on push, not only on PR/dispatch.
+     *
+     * A merge combination of two independently green PRs, or a new advisory,
+     * must be caught on beta itself. The job inventory is unchanged; this
+     * pins the `push` branch list only.
+     */
+    public function test_test_workflow_runs_on_push_to_beta(): void
+    {
+        $lines = $this->linesOf(base_path(self::WORKFLOW));
+        $onStart = null;
+
+        foreach ($lines as $number => $line) {
+            if (preg_match('/^on:[ \t]*$/', $line) === 1) {
+                $onStart = $number;
+
+                break;
+            }
+        }
+
+        $this->assertNotNull($onStart, '.github/workflows/test.yml has no top-level `on:` block.');
+
+        $pushLines = [];
+        $inPush = false;
+
+        foreach ($lines as $number => $line) {
+            if ($number <= $onStart) {
+                continue;
+            }
+
+            if (preg_match('/^[^ \t#]/', $line) === 1) {
+                break;
+            }
+
+            if (preg_match('/^ {2}([A-Za-z_]+):/', $line, $matches) === 1) {
+                $inPush = $matches[1] === 'push';
+
+                continue;
+            }
+
+            if ($inPush) {
+                $pushLines[] = $line;
+            }
+        }
+
+        $this->assertNotSame([], $pushLines, 'test.yml must declare a `push:` trigger for beta (#2341 F1).');
+        $this->assertMatchesRegularExpression(
+            '/\bbeta\b/',
+            implode("\n", $pushLines),
+            'test.yml `push:` trigger must include the beta branch (#2341 F1).'
+        );
+    }
+
+    /**
+     * A9 (#2341 F2) — contract validation is a blocking step in js-lint.
+     */
+    public function test_contract_conformance_validate_runs_blocking_in_js_lint(): void
+    {
+        $job = $this->jobBody('js-lint');
+        $lines = explode("\n", $job);
+        $start = null;
+
+        foreach ($lines as $index => $line) {
+            if (preg_match('/^      - name: .*contract/i', $line) === 1) {
+                $start = $index;
+
+                break;
+            }
+        }
+
+        $this->assertNotNull(
+            $start,
+            'test.yml js-lint must run the contract conformance validation step (#2341 F2).'
+        );
+
+        $stepLines = [];
+
+        for ($index = $start; $index < count($lines); $index++) {
+            if ($index > $start && preg_match('/^      - /', $lines[$index]) === 1) {
+                break;
+            }
+
+            $stepLines[] = $lines[$index];
+        }
+
+        $step = implode("\n", $stepLines);
+
+        $this->assertStringContainsString('contract:validate', $step, 'The contract step must invoke contract:validate.');
+        $this->assertStringContainsString('scripts/contract-validate-gate.mjs', $step, 'The contract step must run the baseline gate script.');
+        $this->assertDoesNotMatchRegularExpression('/^\\s+continue-on-error:/m', $step, 'The contract validation step must stay blocking.');
+    }
+
+    /**
+     * A10 (#2341 F6) — every redis service uses the same pinned digest.
+     */
+    public function test_redis_images_are_pinned_to_the_same_digest(): void
+    {
+        $images = [];
+
+        foreach ($this->linesOf(base_path(self::WORKFLOW)) as $number => $line) {
+            if (preg_match('/^\s+image:\s*(redis:\S+)\s*$/', $line, $matches) === 1) {
+                $images[$number] = $matches[1];
+            }
+        }
+
+        $this->assertNotSame([], $images, 'test.yml has no redis service image to check.');
+
+        foreach ($images as $number => $image) {
+            $this->assertStringNotContainsString('redis:latest', $image, 'test.yml:'.$number.' uses unpinned redis:latest.');
+            $this->assertSame(self::REDIS_IMAGE, $image, 'test.yml:'.$number.' must pin the same redis digest as the other jobs.');
+        }
+    }
+
+    /**
+     * A11 (#2341 F6) — e2e comments must say blocking, matching the actual gate.
+     */
+    public function test_e2e_comments_are_blocking_and_not_stale(): void
+    {
+        $stale = [];
+
+        foreach ($this->linesOf(base_path(self::WORKFLOW)) as $number => $line) {
+            if (! str_starts_with(ltrim($line), '#')) {
+                continue;
+            }
+
+            if (preg_match('/non-blocking ramp/i', $line) === 1) {
+                $stale[] = 'test.yml:'.$number.' still says non-blocking ramp';
+            }
+
+            if (preg_match('/\be2e(?:-\*|-\d+)?\b.*\b(?:job|jobs|shards?)\b/i', $line) === 1 && preg_match('/non-blocking|continue-on-error/i', $line) === 1) {
+                $stale[] = 'test.yml:'.$number.' describes e2e as non-blocking/continue-on-error';
+            }
+        }
+
+        $this->assertSame([], $stale, 'Stale e2e gate comments: '.implode('; ', $stale));
+
+        foreach (['e2e-1', 'e2e-2', 'e2e-3'] as $job) {
+            $body = $this->jobBody($job);
+
+            $this->assertStringContainsString('BLOCKING', $body, $job.' must document that it is blocking.');
+            $this->assertStringNotContainsString('continue-on-error', $body, $job.' must not mention continue-on-error.');
+        }
+    }
+
+    /**
+     * A12 (#2341 F7) — CodeQL actions are pinned to full commit SHAs.
+     */
+    public function test_codeql_workflow_actions_are_sha_pinned(): void
+    {
+        $uses = [];
+
+        foreach ($this->linesOf(base_path(self::CODEQL)) as $number => $line) {
+            if (preg_match('/^\s*(?:-\s*)?uses:\s*([^#\s]+)/', $line, $matches) === 1) {
+                $uses[$number] = $matches[1];
+            }
+        }
+
+        $this->assertNotSame([], $uses, 'codeql.yml has no action `uses:` lines to check.');
+
+        foreach ($uses as $number => $reference) {
+            $this->assertMatchesRegularExpression(
+                '/^[^@]+@[0-9a-f]{40}$/',
+                $reference,
+                'codeql.yml:'.$number.' action `'.$reference.'` must be pinned to a full 40-char commit SHA (#2341 F7).'
+            );
+        }
+    }
+
+    /**
+     * Return the raw lines of one top-level job as a string.
+     */
+    private function jobBody(string $job): string
+    {
+        $lines = $this->linesOf(base_path(self::WORKFLOW));
+        $start = null;
+
+        foreach ($lines as $number => $line) {
+            if ($line === '  '.$job.':') {
+                $start = $number;
+
+                break;
+            }
+        }
+
+        $this->assertNotNull($start, 'test.yml has no job `'.$job.'`.');
+
+        $body = [];
+
+        foreach ($lines as $number => $line) {
+            if ($number <= $start) {
+                continue;
+            }
+
+            if (preg_match('/^[^ \t#]/', $line) === 1 || preg_match('/^ {2}[^ #].*:[ \t]*$/', $line) === 1) {
+                break;
+            }
+
+            $body[] = $line;
+        }
+
+        return implode("\n", $body);
     }
 
     /**

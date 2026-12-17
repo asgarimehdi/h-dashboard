@@ -116,6 +116,6 @@ php artisan contract-fixtures:cleanup <RUN_ID> \
 - آماده‌سازی/پاک‌سازی Fixture خارج از Runner و با فرمان‌های Artisan انجام می‌شود؛ اتصال HTTP به Fixture Adapter (`FIXTURE_ADAPTER_URL`/`FIXTURE_ADAPTER_TOKEN`) پیاده نشده است.
 - هر سناریو فعلاً به یک درخواست HTTP نگاشت می‌شود؛ سناریوهای چندمرحله‌ای E2E و کنترل ساعت هنوز اجرا نمی‌شوند.
 - Assertionهای متنی سناریو تا زمانی که به assertionهای ساخت‌یافته در binding تبدیل نشوند خودکار ارزیابی نمی‌شوند.
-- گسترش Adapter برای پوشش کامل Fixture خارج از محدوده #2261 است و هیچ gate یا job جدیدی در CI اضافه نشده است؛ تست‌های Runner در همان گیت Vitest موجود (`tests/js/`) اجرا می‌شوند.
+- گسترش Adapter برای پوشش کامل Fixture خارج از محدوده #2261 است. در #2341 گیت blocking برای `contract:validate` در job موجود `js-lint` اضافه شد (با baseline پین‌شده در `tests/contracts/validate-baseline.json`)؛ `contract:run` عمداً سیم‌کشی نشده است چون Fixture Adapter HTTP وجود ندارد و capability profile هنوز ۱۹ alias را مستثنی می‌کند. تست‌های Runner در همان گیت Vitest موجود (`tests/js/`) اجرا می‌شوند.
 
 این محدودیت‌ها عمدی‌اند تا گزارش کاذب موفقیت تولید نشود.
