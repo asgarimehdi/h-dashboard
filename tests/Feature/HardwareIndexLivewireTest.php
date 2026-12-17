@@ -238,6 +238,66 @@ class HardwareIndexLivewireTest extends TestCase
             ->assertSee('PC-arabic-alef');
     }
 
+    public function test_search_and_filter_changes_reset_page_to_one(): void
+    {
+        $data = $this->createUserWithUnit(['manage_hardware']);
+        $this->actingAs($data['user']);
+        Session::put('current_unit_id', $data['unit']->id);
+
+        $this->createHardwareForUser($data['user'], $data['unit'], [
+            'pc_name' => 'ResetPage-PC-Alpha',
+            'type' => 'Laptop',
+        ]);
+        $this->createHardwareForUser($data['user'], $data['unit'], [
+            'pc_name' => 'ResetPage-PC-Beta',
+            'type' => 'Desktop',
+        ]);
+
+        Livewire::test('hardware.index')
+            ->set('perPage', 1)
+            ->call('gotoPage', 2)
+            ->set('search', 'Alpha')
+            ->assertViewHas('hardwares', fn ($p) => $p->currentPage() === 1 && $p->total() === 1)
+            ->assertSee('ResetPage-PC-Alpha');
+
+        Livewire::test('hardware.index')
+            ->set('perPage', 1)
+            ->call('gotoPage', 2)
+            ->set('filterType', 'Laptop')
+            ->assertViewHas('hardwares', fn ($p) => $p->currentPage() === 1 && $p->total() === 1)
+            ->assertSee('ResetPage-PC-Alpha');
+
+        Livewire::test('hardware.index')
+            ->set('perPage', 1)
+            ->call('gotoPage', 2)
+            ->call('toggleFilter', 'filterType', 'Laptop')
+            ->assertViewHas('hardwares', fn ($p) => $p->currentPage() === 1 && $p->total() === 1)
+            ->assertSee('ResetPage-PC-Alpha');
+    }
+
+    public function test_clear_filters_resets_page_and_clears_search(): void
+    {
+        $data = $this->createUserWithUnit(['manage_hardware']);
+        $this->actingAs($data['user']);
+        Session::put('current_unit_id', $data['unit']->id);
+
+        $this->createHardwareForUser($data['user'], $data['unit'], [
+            'pc_name' => 'ClearSearch-PC-1',
+        ]);
+        $this->createHardwareForUser($data['user'], $data['unit'], [
+            'pc_name' => 'ClearSearch-PC-2',
+        ]);
+
+        Livewire::test('hardware.index')
+            ->set('perPage', 1)
+            ->set('search', 'ClearSearch')
+            ->call('gotoPage', 2)
+            ->assertViewHas('hardwares', fn ($p) => $p->currentPage() === 2)
+            ->call('clearFilters')
+            ->assertSet('search', '')
+            ->assertViewHas('hardwares', fn ($p) => $p->currentPage() === 1);
+    }
+
     // ==================== S3: Filters ====================
 
     public function test_toggle_filter_sets_and_clears(): void

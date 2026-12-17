@@ -95,7 +95,18 @@ return new class extends Component
 
     public function clearFilters(): void
     {
-        $this->reset(['filter_u_id', 'filter_s_id', 'filter_t_id', 'filter_e_id', 'filter_r_id', 'filterUnitModal']);
+        $this->reset(['search', 'filter_u_id', 'filter_s_id', 'filter_t_id', 'filter_e_id', 'filter_r_id', 'filterUnitModal']);
+        $this->resetPage();
+    }
+
+    /**
+     * A filter change starts a new result set (issue #1024's contract).
+     */
+    public function updated(string $property): void
+    {
+        if (in_array($property, ['search', 'filter_u_id', 'filter_s_id', 'filter_t_id', 'filter_e_id', 'filter_r_id'], true)) {
+            $this->resetPage();
+        }
     }
 
     /**

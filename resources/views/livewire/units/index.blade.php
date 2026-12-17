@@ -333,6 +333,14 @@ return new class extends Component
         return UnitType::whereIn('id', $allowedUnitTypeIds)->orderBy('id')->get();
     }
 
+    /**
+     * A filter change starts a new result set (issue #1024's contract).
+     */
+    public function updatedSearch(): void
+    {
+        $this->resetPage();
+    }
+
     public function updatedUnitTypeId($value): void
     {
         $this->reset(['province_id', 'region_id', 'parent_id']);

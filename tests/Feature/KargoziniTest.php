@@ -66,6 +66,24 @@ test('kargozini lookup pages render and allow CRUD', function ($component, $mode
     ['kargozini.radif', 'radifs', 'name', 'createRadif'],
 ]);
 
+test('lookup search resets pagination to page one (issue #2338)', function ($component, $modelClass, $viewKey, $prefix) {
+    $modelClass::create(['name' => $prefix.' الف']);
+    $modelClass::create(['name' => $prefix.' ب']);
+
+    Livewire::actingAs($this->user)
+        ->test($component)
+        ->set('perPage', 1)
+        ->call('gotoPage', 2)
+        ->set('search', $prefix.' الف')
+        ->assertViewHas($viewKey, fn ($p) => $p->currentPage() === 1 && $p->total() === 1)
+        ->assertSee($prefix.' الف');
+})->with([
+    ['kargozini.estekhdam', Estekhdam::class, 'estekhdams', 'استخدام'],
+    ['kargozini.semat', Semat::class, 'semats', 'سمت'],
+    ['kargozini.radif', Radif::class, 'radifs', 'ردیف'],
+    ['kargozini.tahsil', Tahsil::class, 'tahsils', 'تحصیل'],
+]);
+
 test('persons page allows CRUD and respects organizational scope', function () {
     // #805: writes on this page need `manage_personnel`; the shared
     // $this->user holds only `kargozini` (the read union), so CRUD uses a

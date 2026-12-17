@@ -61,6 +61,21 @@ test('permissions page loads for authorized user', function () {
     Livewire::test('permissions/index')->assertStatus(200);
 });
 
+test('permissions search resets pagination to page one (issue #2338)', function () {
+    $this->user->givePermissionTo('manage_roles');
+
+    Permission::create(['name' => 'reset_page_perm_a', 'label' => 'دسترسی آلفا']);
+    Permission::create(['name' => 'reset_page_perm_b', 'label' => 'دسترسی بتا']);
+
+    Livewire::actingAs($this->user)
+        ->test('permissions/index')
+        ->set('perPage', 1)
+        ->call('gotoPage', 2)
+        ->set('search', 'reset_page_perm_a')
+        ->assertViewHas('permissions', fn ($p) => $p->currentPage() === 1 && $p->total() === 1)
+        ->assertSee('دسترسی آلفا');
+});
+
 // ======================================================================
 // #1921 — delegation ceiling on permissions.index
 // ======================================================================

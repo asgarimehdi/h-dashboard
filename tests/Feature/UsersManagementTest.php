@@ -86,6 +86,37 @@ test('users index renders and filters results', function () {
         ->assertDontSee('کاربر دیگر');
 });
 
+test('users search and status filter reset pagination to page one', function () {
+    foreach ([
+        ['1112223334', 'یکتا'],
+        ['2223334445', 'دوم'],
+    ] as [$nCode, $lName]) {
+        Person::create([
+            'n_code' => $nCode,
+            'f_name' => 'جستجو',
+            'l_name' => $lName,
+            'u_id' => $this->unit->id,
+            's_id' => 1, 't_id' => 1, 'e_id' => 1, 'r_id' => 1,
+        ]);
+        User::factory()->create(['n_code' => $nCode]);
+    }
+
+    $this->actingAs($this->admin);
+
+    Livewire::test('users.index')
+        ->set('perPage', 1)
+        ->call('gotoPage', 2)
+        ->set('search', 'یکتا')
+        ->assertViewHas('users', fn ($p) => $p->currentPage() === 1 && $p->total() === 1)
+        ->assertSee('جستجو یکتا');
+
+    Livewire::test('users.index')
+        ->set('perPage', 1)
+        ->call('gotoPage', 2)
+        ->set('filterStatus', 'all')
+        ->assertViewHas('users', fn ($p) => $p->currentPage() === 1);
+});
+
 test('create user persists data and assigns roles', function () {
     // Create a person first (FK constraint)
     $person = Person::create([

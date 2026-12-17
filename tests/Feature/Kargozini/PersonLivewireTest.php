@@ -393,6 +393,40 @@ class PersonLivewireTest extends TestCase
             ->assertSet('filter_r_id', null);
     }
 
+    public function test_changing_search_or_filter_resets_page_to_one(): void
+    {
+        PersonModel::create($this->personData(['f_name' => 'جعفر', 'l_name' => 'آزمایشی']));
+        PersonModel::create($this->personData(['f_name' => 'اکبر', 'l_name' => 'آزمایشی']));
+
+        Livewire::test('kargozini.person')
+            ->set('perPage', 1)
+            ->call('gotoPage', 2)
+            ->set('search', 'جعفر')
+            ->assertViewHas('persons', fn ($p) => $p->currentPage() === 1 && $p->total() === 1)
+            ->assertSee('جعفر');
+
+        Livewire::test('kargozini.person')
+            ->set('perPage', 1)
+            ->call('gotoPage', 2)
+            ->set('filter_s_id', $this->sId)
+            ->assertViewHas('persons', fn ($p) => $p->currentPage() === 1);
+    }
+
+    public function test_clear_filters_resets_page_and_clears_search(): void
+    {
+        PersonModel::create($this->personData(['f_name' => 'تست', 'l_name' => 'یک']));
+        PersonModel::create($this->personData(['f_name' => 'تست', 'l_name' => 'دو']));
+
+        Livewire::test('kargozini.person')
+            ->set('perPage', 1)
+            ->set('search', 'تست')
+            ->call('gotoPage', 2)
+            ->assertViewHas('persons', fn ($p) => $p->currentPage() === 2)
+            ->call('clearFilters')
+            ->assertSet('search', '')
+            ->assertViewHas('persons', fn ($p) => $p->currentPage() === 1);
+    }
+
     public function test_start_create_opens_form_and_resets(): void
     {
         Livewire::test('kargozini.person')

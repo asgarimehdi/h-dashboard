@@ -172,6 +172,22 @@ class UnitsIndexLivewireTest extends TestCase
             ->assertDontSee('خانه بهداشت ولیعصر');
     }
 
+    public function test_search_resets_page_to_one(): void
+    {
+        $result = $this->createUserWithUnit(['organization']);
+        $this->actingAs($result['user']);
+
+        Unit::create(['name' => 'واحد جستجوی الف', 'unit_type_id' => 5, 'parent_id' => $result['unit']->id, 'region_id' => 2]);
+        Unit::create(['name' => 'واحد جستجوی ب', 'unit_type_id' => 5, 'parent_id' => $result['unit']->id, 'region_id' => 2]);
+
+        Livewire::test('units.index')
+            ->set('perPage', 1)
+            ->call('gotoPage', 2)
+            ->set('search', 'جستجوی الف')
+            ->assertViewHas('units', fn ($p) => $p->currentPage() === 1 && $p->total() === 1)
+            ->assertSee('واحد جستجوی الف');
+    }
+
     // ==================== Per-page toggle ====================
 
     public function test_perpage_toggle(): void

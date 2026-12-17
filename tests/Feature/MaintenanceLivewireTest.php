@@ -317,6 +317,20 @@ function adminWithHardware(): User
     return $admin;
 }
 
+test('search resets pagination to page one (issue #2338)', function () {
+    $this->actingAs($this->user);
+
+    makeSchedule('ResetPage-Alpha', $this->unit->id);
+    makeSchedule('ResetPage-Beta', $this->unit->id);
+
+    Livewire::test('maintenance.index')
+        ->set('perPage', 1)
+        ->call('gotoPage', 2)
+        ->set('search', 'Alpha')
+        ->assertViewHas('schedules', fn ($p) => $p->currentPage() === 1 && $p->total() === 1)
+        ->assertSee('ResetPage-Alpha');
+});
+
 test('list shows in-scope units plus org-wide schedules, never another unit (issue #835)', function () {
     $this->actingAs($this->user);
 

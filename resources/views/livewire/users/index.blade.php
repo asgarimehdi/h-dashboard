@@ -86,7 +86,18 @@ return new class extends Component
     {
         $this->reset(['search', 'filterStatus']);
         $this->filterStatus = 'active';
+        $this->resetPage();
         $this->success('فیلترها پاک شدند.', position: 'toast-bottom');
+    }
+
+    /**
+     * A filter change starts a new result set (issue #1024's contract).
+     */
+    public function updated(string $property): void
+    {
+        if (in_array($property, ['search', 'filterStatus'], true)) {
+            $this->resetPage();
+        }
     }
 
     /**
