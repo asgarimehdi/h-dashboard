@@ -246,6 +246,10 @@ return new class extends Component
     {
         $this->authorize('manage_diseases');
 
+        // #2342: resolve the scope first. `accessibleUnitIds()` forgets a
+        // session unit whose membership was revoked, so the recorder must be
+        // re-checked after that resolution instead of trusting the raw session.
+        $accessibleIds = app(AccessService::class)->accessibleUnitIds();
         $sessionUnit = session('current_unit_id');
 
         if ($sessionUnit === null || $sessionUnit === '') {
@@ -259,10 +263,20 @@ return new class extends Component
 
         $recorderUnitId = (int) $sessionUnit;
 
+        if (! in_array($recorderUnitId, $accessibleIds, true)) {
+            $this->addError('subjectUnitId', 'واحد جاری انتخاب نشده است.');
+            $this->error('واحد جاری انتخاب نشده است.', position: 'toast-bottom');
+
+            return;
+        }
+
         $this->fields = $this->nonEmptyFields($this->fields);
 
         $this->validate([
-            'patientId' => ['required', 'integer', Rule::exists('patients', 'id')],
+            // #2342 / ADR 0003: patient visibility is decided by the service's
+            // registry scope, so missing and out-of-scope patients fail with
+            // the exact same error instead of an existence oracle.
+            'patientId' => ['required', 'integer'],
             'diseaseId' => ['required', 'integer', Rule::exists('diseases', 'id')->where('is_active', true)],
             'diagnosedAt' => ['required', 'string', $this->jalaliDateRule()],
             'recordedAt' => ['required', 'string', $this->jalaliDateRule()],
@@ -287,7 +301,7 @@ return new class extends Component
 
         $diagnosedOn = $diagnosedAt->toDateString();
 
-        $duplicate = DiseaseCase::query()
+        $duplicate = DiseaseCase::visibleTo($accessibleIds)
             ->where('patient_id', $this->patientId)
             ->where('disease_id', $this->diseaseId)
             ->whereDate('diagnosed_at', $diagnosedOn)
@@ -307,7 +321,7 @@ return new class extends Component
                 'diagnosed_at' => $diagnosedOn,
                 'recorded_at' => $recordedAt->toDateString(),
                 'fields' => $this->fieldsForService($this->fields, $this->diseaseId),
-            ], $recorderUnitId, app(AccessService::class)->accessibleUnitIds());
+            ], $recorderUnitId, $accessibleIds);
         } catch (ValidationException $e) {
             // The service is the §3.4 authority (required/type/select/date/
             // unknown key). Nothing is re-validated here — errors are mapped.

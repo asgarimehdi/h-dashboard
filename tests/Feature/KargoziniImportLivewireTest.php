@@ -92,7 +92,7 @@ class KargoziniImportLivewireTest extends TestCase
 
     public function test_renders(): void
     {
-        ['user' => $user] = $this->createUserWithUnit(['kargozini']);
+        ['user' => $user] = $this->createUserWithUnit(['manage_personnel']);
         $this->actingAs($user);
 
         Livewire::test('kargozini.import-persons.import-persons')
@@ -104,7 +104,7 @@ class KargoziniImportLivewireTest extends TestCase
 
     public function test_mount_initializes_clean_state(): void
     {
-        ['user' => $user] = $this->createUserWithUnit(['kargozini']);
+        ['user' => $user] = $this->createUserWithUnit(['manage_personnel']);
         $this->actingAs($user);
 
         Livewire::test('kargozini.import-persons.import-persons')
@@ -252,7 +252,7 @@ class KargoziniImportLivewireTest extends TestCase
 
     public function test_help_modal_toggles(): void
     {
-        ['user' => $user] = $this->createUserWithUnit(['kargozini']);
+        ['user' => $user] = $this->createUserWithUnit(['manage_personnel']);
         $this->actingAs($user);
 
         Livewire::test('kargozini.import-persons.import-persons')

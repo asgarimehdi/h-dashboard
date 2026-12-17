@@ -259,7 +259,7 @@ return new class extends Component
 
         $diagnosedOn = $diagnosedAt->toDateString();
 
-        $duplicate = DiseaseCase::query()
+        $duplicate = DiseaseCase::visibleTo($accessibleIds)
             ->whereKeyNot($case->id)
             ->where('patient_id', $case->patient_id)
             ->where('disease_id', $case->disease_id)
