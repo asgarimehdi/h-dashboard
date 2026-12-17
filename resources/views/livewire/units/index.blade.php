@@ -780,7 +780,22 @@ return new class extends Component
         // the org tree while reporting a green toast. The counts, not this
         // component, decide what blocks: `UnitDeletionService` is shared with
         // `UnitController::destroy()` so the two surfaces cannot disagree.
-        $impact = app(UnitDeletionService::class)->impact($unit);
+        //
+        // #2272 (audit #2266 F-01): `delete()` counts and deletes in one
+        // transaction with the unit row locked. A write that commits while the
+        // delete is in flight is either counted here (refusal) or rejected by
+        // its foreign key after the delete commits — the old window between
+        // the count and the delete that silently NULLed / CASCADEd a row is
+        // closed.
+        try {
+            $impact = app(UnitDeletionService::class)->delete($unit);
+        } catch (\Throwable $e) {
+            report($e);
+            $this->error('حذف واحد انجام نشد؛ هم‌زمان تغییری در اطلاعات آن رخ داد. دوباره تلاش کنید.', position: 'toast-bottom');
+            app(\App\Services\AccessService::class)->clearAllCaches();
+
+            return;
+        }
 
         if (! $impact->isClear()) {
             $this->error($this->describeImpact($impact), position: 'toast-bottom');
@@ -788,23 +803,7 @@ return new class extends Component
             return;
         }
 
-        try {
-            $unit->delete();
-            $this->warning("$unit->name حذف شد ", 'با موفقیت', position: 'toast-bottom');
-        } catch (\Exception $e) {
-            // Honest scope of this catch: the counts above cover all five
-            // RESTRICT FKs — `units_parent_fk`, `tickets_unit_fk`,
-            // `disease_cases.unit_id` / `subject_unit_id` and
-            // `unit_populations.unit_id` — so this catch only covers the window
-            // between the count and this delete for those five. The six
-            // non-RESTRICT tables do NOT raise here: a `persons` / `todos` /
-            // `user_units` row landing in that same window still produces a
-            // successful delete with the green toast above. READ COMMITTED does
-            // not close that race, and this issue does not claim it does.
-            // Closing it needs a decision about serialising unit deletes;
-            // until then the counts narrow the window, they do not remove it.
-            $this->error('حذف واحد انجام نشد؛ هم‌زمان تغییری در اطلاعات آن رخ داد. دوباره تلاش کنید.', position: 'toast-bottom');
-        }
+        $this->warning("$unit->name حذف شد ", 'با موفقیت', position: 'toast-bottom');
 
         app(\App\Services\AccessService::class)->clearAllCaches();
     }
