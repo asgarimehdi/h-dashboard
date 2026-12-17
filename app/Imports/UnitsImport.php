@@ -7,6 +7,7 @@ use App\Models\Unit;
 use App\Models\UnitType;
 use App\Models\UnitTypeRelationship;
 use App\Services\CacheInvalidationServiceInterface;
+use App\Services\UnitReparentService;
 use App\Support\BooleanTokenParser;
 use App\Support\ExcelCell;
 use App\Support\RegionScope;
@@ -235,6 +236,17 @@ class UnitsImport extends AbstractImportPipeline implements ToCollection, WithCu
 
         if ($rows->isEmpty()) {
             return;
+        }
+
+        // #2273 / #2316: the confirmed pass writes `parent_id` for every row,
+        // so it must hold the same hierarchy lock as UnitReparentService.
+        // Taken here — inside the sheet transaction and BEFORE
+        // `loadExistingRecords()` — so the path→id/parent snapshot the
+        // importer derives its writes from cannot straddle a concurrent
+        // reparent (or another import). A preview has no actions and writes
+        // nothing, so it never blocks reparents.
+        if ($this->selectedActions !== []) {
+            UnitReparentService::lockHierarchy();
         }
 
         /** @var Collection<int, mixed> $headingRow */

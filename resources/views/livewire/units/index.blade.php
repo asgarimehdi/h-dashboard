@@ -582,20 +582,6 @@ return new class extends Component
 
                 return;
             }
-
-            // #817: descendant-cycle guard, parity with UnitController::update.
-            // #1737: structural variant — an inactive descendant still counts,
-            // and this surface must not drift from the API's forbidden set.
-            // editingId is now #[Locked], but the check is still load-bearing:
-            // a client can re-parent a unit under its own descendant.
-            if ($this->editingId) {
-                $forbiddenIds = Unit::structuralDescendantIds($this->editingId)->push($this->editingId)->all();
-                if (in_array((int) $this->parent_id, array_map('intval', $forbiddenIds), true)) {
-                    $this->error('نمی‌توان واحد را زیرمجموعه خودش یا یکی از زیرمجموعه‌هایش قرار داد.');
-
-                    return;
-                }
-            }
         }
 
         $data = [
@@ -628,12 +614,21 @@ return new class extends Component
         try {
             if ($this->editingId) {
                 $unit = Unit::findOrFail($this->editingId);
-                $unit->update($data);
+                // #2273 (audit #2266 F-02): the descendant-cycle guard and the
+                // parent write are one locked transaction in the shared
+                // service (same as UnitController::update), so a concurrent
+                // opposite reparent cannot close a cycle in the window. The
+                // structural/inactive-descendant rule (#817/#1737) lives there.
+                $unit = app(\App\Services\UnitReparentService::class)->update($unit, $data);
                 $this->success("واحد '{$this->name}' به‌روزرسانی شد");
             } else {
                 $unit = Unit::create($data);
                 $this->success("واحد '{$this->name}' ایجاد شد");
             }
+        } catch (\App\Exceptions\UnitCycleException $e) {
+            $this->error('نمی‌توان واحد را زیرمجموعه خودش یا یکی از زیرمجموعه‌هایش قرار داد.', position: 'toast-bottom');
+
+            return;
         } catch (\Exception $e) {
             // #1707: a failed write must leave the modal open with the user's
             // input, and must not reach the success tail (population write,

@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Exceptions\UnitCycleException;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\UnitScopedRequest;
 use App\Models\Unit;
@@ -11,6 +12,7 @@ use App\Rules\PerPage;
 use App\Rules\StrictInteger;
 use App\Services\AccessService;
 use App\Services\UnitDeletionService;
+use App\Services\UnitReparentService;
 use App\Support\RegionScope;
 use App\Support\RootUnitPrivilege;
 use Dedoc\Scramble\Attributes\QueryParameter;
@@ -294,14 +296,15 @@ class UnitController extends Controller
         // its descendants (#324). #1737: the forbidden set must be STRUCTURAL —
         // an inactive descendant is still a descendant, and traversing it is
         // exactly how the cycle gets created.
-        if (empty($validated['parent_id'])) {
-            $unit->update($validated);
-        } else {
-            $forbiddenIds = Unit::structuralDescendantIds($unit->id)->push($unit->id)->all();
-            if (in_array((int) $validated['parent_id'], array_map('intval', $forbiddenIds), true)) {
-                return response()->json(['message' => 'Cannot set a descendant or self as parent (would create a cycle).'], 422);
-            }
-            $unit->update($validated);
+        // #2273 (audit #2266 F-02): the cycle check and the parent write are
+        // one transaction under the unit-hierarchy lock in
+        // `UnitReparentService` (shared with the Livewire form), so a
+        // concurrent opposite reparent can no longer slip a cycle between the
+        // check and the update.
+        try {
+            $unit = app(UnitReparentService::class)->update($unit, $validated);
+        } catch (UnitCycleException) {
+            return response()->json(['message' => 'Cannot set a descendant or self as parent (would create a cycle).'], 422);
         }
 
         // Check if hierarchy is being changed (compare against pre-update value)
