@@ -86,19 +86,14 @@ class NotificationService
 
     public static function notifyUnit(int $unitId, string $type, string $title, ?string $body = null, ?string $url = null): void
     {
-        // #1927: resolve recipients with the same base scope definition as
-        // AccessService::accessibleUnitIds() — a pivot row for this unit, or,
-        // only when the user has no pivot row at all, the person's HR unit.
-        // The two halves MUST stay grouped: an ungrouped orWhere would break
-        // precedence and drop the whereDoesntHave('units') condition.
+        // #1830: Membership in `user_units` is the sole source of scope
+        // (`AccessService::accessibleUnitIds()`); a person's HR `u_id` never
+        // grants access. #2321: deliver only to direct members of the target
+        // unit — a pivot-less account cannot open the ticket, so resolving it
+        // from persons.u_id would leak the ticket code/subject in the
+        // notification.
         $userIds = User::query()
-            ->where(function ($q) use ($unitId): void {
-                $q->whereHas('units', fn ($q) => $q->where('units.id', $unitId))
-                    ->orWhere(function ($q) use ($unitId): void {
-                        $q->whereDoesntHave('units')
-                            ->whereHas('person', fn ($q) => $q->where('u_id', $unitId));
-                    });
-            })
+            ->whereHas('units', fn ($q) => $q->where('units.id', $unitId))
             ->pluck('id');
 
         if ($userIds->isEmpty()) {

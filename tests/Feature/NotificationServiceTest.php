@@ -12,6 +12,8 @@ use Database\Seeders\PermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Spatie\Permission\PermissionRegistrar;
+use Tests\Support\Concerns\InteractsWithApiTokens;
 use Tests\Support\Concerns\InteractsWithTestSetup;
 use Tests\TestCase;
 
@@ -19,6 +21,7 @@ covers(NotificationService::class);
 
 class NotificationServiceTest extends TestCase
 {
+    use InteractsWithApiTokens;
     use InteractsWithTestSetup;
     use RefreshDatabase;
 
@@ -274,7 +277,7 @@ class NotificationServiceTest extends TestCase
         $this->assertEquals(2, DB::table('notifications')->where('type', 'test')->count());
     }
 
-    public function test_notify_unit_reaches_pivot_less_user_through_person_unit(): void
+    public function test_notify_unit_skips_pivot_less_user_whose_person_unit_is_the_target(): void
     {
         $unit = Unit::create(['name' => 'واحد هدف']);
         $person = Person::factory()->create(['u_id' => $unit->id]);
@@ -284,7 +287,49 @@ class NotificationServiceTest extends TestCase
 
         NotificationService::notifyUnit($unit->id, 'test', 'عنوان');
 
-        $this->assertDatabaseHas('notifications', ['user_id' => $user->id, 'type' => 'test']);
+        // #2321: user_units membership is the sole scope source (#1830). A
+        // pivot-less account with a matching persons.u_id cannot open the
+        // ticket, so it must not receive its code/subject via a notification.
+        $this->assertDatabaseMissing('notifications', ['user_id' => $user->id, 'type' => 'test']);
+    }
+
+    public function test_ticket_created_api_notifies_direct_member_but_not_pivot_less_person_unit_user(): void
+    {
+        ['user' => $creator] = $this->createUserWithUnit();
+        $creator->givePermissionTo('create_ticket');
+        app()[PermissionRegistrar::class]->forgetCachedPermissions();
+
+        $targetUnit = Unit::factory()->create();
+        $targetUnit->update(['is_active' => true, 'can_receive_tickets' => true]);
+
+        $directPerson = Person::factory()->create(['u_id' => $targetUnit->id]);
+        $directMember = User::factory()->create(['n_code' => $directPerson->n_code]);
+        $directMember->units()->attach($targetUnit->id, ['role' => 'staff', 'is_primary' => true]);
+
+        $pivotLessPerson = Person::factory()->create(['u_id' => $targetUnit->id]);
+        $pivotLessUser = User::factory()->create(['n_code' => $pivotLessPerson->n_code]);
+        $this->assertDatabaseMissing('user_units', ['user_id' => $pivotLessUser->id]);
+
+        $subject = 'موضوع تست';
+        $this->apiPost('/api/tickets', [
+            'subject' => $subject,
+            'content' => 'متن تست',
+            'priority' => 'normal',
+            'unit_id' => $targetUnit->id,
+        ], $this->createApiToken($creator, ['tickets:write']))->assertCreated();
+
+        $ticketCode = DB::table('tickets')->where('unit_id', $targetUnit->id)->value('ticket_code');
+        $expectedBody = "تیکت #{$ticketCode} با موضوع: {$subject}";
+
+        $this->assertDatabaseHas('notifications', [
+            'user_id' => $directMember->id,
+            'type' => 'ticket_created',
+            'body' => $expectedBody,
+        ]);
+        $this->assertDatabaseMissing('notifications', [
+            'user_id' => $pivotLessUser->id,
+            'type' => 'ticket_created',
+        ]);
     }
 
     public function test_notify_unit_skips_pivot_holder_whose_person_unit_is_the_target(): void

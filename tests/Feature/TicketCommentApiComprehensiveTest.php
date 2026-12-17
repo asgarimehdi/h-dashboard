@@ -1033,15 +1033,46 @@ class TicketCommentApiComprehensiveTest extends TestCase
         ]);
     }
 
+    /**
+     * Create a mention recipient with an explicit HR unit and explicit
+     * `user_units` memberships (#2321).
+     *
+     * @param  array<int>  $memberUnitIds
+     */
+    protected function makeMentionTarget(?int $hrUnitId, array $memberUnitIds = []): User
+    {
+        $nCode = (string) fake()->unique()->numerify('##########');
+
+        Person::create([
+            'n_code' => $nCode,
+            'f_name' => 'کاربر',
+            'l_name' => 'هدف',
+            't_id' => $this->lookupIds['tId'],
+            'e_id' => $this->lookupIds['eId'],
+            's_id' => $this->lookupIds['sId'],
+            'r_id' => $this->lookupIds['rId'],
+            'u_id' => $hrUnitId,
+        ]);
+
+        $user = User::create(['n_code' => $nCode, 'password' => Hash::make('password')]);
+        $user->assignRole('admin');
+        $user->givePermissionTo(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets']);
+        app()[PermissionRegistrar::class]->forgetCachedPermissions();
+
+        foreach ($memberUnitIds as $unitId) {
+            $user->units()->attach($unitId, ['role' => 'staff', 'is_primary' => true]);
+        }
+
+        return $user;
+    }
+
     public function test_mention_creates_notification(): void
     {
         $this->authAsUserA();
 
-        // Issue #863: a mention target must live inside the AUTHOR's
-        // accessible units. This test used to mention `$this->otherUser` — a
-        // user of unit B, out of the author's scope — and asserted a
-        // notification, which pinned the exact defect the issue reports.
-        // It now mentions a second user of the SAME unit.
+        // #2321: a mention target must be a member of the ticket unit (or a
+        // covering unit) — the recipient's own user_units scope, not the
+        // author's accessible units or the target's HR unit.
         $inScopeUser = $this->makeScopedUser($this->unit->id);
 
         $this->apiPost("/api/tickets/{$this->ticket->id}/comments", [
@@ -1087,9 +1118,9 @@ class TicketCommentApiComprehensiveTest extends TestCase
     }
 
     /**
-     * A handle belonging to a user OUTSIDE the author's accessible units must
-     * not produce a notification — even though the same n_code resolves to a
-     * real account and even though that account holds `create_ticket`.
+     * A handle belonging to a user whose membership does not cover the ticket
+     * unit must not produce a notification — even though that account holds
+     * `create_ticket` and all ticket permissions.
      */
     public function test_mention_of_out_of_scope_user_creates_no_notification(): void
     {
@@ -1104,19 +1135,82 @@ class TicketCommentApiComprehensiveTest extends TestCase
         $this->assertSame(
             0,
             Notification::query()->where('type', 'mention')->count(),
-            'An out-of-unit mention must not notify anyone.',
+            'A mention outside the ticket unit scope must not notify anyone.',
         );
     }
 
     /**
+     * A mention target with an HR unit inside the author's scope but NO
+     * `user_units` membership must not be notified (#2321).
+     */
+    public function test_mention_of_pivot_less_user_whose_person_unit_is_in_author_scope_creates_no_notification(): void
+    {
+        $this->authAsUserA();
+
+        $pivotLessUser = $this->makeMentionTarget($this->unit->id);
+
+        $this->assertDatabaseMissing('user_units', ['user_id' => $pivotLessUser->id]);
+
+        $this->apiPost("/api/tickets/{$this->ticket->id}/comments", [
+            'body' => 'سلام @'.$pivotLessUser->n_code,
+        ], $this->authToken)->assertStatus(201);
+
+        $this->assertSame(
+            0,
+            Notification::query()->where('type', 'mention')->where('user_id', $pivotLessUser->id)->count(),
+            'A pivot-less user must not be resolved from their HR unit.',
+        );
+    }
+
+    /**
+     * A direct member of the ticket unit is notified even when their person's
+     * HR unit sits outside the author's accessible scope (#2321).
+     */
+    public function test_mention_of_direct_ticket_unit_member_whose_person_unit_is_outside_author_scope_notifies(): void
+    {
+        $this->authAsUserA();
+
+        $member = $this->makeMentionTarget($this->otherUnit->id, [$this->unit->id]);
+
+        $this->apiPost("/api/tickets/{$this->ticket->id}/comments", [
+            'body' => 'سلام @'.$member->n_code,
+        ], $this->authToken)->assertStatus(201);
+
+        $this->assertDatabaseHas('notifications', [
+            'user_id' => $member->id,
+            'type' => 'mention',
+        ]);
+    }
+
+    /**
+     * A member of a parent unit covering the ticket unit is notified (#2321).
+     */
+    public function test_mention_of_covering_parent_unit_member_notifies(): void
+    {
+        $this->authAsUserA();
+
+        $parent = Unit::create(['name' => 'Parent Unit', 'is_active' => true]);
+        $this->unit->update(['parent_id' => $parent->id, 'is_active' => true]);
+
+        $member = $this->makeMentionTarget($this->otherUnit->id, [$parent->id]);
+
+        $this->apiPost("/api/tickets/{$this->ticket->id}/comments", [
+            'body' => 'سلام @'.$member->n_code,
+        ], $this->authToken)->assertStatus(201);
+
+        $this->assertDatabaseHas('notifications', [
+            'user_id' => $member->id,
+            'type' => 'mention',
+        ]);
+    }
+
+    /**
      * A mention whose handle resolves to a real account whose person has NO
-     * unit (`persons.u_id IS NULL`) must not notify either.
+     * unit (`persons.u_id IS NULL`) and no user_units membership must not
+     * notify either.
      *
-     * This is the fail-closed half of the unit filter: `whereIn('u_id', …)`
-     * does not match a NULL unit, so a unit-less person is "in scope of
-     * nothing" rather than "in scope of everything". Before the fix this row
-     * matched `User::whereIn('n_code', …)` and was notified.
-     *
+     * This is the fail-closed half of the membership filter: a target with no
+     * membership is in scope of nothing rather than in scope of everything.
      * Note the actor's scope is NOT empty here (it holds unit A), so this
      * test is not satisfied by the pre-existing ticket-scope 403 — it
      * exercises the mention predicate itself.

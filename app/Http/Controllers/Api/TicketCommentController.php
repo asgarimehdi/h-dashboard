@@ -9,6 +9,7 @@ use App\Http\Resources\TicketCommentResource;
 use App\Models\Ticket;
 use App\Models\TicketComment;
 use App\Models\TicketCommentReaction;
+use App\Models\Unit;
 use App\Models\User;
 use App\Rules\PerPage;
 use App\Rules\StrictInteger;
@@ -155,7 +156,7 @@ class TicketCommentController extends Controller
         ]);
 
         $bodyHtml = $this->processMarkdown($validated['body']);
-        $mentions = $this->extractMentions($validated['body'], $accessibleIds);
+        $mentions = $this->extractMentions($validated['body'], $ticket->unit_id);
         $parentId = isset($validated['parent_id']) ? (int) $validated['parent_id'] : null;
         $user = $request->user();
 
@@ -628,30 +629,30 @@ class TicketCommentController extends Controller
     }
 
     /**
-     * Extract @mentions from body, capped and unit-scoped (issue #863).
+     * Extract @mentions from body, capped and recipient-scope checked (#863).
      *
      * Two independent bounds, both applied BEFORE the lookup so neither the
      * `whereIn` nor the job count can be inflated by the other:
      *
      * 1. `MAX_MENTIONS` on the matched handles — the amplification is a
      *    909-value `IN` list, not the notifications, so the cap sits here.
-     * 2. The author's own `accessibleUnitIds()` — a mention can only reach a user
-     *    whose linked person sits in a unit the author can see, which is the same
-     *    contract every other user-visible query in the app follows. A target the
-     *    author cannot read must not be able to receive a notification about a
-     *    comment they will never see.
+     * 2. The recipient's own `user_units` membership (`#1830`, `#2321`): a
+     *    mentioned user must be a member of the ticket unit or of a unit
+     *    covering it (`Unit::baseUnitIdsCovering()`, the same predicate as
+     *    the #2240 mention/reference gate). Neither the author's accessible
+     *    units nor the recipient's HR `persons.u_id` determines eligibility —
+     *    a user who cannot see the ticket must not receive its code/subject
+     *    in a notification.
      *
      * The unit predicate is an UNCONDITIONAL `whereIn`, never `when($ids, …)` or
-     * `! empty($ids)`: `accessibleUnitIds()` is legitimately `[]` for an account
-     * with no `user_units` row and no `person.u_id`, and `[]` must compile to
-     * `0 = 1` (zero recipients), not to "no restriction". A NULL `persons.u_id`
-     * never matches a `whereIn`, so a unit-less person is in scope of nothing —
-     * also fail-closed, and deliberate.
+     * `! empty($ids)`: the covering set may legitimately be empty and must
+     * compile to `0 = 1` (zero recipients), not to "no restriction". A target
+     * with no `user_units` membership is in scope of nothing — also
+     * fail-closed, and deliberate.
      *
-     * @param  array<int>  $accessibleIds
      * @return array<string, int> n_code => user id
      */
-    private function extractMentions(string $body, array $accessibleIds): array
+    private function extractMentions(string $body, int $ticketUnitId): array
     {
         preg_match_all('/@(\w+)/', $body, $matches);
 
@@ -668,7 +669,7 @@ class TicketCommentController extends Controller
             // top-level `whereIn()` re-types the chain to Query\Builder (no
             // larastan), which makes the `whereHas()` below unresolvable.
             ->where(fn ($userQuery) => $userQuery->whereIn('n_code', $usernames))
-            ->whereHas('person', fn ($personQuery) => $personQuery->whereIn('u_id', $accessibleIds))
+            ->whereHas('units', fn ($unitQuery) => $unitQuery->whereIn('units.id', Unit::baseUnitIdsCovering($ticketUnitId)))
             ->pluck('id', 'n_code')
             ->all();
     }
