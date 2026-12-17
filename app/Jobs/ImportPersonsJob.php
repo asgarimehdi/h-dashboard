@@ -2,6 +2,7 @@
 
 namespace App\Jobs;
 
+use App\Exceptions\ImportStaleRecordException;
 use App\Imports\PersonImport;
 use App\Jobs\Concerns\FinishesImportRun;
 use App\Jobs\Concerns\RevalidatesImportActor;
@@ -58,6 +59,8 @@ class ImportPersonsJob implements ShouldQueue
      *                                              re-validated and intersected in `handle()`.
      * @param  string|null  $statusToken  Identifies this dispatch to the browser
      *                                    (see {@see ImportStatus}).
+     * @param  array<string, mixed>|null  $optimisticSnapshots  #2311 preview-time
+     *                                                          record snapshot.
      */
     public function __construct(
         public string $path,
@@ -69,6 +72,7 @@ class ImportPersonsJob implements ShouldQueue
         public ?string $ip = null,
         public ?string $userAgent = null,
         public ?string $statusToken = null,
+        public ?array $optimisticSnapshots = null,
     ) {}
 
     public function handle(): void
@@ -88,9 +92,24 @@ class ImportPersonsJob implements ShouldQueue
         $import = new PersonImport;
         $import->setAccessibleUnitIds($scope);
         $import->setSelectedActions($this->selectedActions);
-        $import->setRunContext($this->statusToken, $this->userId, 'persons', $this->path);
+        $import->setRunContext(
+            $this->statusToken,
+            $this->userId,
+            'persons',
+            $this->path,
+            $this->optimisticSnapshots,
+        );
 
-        Excel::import($import, Storage::path($this->path));
+        try {
+            Excel::import($import, Storage::path($this->path));
+        } catch (ImportStaleRecordException $exception) {
+            // #2311: records changed between preview and confirm. Nothing was
+            // written (the sheet transaction rolled back before any write);
+            // publish the rejection and free the import slot.
+            $this->rejectImportRun($exception);
+
+            return;
+        }
 
         // #2078: the rows are committed once `Excel::import()` returns. The
         // shared helper publishes that result before any post-commit side
