@@ -9,6 +9,7 @@ use App\Http\Resources\TicketCommentResource;
 use App\Models\Ticket;
 use App\Models\TicketComment;
 use App\Models\TicketCommentReaction;
+use App\Models\Unit;
 use App\Models\User;
 use App\Rules\PerPage;
 use App\Rules\StrictInteger;
@@ -155,7 +156,7 @@ class TicketCommentController extends Controller
         ]);
 
         $bodyHtml = $this->processMarkdown($validated['body']);
-        $mentions = $this->extractMentions($validated['body'], $accessibleIds);
+        $mentions = $this->extractMentions($validated['body'], (int) $ticket->unit_id);
         $parentId = isset($validated['parent_id']) ? (int) $validated['parent_id'] : null;
         $user = $request->user();
 
@@ -628,30 +629,30 @@ class TicketCommentController extends Controller
     }
 
     /**
-     * Extract @mentions from body, capped and unit-scoped (issue #863).
+     * Extract @mentions from body, capped and recipient-scoped (issue #863/#2321).
      *
      * Two independent bounds, both applied BEFORE the lookup so neither the
      * `whereIn` nor the job count can be inflated by the other:
      *
      * 1. `MAX_MENTIONS` on the matched handles — the amplification is a
      *    909-value `IN` list, not the notifications, so the cap sits here.
-     * 2. The author's own `accessibleUnitIds()` — a mention can only reach a user
-     *    whose linked person sits in a unit the author can see, which is the same
-     *    contract every other user-visible query in the app follows. A target the
-     *    author cannot read must not be able to receive a notification about a
-     *    comment they will never see.
+     * 2. The RECIPIENT's own scope — the mentioned account must be a member
+     *    (`user_units`) of one of the units covering the ticket's unit
+     *    (`Unit::baseUnitIdsCovering()`, the same primitive as the #2240
+     *    assignee gate). This is deliberately not the author's
+     *    `accessibleUnitIds()` and not the recipient's HR `persons.u_id`: a
+     *    target must actually be able to see the ticket, otherwise a mention
+     *    leaks its code to an account whose scope never covered it (#1830).
      *
-     * The unit predicate is an UNCONDITIONAL `whereIn`, never `when($ids, …)` or
-     * `! empty($ids)`: `accessibleUnitIds()` is legitimately `[]` for an account
-     * with no `user_units` row and no `person.u_id`, and `[]` must compile to
-     * `0 = 1` (zero recipients), not to "no restriction". A NULL `persons.u_id`
-     * never matches a `whereIn`, so a unit-less person is in scope of nothing —
-     * also fail-closed, and deliberate.
+     * The membership predicate is an UNCONDITIONAL `whereIn`, never
+     * `when($ids, …)` or `! empty($ids)`: an empty covering set must compile
+     * to `0 = 1` (zero recipients), not to "no restriction". An account with
+     * no `user_units` row has an empty scope and never matches — also
+     * fail-closed, and deliberate.
      *
-     * @param  array<int>  $accessibleIds
      * @return array<string, int> n_code => user id
      */
-    private function extractMentions(string $body, array $accessibleIds): array
+    private function extractMentions(string $body, int $ticketUnitId): array
     {
         preg_match_all('/@(\w+)/', $body, $matches);
 
@@ -663,12 +664,14 @@ class TicketCommentController extends Controller
             return [];
         }
 
+        $coveringUnitIds = Unit::baseUnitIdsCovering($ticketUnitId);
+
         return User::query()
             // The IN-filter lives inside a `where()` closure on purpose: a
             // top-level `whereIn()` re-types the chain to Query\Builder (no
             // larastan), which makes the `whereHas()` below unresolvable.
             ->where(fn ($userQuery) => $userQuery->whereIn('n_code', $usernames))
-            ->whereHas('person', fn ($personQuery) => $personQuery->whereIn('u_id', $accessibleIds))
+            ->whereHas('units', fn ($unitQuery) => $unitQuery->whereIn('units.id', $coveringUnitIds))
             ->pluck('id', 'n_code')
             ->all();
     }
