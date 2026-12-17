@@ -480,6 +480,13 @@ return new class extends Component
             // no roles behind. `bcrypt` stays outside so hashing (~100ms) does
             // not extend the transaction.
             $user = \Illuminate\Support\Facades\DB::transaction(function () use ($passwordHash): User {
+                // #2327: serialize the assignment with role/permission
+                // mutations before writing any pivot, so a concurrent
+                // role/permission delete waits for this holder set (or this
+                // assignment sees the deletion and fails cleanly below).
+                \App\Support\AuthorizationMutationLock::acquire();
+                $this->assertAssignedAuthorizationStillExists();
+
                 $user = User::create([
                     'n_code' => $this->n_code,
                     'password' => $passwordHash,
@@ -581,6 +588,14 @@ return new class extends Component
             // the password change must not leave a new password with live
             // tokens. `$passwordChanged` stays outside for the success message.
             $user = \Illuminate\Support\Facades\DB::transaction(function () use ($passwordChanged, $passwordHash): User {
+                // #2327: serialize role/permission assignment with the
+                // revocation paths BEFORE any users-row lock. Both sides take
+                // this shared advisory lock first, so the global order stays
+                // `authorization lock → users → pivot → tokens` and cannot
+                // deadlock with `roles/index` / `permissions/index`.
+                \App\Support\AuthorizationMutationLock::acquire();
+                $this->assertAssignedAuthorizationStillExists();
+
                 // #2052/#2252: lock the target AND every live admin in one
                 // `users.id`-ordered set before `units()->sync()` touches the
                 // pivot and before the survival guard. The old target-first
@@ -725,6 +740,32 @@ return new class extends Component
             foreach ($e->validator->errors()->all() as $error) {
                 $this->error($error, position: 'toast-bottom');
             }
+        }
+    }
+
+    /**
+     * #2327: the submitted role/permission set was validated before the
+     * transaction; a concurrent revocation could have deleted one of them
+     * while this assignment waited on `AuthorizationMutationLock`. Re-check
+     * under the lock so the assignment fails as a validation error instead of
+     * tripping a raw foreign-key exception mid-write.
+     */
+    private function assertAssignedAuthorizationStillExists(): void
+    {
+        $roleIds = array_values(array_unique(array_map('intval', (array) $this->role_ids)));
+
+        if ($roleIds === [] || Role::query()->whereIn('id', $roleIds)->count() !== count($roleIds)) {
+            throw ValidationException::withMessages([
+                'role_ids' => 'نقش انتخاب‌شده دیگر وجود ندارد.',
+            ]);
+        }
+
+        $permissionNames = array_values(array_unique(array_map('strval', (array) $this->user_permissions)));
+
+        if ($permissionNames !== [] && Permission::query()->whereIn('name', $permissionNames)->count() !== count($permissionNames)) {
+            throw ValidationException::withMessages([
+                'user_permissions' => 'دسترسی انتخاب‌شده دیگر وجود ندارد.',
+            ]);
         }
     }
 

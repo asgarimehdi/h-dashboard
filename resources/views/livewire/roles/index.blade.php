@@ -108,19 +108,25 @@ return new class extends Component
         RoleGuard::assertAdminRoleSurvives($role);
 
         try {
-            // Issue #1823: capture the holders BEFORE the delete — the
-            // `model_has_roles` rows cascade away with the role. Deleting a
-            // role strips its permissions from every holder, so their tokens
-            // must die with it; otherwise the invariant "token abilities =
-            // the holder's current abilities" breaks on delete.
-            $holderIds = $role->users()->pluck('users.id')->all();
+            // Issue #1823: deleting a role strips its permissions from every
+            // holder, so their tokens must die with it; otherwise the
+            // invariant "token abilities = the holder's current abilities"
+            // breaks on delete.
+            //
+            // Issue #2327: holders are read INSIDE the transaction after the
+            // shared authorization lock is held. Capturing them before the
+            // transaction let a concurrent assignment commit in between — the
+            // new holder's token kept the deleted role's abilities.
+            \Illuminate\Support\Facades\DB::transaction(function () use ($role): void {
+                \App\Support\AuthorizationMutationLock::acquire();
 
-            \Illuminate\Support\Facades\DB::transaction(function () use ($role, $holderIds): void {
+                $holderIds = $role->users()->pluck('users.id')->all();
+
                 // #2238: lock the holders FIRST, in id order, before the role
                 // delete cascades the pivot rows. Login locks the same users
                 // row, so every path now acquires locks in the same
-                // `users → pivot → tokens` order and cannot deadlock with
-                // `users.index::updateUser` (user row, then its pivots).
+                // `authorization lock → users → pivot → tokens` order and
+                // cannot deadlock with `users.index::updateUser`.
                 $this->lockHolderIds($holderIds);
                 $role->delete();
                 $this->revokeTokensForUserIds($holderIds);
@@ -234,15 +240,22 @@ return new class extends Component
         }
 
         // Issue #1823: a role's permission set is the source of its holders'
-        // token abilities. Capture it before the rewrite, plus the holder ids
-        // — the fan-out must stay scoped to THIS role, never org-wide.
-        $permissionsBefore = $role->permissions->pluck('name')->sort()->values()->all();
-        $holderIds = $role->users()->pluck('users.id')->all();
+        // token abilities. The fan-out must stay scoped to THIS role, never
+        // org-wide.
+        //
+        // Issue #2327: the before-set and holder ids are read INSIDE the
+        // transaction after the shared authorization lock is held, so a
+        // concurrent assignment or permission change cannot slip between the
+        // snapshot and the rewrite.
+        \Illuminate\Support\Facades\DB::transaction(function () use ($role): void {
+            \App\Support\AuthorizationMutationLock::acquire();
 
-        \Illuminate\Support\Facades\DB::transaction(function () use ($role, $permissionsBefore, $holderIds): void {
+            $permissionsBefore = $role->permissions()->pluck('name')->sort()->values()->all();
+            $holderIds = $role->users()->pluck('users.id')->all();
+
             // #2238: lock every holder before `syncPermissions()` (and even on
             // a permission-neutral edit), so the lock order is uniformly
-            // `users → pivot → tokens`. See `lockHolderIds()`.
+            // `authorization lock → users → pivot → tokens`. See `lockHolderIds()`.
             $this->lockHolderIds($holderIds);
             $role->update(['name' => $this->name, 'label' => $this->label]);
             $role->syncPermissions($this->permissions);
