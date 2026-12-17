@@ -156,6 +156,32 @@ test('dashboard role card is only visible to a manage_roles holder', function ()
         ->assertSee('تعداد نقش‌های تعریف‌شده');
 });
 
+test('dashboard activity feed and link are gated on manage_users', function () {
+    ActivityLog::create([
+        'user_id' => $this->user->id,
+        'type' => 'login',
+        'description' => 'فعالیت محرمانه واحد',
+    ]);
+
+    $this->actingAs($this->user);
+
+    // #2339: /activity-log requires manage_users, so the dashboard must not
+    // surface the same feed or a link into a 403 to non-holders.
+    $component = Livewire::test('dashboard')
+        ->assertDontSee('فعالیت محرمانه واحد')
+        ->assertDontSee('/activity-log')
+        ->assertDontSee('مشاهده همه');
+    expect($component->instance()->recentActivities)->toHaveCount(0);
+
+    $this->user->givePermissionTo('manage_users');
+
+    $holder = Livewire::test('dashboard')
+        ->assertSee('فعالیت محرمانه واحد')
+        ->assertSee('/activity-log')
+        ->assertSee('مشاهده همه');
+    expect($holder->instance()->recentActivities)->toHaveCount(1);
+});
+
 test('dashboard renders expected sections', function () {
     $this->actingAs($this->user);
 
@@ -252,6 +278,8 @@ test('recent activities keep an in-scope trashed user and label them as inactive
         'description' => 'ورود کاربر حذف‌شده درون‌محدوده',
     ]);
 
+    // #2339: the feed is manage_users-gated; this test pins its unit scope.
+    $this->user->givePermissionTo('manage_users');
     $this->actingAs($this->user);
 
     // #1057: the access list is a permission list, not a display list — a
@@ -283,6 +311,8 @@ test('recent activities hide a trashed user from an out-of-scope unit', function
         'description' => 'ورود کاربر حذف‌شده بیرون از محدوده',
     ]);
 
+    // #2339: the feed is manage_users-gated; this test pins its unit scope.
+    $this->user->givePermissionTo('manage_users');
     $this->actingAs($this->user);
 
     // The deletion-state widening must not widen the unit scope (#1057).
