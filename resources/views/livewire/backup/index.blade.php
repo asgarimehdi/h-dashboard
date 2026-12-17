@@ -1,6 +1,7 @@
 <?php
 
 use App\Exceptions\BackupValidationException;
+use App\Exceptions\RestoreInProgressException;
 use App\Models\BackupRun;
 use App\Models\User;
 use App\Services\ActivityLogService;
@@ -245,6 +246,13 @@ return new class extends Component
             $result = app(RestoreService::class)->restoreArchive($path, $full ? null : $this->restoreTarget);
         } catch (BackupValidationException $e) {
             $this->reset('backupFile', 'restoreConfirmed');
+            $this->error($e->getMessage(), position: 'toast-bottom');
+
+            return;
+        } catch (RestoreInProgressException $e) {
+            // #2324: another restore holds the global restore lock. Nothing
+            // was changed; keep the file so the admin can retry once the
+            // other run finishes.
             $this->error($e->getMessage(), position: 'toast-bottom');
 
             return;

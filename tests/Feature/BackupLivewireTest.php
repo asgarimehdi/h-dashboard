@@ -6,6 +6,7 @@ use App\Models\Person;
 use App\Models\Unit;
 use App\Models\User;
 use App\Services\Backup\BackupService;
+use App\Services\Backup\RestoreService;
 use App\Support\Backup\TableRegistry;
 use Database\Seeders\PermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -390,4 +391,55 @@ test('#2047: restore with the correct password proceeds and a later restore prom
         ->set('restoreTarget', 'hardwares')
         ->call('restoreBackup')
         ->assertSet('showPasswordConfirmModal', true);
+});
+
+test('#2324: a restore refused because another restore is running shows a persian error and changes nothing', function () {
+    Hardware::factory()->create(['pc_name' => 'archived-row']);
+
+    $archive = app(BackupService::class)->exportTable('hardwares');
+    Hardware::factory()->create(['pc_name' => 'extra-row']);
+    $before = DB::table('hardwares')->count();
+
+    $file = UploadedFile::fake()->createWithContent(
+        'backup-hardwares.zip',
+        (string) file_get_contents($archive->path)
+    );
+
+    if (DB::connection()->getDriverName() !== 'pgsql') {
+        $this->markTestSkipped('PostgreSQL advisory locks are required for this test.');
+    }
+
+    config(['database.connections.pgsql_probe' => config('database.connections.pgsql')]);
+    DB::purge('pgsql_probe');
+    $probe = DB::connection('pgsql_probe');
+
+    try {
+        $probe->beginTransaction();
+        $probe->selectOne('SELECT pg_advisory_xact_lock(?) AS held', [RestoreService::RESTORE_LOCK_KEY]);
+
+        $component = Livewire::actingAs($this->admin)
+            ->test('backup.index')
+            ->set('backupFile', $file)
+            ->set('restoreTarget', 'hardwares')
+            ->set('confirmPassword', 'password')
+            ->call('restoreBackup')
+            ->assertHasNoErrors();
+
+        $expressions = array_column($component->effects['xjs'] ?? [], 'expression');
+        $messages = array_map(static function (string $expression): string {
+            $inner = json_decode(substr($expression, strlen('toast('), -1), true);
+
+            return (string) ($inner['toast']['title'] ?? '');
+        }, $expressions);
+
+        expect(implode(' | ', $messages))->toContain('بازگردانی دیگری');
+        expect(DB::table('hardwares')->count())->toBe($before);
+        expect($component->get('backupFile'))->not->toBeNull();
+    } finally {
+        if ($probe->transactionLevel() > 0) {
+            $probe->rollBack();
+        }
+
+        DB::purge('pgsql_probe');
+    }
 });
