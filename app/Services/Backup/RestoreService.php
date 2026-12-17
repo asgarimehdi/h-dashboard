@@ -4,6 +4,7 @@ namespace App\Services\Backup;
 
 use App\Console\Commands\PruneStaleCache;
 use App\Exceptions\BackupValidationException;
+use App\Exceptions\RestoreInProgressException;
 use App\Models\User;
 use App\Services\CacheInvalidationServiceInterface;
 use App\Support\AttachmentFiles;
@@ -137,6 +138,36 @@ use Spatie\Permission\PermissionRegistrar;
  *
  * `attachments:prune-orphans` remains a MANUAL sweep — it is still not
  * scheduled — and this path only covers the rows a restore itself drops.
+ *
+ * ## Exclusion from concurrent writes, logins and restores (issue #2324)
+ *
+ * A restore used to rely only on its transaction, which isolates its own
+ * statements but does not stop other sessions from writing/logging in while
+ * it runs. Two mechanisms, taken as the FIRST statement inside the restore
+ * transaction ({@see lockRestore()}):
+ *
+ * - ONE global restore lock: `pg_try_advisory_xact_lock(2324)`. A second
+ *   concurrent restore (full or per-table) is refused straight away with
+ *   {@see RestoreInProgressException} — a clean Persian message instead of
+ *   blocking or dying on a raw primary-key/unique error mid-replace.
+ * - `LOCK TABLE … IN SHARE ROW EXCLUSIVE MODE` on EVERY registered table
+ *   (from {@see TableRegistry}, plus `personal_access_tokens` and `sessions`).
+ *   SHARE ROW EXCLUSIVE conflicts with ROW EXCLUSIVE (INSERT/UPDATE/DELETE),
+ *   so a concurrent write, login or token mint blocks until the restore
+ *   commits rather than inserting/revoking in the window between the
+ *   snapshot and the commit and surviving the replace.
+ *
+ * Residual risk: the attachment file writes/deletes and cache invalidation
+ * run in `afterCommit`, AFTER the transaction (and its locks) has ended; a
+ * file written concurrently in that instant is not serialized. File/redis
+ * session stores are not transactional and a login against a non-database
+ * session store is not blocked by the `sessions` table lock — only the
+ * post-commit session purge covers it. `SHARE ROW EXCLUSIVE` does not
+ * conflict with `SELECT … FOR UPDATE`'s table lock (`ROW SHARE`), so a login
+ * that already locked a user row before the restore's write can deadlock with
+ * the restore; PostgreSQL resolves it by aborting one side (no partial data
+ * and no surviving token for a replaced account, but the aborted side gets a
+ * deadlock error rather than a queued success).
  */
 class RestoreService
 {
@@ -163,6 +194,15 @@ class RestoreService
      * How many attachment rows are read per snapshot chunk.
      */
     private const PATH_CHUNK_SIZE = 1000;
+
+    /**
+     * Transaction-scoped advisory lock key guarding every restore (#2324).
+     *
+     * The issue number is unique among the application's advisory locks —
+     * `UnitReparentService::HIERARCHY_LOCK_KEY` (2273) is the other one;
+     * grep before reusing a key.
+     */
+    public const RESTORE_LOCK_KEY = 2324;
 
     public function __construct(
         private readonly BackupArchiveReader $reader,
@@ -239,6 +279,8 @@ class RestoreService
         }
 
         return DB::transaction(function () use ($table, $source): RestoreResult {
+            $this->lockRestore();
+
             $this->validator->validateTable($table, $source);
 
             // Files are not transactional: remember what the rows point at
@@ -322,6 +364,8 @@ class RestoreService
         }
 
         return DB::transaction(function () use ($source, $order): RestoreResult {
+            $this->lockRestore();
+
             $this->requireEveryRegisteredTable($source->tables());
             $this->validator->validateFullBackup($source);
 
@@ -381,6 +425,52 @@ class RestoreService
                 rowCount: $rowCount,
             );
         });
+    }
+
+    /**
+     * Take the restore-wide exclusion for the current transaction (#2324).
+     *
+     * Runs BEFORE any read/write inside the transaction so concurrent writers
+     * and logins queue behind the restore instead of slipping between its
+     * snapshot/revoke and its commit. Both statements are PostgreSQL-only
+     * (this application runs on PostgreSQL; other drivers skip the lock).
+     *
+     * @throws RestoreInProgressException when another restore holds the lock
+     */
+    private function lockRestore(): void
+    {
+        if (DB::connection()->getDriverName() !== 'pgsql') {
+            return;
+        }
+
+        $acquired = DB::selectOne(
+            'SELECT pg_try_advisory_xact_lock(?)::int AS acquired',
+            [self::RESTORE_LOCK_KEY]
+        );
+
+        if ((int) ($acquired->acquired ?? 0) !== 1) {
+            throw new RestoreInProgressException;
+        }
+
+        $tables = array_merge($this->registry->tables(), ['personal_access_tokens']);
+
+        // `sessions` lands on the default connection unless SESSION_CONNECTION
+        // points elsewhere. A dedicated session connection is a different
+        // database session that this transaction cannot lock, so locking the
+        // local `sessions` table would be pointless; skip it in that case.
+        $sessionConnection = config('session.connection');
+        $defaultConnection = DB::getDefaultConnection();
+
+        if ($sessionConnection === null || $sessionConnection === '' || $sessionConnection === $defaultConnection) {
+            $tables[] = (string) config('session.table', 'sessions');
+        }
+
+        $quoted = array_map(
+            fn (string $table): string => $this->quoteIdentifier($table),
+            array_values(array_unique($tables))
+        );
+
+        DB::statement('LOCK TABLE '.implode(', ', $quoted).' IN SHARE ROW EXCLUSIVE MODE');
     }
 
     /**
