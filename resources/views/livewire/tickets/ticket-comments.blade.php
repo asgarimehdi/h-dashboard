@@ -595,7 +595,7 @@ return new class extends Component
                 <div class="p-3 bg-base-200/60 rounded-lg">
                     <div class="flex items-center justify-between">
                         <span class="font-bold text-sm">{{ $this->ticket->ticket_code }}</span>
-                        <span class="badge badge-sm">{{ $this->ticket->status }}</span>
+                        <span class="badge badge-sm">{{ $this->ticket->status_name }}</span>
                     </div>
                     <p class="text-sm mt-1">{{ $this->ticket->subject }}</p>
                 </div>

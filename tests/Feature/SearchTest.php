@@ -80,6 +80,7 @@ test('single persian letter does not search, and the public method stays guarded
 
 test('two persian letters still search', function () {
     $this->actingAs($this->user);
+    $this->user->givePermissionTo('organization');
 
     $component = Livewire::test('search.index')->set('query', 'تس');
 
@@ -107,7 +108,7 @@ test('whitespace-only query does not search', function () {
 
 test('percent wildcards do not match every row', function () {
     $this->actingAs($this->user);
-    $this->user->givePermissionTo(['view_all_tickets', 'manage_users']);
+    $this->user->givePermissionTo(['view_all_tickets', 'manage_users', 'organization', 'calendar']);
 
     Ticket::create([
         'user_id' => $this->user->id,
@@ -160,6 +161,7 @@ test('underscore matches only a literal underscore', function () {
 
 test('escaping does not fold persian variants', function () {
     $this->actingAs($this->user);
+    $this->user->givePermissionTo('organization');
 
     $zwnj = 'حرفه'."\u{200C}".'ای';   // U+200C inside the word
     $arabicYeh = 'عل'."\u{064A}";     // U+064A (Arabic yeh)
@@ -245,7 +247,7 @@ test('manage_users holder still sees users branch', function () {
 
 test('search payload exposes only projected keys', function () {
     $this->actingAs($this->user);
-    $this->user->givePermissionTo(['view_all_tickets', 'manage_users']);
+    $this->user->givePermissionTo(['view_all_tickets', 'manage_users', 'organization', 'calendar']);
 
     Ticket::create([
         'user_id' => $this->user->id,
@@ -382,6 +384,8 @@ test('search cache keys keep two different scopes apart', function () {
 test('search cache keys keep two users with the same scope apart', function () {
     $other = User::factory()->create(['n_code' => '7000000003']);
     $other->units()->attach($this->unit->id, ['role' => 'staff', 'is_primary' => true]);
+    $this->user->givePermissionTo('calendar');
+    $other->givePermissionTo('calendar');
 
     $mine = Todo::create(['title' => 'QwxOwner', 'start_at' => now(), 'unit_id' => null, 'user_id' => $this->user->id]);
     $theirs = Todo::create(['title' => 'QwxOwner', 'start_at' => now(), 'unit_id' => null, 'user_id' => $other->id]);
@@ -398,3 +402,217 @@ test('search cache keys keep two users with the same scope apart', function () {
     expect($idsFor($this->user))->toBe([$mine->id])
         ->and($idsFor($other))->toBe([$theirs->id]);
 });
+
+test('search result links point to openable destinations and ticket status is localized', function () {
+    $this->actingAs($this->user);
+    $this->user->givePermissionTo(['view_assigned_tickets', 'manage_users', 'organization', 'calendar']);
+    $this->unit->update(['name' => 'واحد QwxLink']);
+
+    $colleague = Person::create([
+        'n_code' => '7000000101', 'f_name' => 'همکار', 'l_name' => 'QwxLink',
+        'u_id' => $this->unit->id, 's_id' => 1, 't_id' => 1, 'e_id' => 1, 'r_id' => 1,
+    ]);
+    User::factory()->create(['n_code' => $colleague->n_code]);
+
+    $ticket = Ticket::create([
+        'user_id' => $this->user->id,
+        'unit_id' => $this->unit->id,
+        'ticket_code' => 'TKT-QWX-LINK',
+        'subject' => 'تیکت QwxLink',
+        'content' => 'محتوا',
+        'status' => 'created',
+        'priority' => 'urgent',
+    ]);
+
+    Todo::create([
+        'title' => 'کار QwxLink',
+        'start_at' => now(),
+        'unit_id' => $this->unit->id,
+        'user_id' => $this->user->id,
+    ]);
+
+    Livewire::test('search.index')
+        ->set('query', 'QwxLink')
+        ->call('search')
+        ->assertSeeHtml('href="/tickets/inbox?highlight='.$ticket->id.'"')
+        ->assertSeeHtml('href="/users"')
+        ->assertSeeHtml('href="/units"')
+        ->assertSeeHtml('href="/todo"')
+        ->assertDontSeeHtml('/profile?id=')
+        ->assertSee('جدید')
+        ->assertDontSeeText('created');
+});
+
+test('ticket search destination opens the highlighted ticket in inbox', function () {
+    $this->actingAs($this->user);
+    $this->user->givePermissionTo('view_assigned_tickets');
+
+    $ticket = Ticket::create([
+        'user_id' => $this->user->id,
+        'unit_id' => $this->unit->id,
+        'ticket_code' => 'TKT-QWX-HL',
+        'subject' => 'تیکت برجسته QwxHighlight',
+        'content' => 'محتوا',
+        'status' => 'forwarded',
+        'priority' => 'urgent',
+    ]);
+
+    Livewire::withQueryParams(['highlight' => $ticket->id])
+        ->test('tickets.inbox')
+        ->assertSet('showModal', true)
+        ->assertSet('showingTicketId', $ticket->id)
+        ->assertSet('statusFilter', 'all')
+        ->assertSee('تیکت برجسته QwxHighlight')
+        ->assertSee('ارجاع شده');
+});
+
+test('inbox ignores a highlight outside the viewers scope and keeps default filters', function () {
+    $this->actingAs($this->user);
+    $this->user->givePermissionTo('view_assigned_tickets');
+
+    $otherUnit = Unit::create(['name' => 'واحد دیگر']);
+    $other = Ticket::create([
+        'user_id' => $this->user->id,
+        'unit_id' => $otherUnit->id,
+        'ticket_code' => 'TKT-QWX-OUT',
+        'subject' => 'تیکت خارج از دسترس',
+        'content' => 'محتوا',
+        'status' => 'created',
+        'priority' => 'urgent',
+    ]);
+
+    Livewire::withQueryParams(['highlight' => $other->id])
+        ->test('tickets.inbox')
+        ->assertSet('showModal', false)
+        ->assertSet('showingTicketId', null)
+        ->assertSet('statusFilter', 'pending');
+});
+
+test('view_all_tickets-only result links to monitoring search instead of the inbox route', function () {
+    $this->actingAs($this->user);
+    $this->user->givePermissionTo('view_all_tickets');
+
+    Ticket::create([
+        'user_id' => $this->user->id,
+        'unit_id' => $this->unit->id,
+        'ticket_code' => 'TKT-QWX-VIEWALL',
+        'subject' => 'تیکت QwxViewAll',
+        'content' => 'محتوا',
+        'status' => 'created',
+        'priority' => 'urgent',
+    ]);
+
+    Livewire::test('search.index')
+        ->set('query', 'QwxViewAll')
+        ->call('search')
+        ->assertSeeHtml('href="/monitoring?search=TKT-QWX-VIEWALL"')
+        ->assertDontSeeHtml('/tickets/inbox');
+
+    Livewire::withQueryParams(['search' => 'TKT-QWX-VIEWALL'])
+        ->test('tickets.monitoring')
+        ->assertSee('تیکت QwxViewAll');
+});
+
+test('search branches are gated by their destination permissions', function (
+    array $permissions,
+    ?string $visibleKey,
+    string $seenLink,
+) {
+    $this->actingAs($this->user);
+
+    if ($permissions !== []) {
+        $this->user->givePermissionTo($permissions);
+    }
+
+    $this->unit->update(['name' => 'واحد QwxGate']);
+
+    $colleague = Person::create([
+        'n_code' => '7000000102', 'f_name' => 'همکار', 'l_name' => 'QwxGate',
+        'u_id' => $this->unit->id, 's_id' => 1, 't_id' => 1, 'e_id' => 1, 'r_id' => 1,
+    ]);
+    User::factory()->create(['n_code' => $colleague->n_code]);
+
+    Ticket::create([
+        'user_id' => $this->user->id,
+        'unit_id' => $this->unit->id,
+        'ticket_code' => 'TKT-QWX-GATE',
+        'subject' => 'تیکت QwxGate',
+        'content' => 'محتوا',
+        'status' => 'created',
+        'priority' => 'urgent',
+    ]);
+
+    Todo::create([
+        'title' => 'کار QwxGate',
+        'start_at' => now(),
+        'unit_id' => $this->unit->id,
+        'user_id' => $this->user->id,
+    ]);
+
+    $component = Livewire::test('search.index')
+        ->set('query', 'QwxGate')
+        ->call('search');
+
+    $results = $component->get('results');
+
+    foreach (['tickets', 'todos', 'users', 'units'] as $key) {
+        if ($key === $visibleKey) {
+            expect($results[$key])->not->toBe([]);
+        } else {
+            expect($results[$key])->toBe([]);
+        }
+    }
+
+    $allLinks = [
+        'ticket-inbox' => 'href="/tickets/inbox?highlight=',
+        'ticket-monitoring' => 'href="/monitoring?search=',
+        'users' => 'href="/users"',
+        'profile' => '/profile?id=',
+        'units' => 'href="/units"',
+        'todo' => 'href="/todo"',
+    ];
+
+    foreach ($allLinks as $name => $link) {
+        if ($name === $seenLink) {
+            $component->assertSeeHtml($link);
+        } else {
+            $component->assertDontSeeHtml($link);
+        }
+    }
+
+    if ($visibleKey === null) {
+        $component->assertSee('نتیجه‌ای یافت نشد');
+    }
+})->with([
+    'no permissions' => [[], null, 'none'],
+    'organization only' => [['organization'], 'units', 'units'],
+    'calendar only' => [['calendar'], 'todos', 'todo'],
+    'manage_users only' => [['manage_users'], 'users', 'users'],
+    'view_assigned_tickets only' => [['view_assigned_tickets'], 'tickets', 'ticket-inbox'],
+]);
+
+test('search ticket status uses the model label map', function (string $status, string $label) {
+    $this->actingAs($this->user);
+    $this->user->givePermissionTo('view_all_tickets');
+
+    Ticket::create([
+        'user_id' => $this->user->id,
+        'unit_id' => $this->unit->id,
+        'ticket_code' => 'TKT-QWX-STATUS',
+        'subject' => 'تیکت QwxStatus',
+        'content' => 'محتوا',
+        'status' => $status,
+        'priority' => 'urgent',
+    ]);
+
+    Livewire::test('search.index')
+        ->set('query', 'QwxStatus')
+        ->call('search')
+        ->assertSee($label)
+        ->assertDontSeeText($status);
+})->with([
+    'forwarded' => ['forwarded', 'ارجاع شده'],
+    'accepted' => ['accepted', 'در حال پیگیری'],
+    'completed' => ['completed', 'پایان یافته'],
+    'rejected' => ['rejected', 'رد شده'],
+]);

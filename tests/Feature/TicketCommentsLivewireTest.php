@@ -76,6 +76,16 @@ class TicketCommentsLivewireTest extends TestCase
             ->assertOk();
     }
 
+    public function test_modal_header_localizes_ticket_status(): void
+    {
+        $this->ticket->update(['status' => 'accepted']);
+
+        Livewire::test('tickets.ticket-comments')
+            ->call('openForTicket', $this->ticket->id)
+            ->assertSee('در حال پیگیری')
+            ->assertDontSeeText('accepted');
+    }
+
     public function test_can_add_comment_via_livewire(): void
     {
         Livewire::test('tickets.ticket-comments')
