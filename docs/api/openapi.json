@@ -2337,6 +2337,9 @@
                     "403": {
                         "$ref": "#/components/responses/Forbidden"
                     },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationError"
+                    },
                     "429": {
                         "description": "Too many requests",
                         "content": {
@@ -2358,9 +2361,6 @@
                     },
                     "401": {
                         "$ref": "#/components/responses/Unauthorized"
-                    },
-                    "422": {
-                        "$ref": "#/components/responses/ValidationError"
                     }
                 },
                 "x-required-abilities": [
@@ -2952,6 +2952,12 @@
                     "403": {
                         "$ref": "#/components/responses/Forbidden"
                     },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationError"
+                    },
+                    "404": {
+                        "$ref": "#/components/responses/NotFound"
+                    },
                     "429": {
                         "description": "Too many requests",
                         "content": {
@@ -2973,12 +2979,6 @@
                     },
                     "401": {
                         "$ref": "#/components/responses/Unauthorized"
-                    },
-                    "404": {
-                        "$ref": "#/components/responses/NotFound"
-                    },
-                    "422": {
-                        "$ref": "#/components/responses/ValidationError"
                     }
                 },
                 "x-required-abilities": [
@@ -3285,6 +3285,12 @@
                     "403": {
                         "$ref": "#/components/responses/Forbidden"
                     },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationError"
+                    },
+                    "404": {
+                        "$ref": "#/components/responses/NotFound"
+                    },
                     "429": {
                         "description": "Too many requests",
                         "content": {
@@ -3306,12 +3312,6 @@
                     },
                     "401": {
                         "$ref": "#/components/responses/Unauthorized"
-                    },
-                    "404": {
-                        "$ref": "#/components/responses/NotFound"
-                    },
-                    "422": {
-                        "$ref": "#/components/responses/ValidationError"
                     }
                 },
                 "x-required-abilities": [
@@ -4363,12 +4363,27 @@
                             }
                         }
                     },
+                    "403": {
+                        "$ref": "#/components/responses/Forbidden"
+                    },
                     "422": {
                         "description": "",
                         "content": {
                             "application/json": {
                                 "schema": {
                                     "anyOf": [
+                                        {
+                                            "type": "object",
+                                            "properties": {
+                                                "message": {
+                                                    "type": "string",
+                                                    "const": "Person not found."
+                                                }
+                                            },
+                                            "required": [
+                                                "message"
+                                            ]
+                                        },
                                         {
                                             "type": "object",
                                             "properties": {
@@ -4443,9 +4458,6 @@
                     },
                     "401": {
                         "$ref": "#/components/responses/Unauthorized"
-                    },
-                    "403": {
-                        "$ref": "#/components/responses/Forbidden"
                     },
                     "404": {
                         "$ref": "#/components/responses/NotFound"

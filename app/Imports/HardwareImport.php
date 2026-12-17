@@ -6,6 +6,7 @@ use App\Exports\Concerns\FormatsJalaliDates;
 use App\Models\Hardware;
 use App\Models\Person;
 use App\Services\HardwareBulkAuditWriter;
+use App\Services\HardwareWriteService;
 use App\Support\BooleanTokenParser;
 use App\Support\HardwareAuditChange;
 use App\Support\HardwareRules;
@@ -779,6 +780,43 @@ class HardwareImport extends AbstractImportPipeline implements ToCollection, Wit
         }
 
         $this->pendingCreates = array_values($kept);
+    }
+
+    /**
+     * #2274: bulk writes bypass models and previously wrote `hardwares.n_code`
+     * with no row lock, leaving the whole queued job open to a TOCTOU with
+     * PersonService::delete(). Lock every touched existing hardware row first
+     * (ascending id), then every referenced person row in sorted n_code order
+     * and re-check existence + scope — the same order and helper the single-row
+     * write paths use, so the sheet cannot create orphan hardware.
+     */
+    protected function beforeFlushWrites(): void
+    {
+        $writeService = app(HardwareWriteService::class);
+        $hardwareIds = [];
+        $nCodes = [];
+
+        foreach ($this->pendingCreates as $item) {
+            /** @var array<string, mixed> $data */
+            $data = $item['data'];
+            $nCode = $data['n_code'] ?? null;
+            if (is_string($nCode) && $nCode !== '') {
+                $nCodes[] = $nCode;
+            }
+        }
+
+        foreach ($this->pendingUpdates as $item) {
+            /** @var array<string, mixed> $data */
+            $data = $item['data'];
+            $hardwareIds[] = (int) $item['id'];
+            $nCode = $data['n_code'] ?? null;
+            if (is_string($nCode) && $nCode !== '') {
+                $nCodes[] = $nCode;
+            }
+        }
+
+        $writeService->lockHardwareRows($hardwareIds);
+        $writeService->lockAccessiblePersons($nCodes, $this->accessibleUnitIds);
     }
 
     /**

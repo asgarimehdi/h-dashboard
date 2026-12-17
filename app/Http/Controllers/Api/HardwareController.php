@@ -2,14 +2,15 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Exceptions\HardwareWriteException;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\UnitScopedRequest;
 use App\Models\Hardware;
-use App\Models\Person;
 use App\Rules\PerPage;
 use App\Rules\StrictInteger;
 use App\Services\CacheInvalidationServiceInterface;
 use App\Services\HardwareBulkAuditWriter;
+use App\Services\HardwareWriteService;
 use App\Support\HardwareAuditChange;
 use App\Support\HardwareRules;
 use App\Support\ScopeCacheKey;
@@ -186,13 +187,18 @@ class HardwareController extends Controller
     {
         $validated = $request->validate($this->hardwareValidationRules(required: true));
 
-        // Verify the person's unit is within the user's accessible scope
-        $person = Person::where('n_code', $validated['n_code'])->firstOrFail();
-        if (! in_array($person->u_id, $request->accessibleIds())) {
+        // #2274: lock the person row and re-check existence + scope inside the
+        // transaction. The validation `exists` rule is only a snapshot.
+        try {
+            $hardware = app(HardwareWriteService::class)->create($validated, $request->accessibleIds());
+        } catch (HardwareWriteException $e) {
+            if ($e->reason === HardwareWriteException::PERSON_MISSING) {
+                return response()->json(['message' => 'Person no longer exists.'], 422);
+            }
+
             return response()->json(['message' => 'Person not accessible.'], 403);
         }
 
-        $hardware = Hardware::create($validated);
         $hardware->load(['person:id,n_code,f_name,l_name,u_id', 'person.unit:id,name']);
 
         return response()->json([
@@ -220,15 +226,27 @@ class HardwareController extends Controller
 
         $validated = $request->validate($this->hardwareValidationRules(required: false, includeShutdown: true));
 
-        // Verify the new person's unit is within the user's accessible scope (if n_code is being changed)
-        if (isset($validated['n_code'])) {
-            $newPerson = Person::where('n_code', $validated['n_code'])->firstOrFail();
-            if (! in_array($newPerson->u_id, $request->accessibleIds())) {
-                return response()->json(['message' => 'Cannot assign hardware to a person in an inaccessible unit.'], 403);
+        // #2274: lock the hardware row and both person rows, then re-check
+        // existence + scope inside the transaction. The checks above are only
+        // snapshots; a concurrent delete/transfer must not leave an orphan.
+        try {
+            $hardware = app(HardwareWriteService::class)->update($hardware, $validated, $request->accessibleIds());
+        } catch (HardwareWriteException $e) {
+            if ($e->reason === HardwareWriteException::HARDWARE_MISSING) {
+                return response()->json(['message' => 'Hardware record not accessible.'], 404);
             }
+
+            if ($e->forCurrentPerson) {
+                return response()->json(['message' => 'Hardware record not accessible.'], 403);
+            }
+
+            if ($e->reason === HardwareWriteException::PERSON_MISSING) {
+                return response()->json(['message' => 'Cannot assign hardware to a person that no longer exists.'], 422);
+            }
+
+            return response()->json(['message' => 'Cannot assign hardware to a person in an inaccessible unit.'], 403);
         }
 
-        $hardware->update($validated);
         $hardware->load(['person:id,n_code,f_name,l_name,u_id', 'person.unit:id,name']);
 
         return response()->json([
