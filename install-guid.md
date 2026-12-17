@@ -103,10 +103,12 @@ npm run build   # produces public/build/manifest.json — REQUIRED
 
 ## 5. Database + Redis (Docker)
 
-The repo ships `docker-compose-pgsql-.yml` (PostGIS 16-3.4, Redis, pgAdmin,
-phpRedisAdmin). The compose file interpolates `DB_DATABASE`, `DB_USERNAME`,
-`DB_PASSWORD` and `REDIS_PASSWORD` from `.env`, so complete §6 first — create
-`.env` and replace the template passwords **before** the first `up`.
+The repo ships `docker-compose-pgsql-.yml` (PostGIS 16-3.4 and Redis). The
+compose file interpolates `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD` and
+`REDIS_PASSWORD` from `.env`, so complete §6 first — create `.env` and replace
+the template passwords **before** the first `up`. The optional pgAdmin /
+phpRedisAdmin UIs are **not** started by default — they live in
+`docker-compose-pgsql-tools.yml` behind the explicit `tools` profile.
 
 > **Postgres password gotcha:** `POSTGRES_PASSWORD` only applies on FIRST init
 > of the `postgis_data` volume. To change it on an existing volume:
@@ -118,6 +120,31 @@ phpRedisAdmin). The compose file interpolates `DB_DATABASE`, `DB_USERNAME`,
 
 Once §6 has created and edited `.env`, start the stack there (before
 `php artisan migrate`).
+
+**Redis durability and memory (#2334).** Redis holds cache, sessions and the
+queue, so `docker-compose-pgsql-.yml` runs it with `--appendonly yes
+--appendfsync everysec` and a bounded `--maxmemory` (default `256mb`, tune via
+`REDIS_MAXMEMORY`) using `--maxmemory-policy volatile-lru`. AOF trades disk
+space and fsync I/O for durability: a crash loses at most about one second of
+writes instead of everything since the last RDB snapshot. `volatile-lru`
+evicts only keys carrying a TTL — cache entries and sessions — under memory
+pressure, while non-expiring queue keys are protected; if queue backlog alone
+fills `maxmemory`, writes fail rather than silently dropping queued jobs, so
+size the cap for your job volume and monitor used memory. Existing deployments
+that need a different cap can set `REDIS_MAXMEMORY` in the shell environment
+when running compose.
+
+**Optional admin UIs.** To use pgAdmin or phpRedisAdmin, opt in with the tools
+override and set `PGADMIN_DEFAULT_PASSWORD` (required; there is no default):
+
+```bash
+PGADMIN_DEFAULT_PASSWORD='<choose-a-strong-password>' \
+  docker compose -f docker-compose-pgsql-.yml \
+    -f docker-compose-pgsql-tools.yml --profile tools up -d
+```
+
+Both UIs bind to `127.0.0.1` only. Leave the tools profile disabled on
+production hosts unless you need it.
 
 ---
 
@@ -136,8 +163,9 @@ nano .env
 > remain the template value. `POSTGRES_PASSWORD` only applies on the first init
 > of the `postgis_data` volume (see §5), so change it now or not at all.
 >
-> The compose files publish every port on **127.0.0.1 only**: Postgres, Redis,
-> pgAdmin and phpRedisAdmin are reachable from this host and not from the LAN.
+> The compose files publish every port on **127.0.0.1 only**: Postgres and Redis
+> — plus pgAdmin and phpRedisAdmin when the optional tools override is enabled —
+> are reachable from this host and not from the LAN.
 > To expose one on purpose, change its mapping in your local copy to
 > `0.0.0.0:<host>:<container>` — do not commit that change.
 
