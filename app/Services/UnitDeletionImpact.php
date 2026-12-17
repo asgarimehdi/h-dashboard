@@ -55,12 +55,14 @@ final readonly class UnitDeletionImpact
      * An empty array is the ONLY statement "this delete is safe" — there is no
      * second, weaker answer.
      *
-     * Both entry points do check `children` before calling `impact()`, because
+     * Both entry points do check `children` before calling `delete()`, because
      * their children messages are part of a pinned contract
      * (`'Cannot delete unit with children.'` is asserted by
      * `UnitApiTest`). So in production `children` is always 0 here: it is a
      * completeness backstop, not a live branch, and its label in the callers'
-     * maps is defensive for the same reason.
+     * maps is defensive for the same reason. (`delete()` re-counts under the
+     * unit-row lock, so a child that commits in between is still refused —
+     * with this same identity in `blockers()`.)
      *
      * @return array<string, int>
      */

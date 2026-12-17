@@ -11,6 +11,7 @@ use App\Models\HardwareAudit;
 use App\Models\Person;
 use App\Observers\HardwareAuditObserver;
 use App\Rules\PerPage;
+use App\Rules\StrictInteger;
 use App\Services\HardwareAuditScope;
 use App\Services\HardwareWriteService;
 use App\Support\ApiError;
@@ -62,12 +63,22 @@ class HardwareAuditController extends Controller
         // drops, so the SQL loses its LIMIT clause. 422 is the contract; the
         // `min()` stays as defence in depth. This endpoint's own cap is 50, so
         // the rule is parametrised to match it.
-        $request->validate(['per_page' => ['sometimes', new PerPage(50)]]);
+        // #2293: strict T4 contract — booleans/floats/decimal/exponent strings
+        // and arrays are a 422, not a silent fallback or clamp.
+        $request->validate(['per_page' => ['sometimes', new StrictInteger, new PerPage(50)]]);
         $perPage = min((int) $request->get('per_page', 20), 50);
-        $audits = $query->paginate($perPage);
+        $audits = $query->paginate($perPage)
+            // #2293: T4 links keep the caller's filters and window.
+            ->withQueryString();
 
         return response()->json([
             'data' => $audits->getCollection()->map(fn ($audit) => $this->transformAudit($audit))->all(),
+            'links' => [
+                'first' => $audits->url(1),
+                'last' => $audits->url($audits->lastPage()),
+                'prev' => $audits->previousPageUrl(),
+                'next' => $audits->nextPageUrl(),
+            ],
             'meta' => [
                 'current_page' => $audits->currentPage(),
                 'last_page' => $audits->lastPage(),

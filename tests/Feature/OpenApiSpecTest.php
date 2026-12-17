@@ -386,6 +386,28 @@ class OpenApiSpecTest extends TestCase
         }
     }
 
+    public function test_ticket_write_fk_ids_are_documented_as_integers(): void
+    {
+        $paths = $this->paths();
+
+        // #2281: `StrictInteger` rejects JSON booleans without weakening the
+        // `integer` API contract; Scramble cannot infer a type from the custom
+        // rule, so these request schemas must stay explicitly integer.
+        $store = $paths['/tickets']['post']['requestBody']['content']['multipart/form-data']['schema'] ?? null;
+        $this->assertIsArray($store);
+        $this->assertSame('integer', $store['properties']['unit_id']['type'] ?? null, 'POST /tickets unit_id must be an integer.');
+        $this->assertContains('unit_id', $store['required'] ?? [], 'POST /tickets unit_id must stay required.');
+
+        $assign = $paths['/tickets/{ticket}/assign']['post']['requestBody']['content']['application/json']['schema'] ?? null;
+        $this->assertIsArray($assign);
+        $this->assertSame('integer', $assign['properties']['assignee_id']['type'] ?? null, 'POST /tickets/{ticket}/assign assignee_id must be an integer.');
+
+        $forward = $paths['/tickets/{ticket}/forward']['post']['requestBody']['content']['application/json']['schema'] ?? null;
+        $this->assertIsArray($forward);
+        $this->assertSame('integer', $forward['properties']['unit_id']['type'] ?? null, 'POST /tickets/{ticket}/forward unit_id must be an integer.');
+        $this->assertContains('unit_id', $forward['required'] ?? [], 'POST /tickets/{ticket}/forward unit_id must stay required.');
+    }
+
     public function test_ticket_actor_schema_matches_runtime_types(): void
     {
         $schema = $this->spec()['components']['schemas']['TicketActorResource'] ?? null;
@@ -641,7 +663,17 @@ class OpenApiSpecTest extends TestCase
             $this->assertSame('#/components/responses/NotFound', $responses['404']['$ref'] ?? null, "{$label} must document 404.");
 
             if (isset($responses['422'])) {
-                $this->assertSame('#/components/responses/ValidationError', $responses['422']['$ref'] ?? null, "{$label} must document 422.");
+                if ($method === 'delete' && $path === '/tickets/{ticket}/comments/{comment}') {
+                    // #2284: deleting a comment on a closed ticket is a domain
+                    // 422 (`{message}` enum), not a field validation error.
+                    $this->assertSame(
+                        ['Ticket no longer exists.', 'Closed tickets cannot be edited.'],
+                        $responses['422']['content']['application/json']['schema']['properties']['message']['enum'] ?? null,
+                        "{$label} must document the closed-ticket 422 messages.",
+                    );
+                } else {
+                    $this->assertSame('#/components/responses/ValidationError', $responses['422']['$ref'] ?? null, "{$label} must document 422.");
+                }
             }
         }
 

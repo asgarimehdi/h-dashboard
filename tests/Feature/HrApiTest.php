@@ -313,6 +313,48 @@ class HrApiTest extends TestCase
         $this->assertEquals(1, $response->json('meta.total'));
     }
 
+    /**
+     * #2293: the personnel list carries the T4 envelope (`data` + `links` +
+     * `meta`), and its links preserve the caller's filters and window.
+     */
+    public function test_personnel_list_includes_links_preserving_filters_and_window(): void
+    {
+        Person::factory()->count(2)->create([
+            'u_id' => $this->unit->id,
+            'status' => 'active',
+        ]);
+
+        $token = $this->createApiToken($this->user, ['hr:read']);
+        $base = '/api/hr/personnel?status=active&per_page=1';
+
+        $first = $this->apiGet($base.'&page=1', $token);
+        $first->assertStatus(200)
+            ->assertJsonStructure([
+                'data',
+                'links' => ['first', 'last', 'prev', 'next'],
+                'meta' => ['current_page', 'last_page', 'per_page', 'total'],
+            ]);
+
+        $this->assertCount(1, $first->json('data'));
+        $this->assertSame(1, $first->json('meta.current_page'));
+        $this->assertSame(3, $first->json('meta.last_page'));
+        $this->assertSame(1, $first->json('meta.per_page'));
+        $this->assertSame(3, $first->json('meta.total'));
+
+        $links = $first->json('links');
+        $this->assertNull($links['prev']);
+        $this->assertSame(1, (int) $this->queryValue($links['first'], 'page'));
+        $this->assertSame(2, (int) $this->queryValue($links['next'], 'page'));
+        $this->assertSame(3, (int) $this->queryValue($links['last'], 'page'));
+        $this->assertSame('1', $this->queryValue($links['next'], 'per_page'));
+        $this->assertSame('active', $this->queryValue($links['next'], 'status'));
+
+        $last = $this->apiGet($base.'&page=3', $token);
+        $last->assertStatus(200)->assertJsonPath('meta.current_page', 3);
+        $this->assertNull($last->json('links.next'));
+        $this->assertSame(2, (int) $this->queryValue($last->json('links.prev'), 'page'));
+    }
+
     // === Issue #1811: malformed list/filter params are 422, not 500 ===
 
     public function test_personnel_list_rejects_array_search(): void
@@ -1118,5 +1160,19 @@ class HrApiTest extends TestCase
         // to a single bucket.
         $response->assertStatus(200);
         $this->assertCount(12, $response->json('data'));
+    }
+
+    /**
+     * Read the value of one query-string key from a pagination URL.
+     */
+    private function queryValue(?string $url, string $key): ?string
+    {
+        if ($url === null) {
+            return null;
+        }
+
+        parse_str((string) parse_url($url, PHP_URL_QUERY), $query);
+
+        return isset($query[$key]) ? (string) $query[$key] : null;
     }
 }

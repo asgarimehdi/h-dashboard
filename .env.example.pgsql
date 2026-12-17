@@ -51,10 +51,16 @@ PHP_CLI_SERVER_WORKERS=4
 
 BCRYPT_ROUNDS=12
 
+# ── Logging (#2277) ──
+# Production profile: rotate daily under storage/logs/laravel-YYYY-MM-DD.log,
+# delete files older than LOG_DAILY_DAYS (0 is clamped to 1), and keep the
+# level at info so debug payloads stay out of production logs. A local/demo
+# install may lower LOG_LEVEL or switch LOG_STACK to single.
 LOG_CHANNEL=stack
-LOG_STACK=single
+LOG_STACK=daily
 LOG_DEPRECATIONS_CHANNEL=null
-LOG_LEVEL=debug
+LOG_LEVEL=info
+LOG_DAILY_DAYS=14
 
 DB_CONNECTION=pgsql
 DB_HOST=127.0.0.1
@@ -128,3 +134,12 @@ ZABBIX_TOKEN=
 # Unset, the 5-minute sync records a failed run and the dashboard banner flags it.
 ZABBIX_OUT_ITEM_ID=<item-id>
 ZABBIX_IN_ITEM_ID=<item-id>
+
+# Off-host backup copy (issue #2270). Set BACKUP_OFFHOST_DISK to a configured
+# filesystem disk name (for example `s3`, or a custom disk in
+# config/filesystems.php) to copy every completed archive automatically after
+# backup. Leave empty for local-only backups. Disk credentials stay in that
+# disk's own env vars (for example AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY /
+# AWS_BUCKET) and never belong in code.
+BACKUP_OFFHOST_DISK=
+BACKUP_OFFHOST_PATH=backups

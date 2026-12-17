@@ -161,7 +161,9 @@ class HardwareController extends Controller
         // side; a negative `per_page` reaches `limit(-1)`, which the query builder
         // drops, so the SQL loses its LIMIT clause. 422 is the contract; the
         // `min()` stays as defence in depth.
-        $request->validate(['per_page' => ['sometimes', new PerPage(100)]]);
+        // #2293: `StrictInteger` rejects booleans/floats/decimal/exponent strings
+        // and arrays, matching the T4 contract on every `per_page` endpoint.
+        $request->validate(['per_page' => ['sometimes', new StrictInteger, new PerPage(100)]]);
         $perPage = min((int) $request->get('per_page', 10), 100);
 
         $paginator = $query->paginate($perPage);
@@ -333,33 +335,44 @@ class HardwareController extends Controller
 
         $accessibleIds = $request->accessibleIds();
 
-        // Single query: load accessible hardwares
-        $hardwares = Hardware::join('persons', 'hardwares.n_code', '=', 'persons.n_code')
-            ->whereIn('hardwares.id', $ids)
-            ->whereIn('persons.u_id', $accessibleIds)
-            ->select('hardwares.*')
-            ->get();
-
-        if ($hardwares->count() !== count($ids)) {
-            return response()->json(['message' => 'Some hardware records are not accessible.'], 403);
-        }
-
-        $accessibleHardwareIds = $hardwares->pluck('id')->toArray();
-
-        // #1670: the writer inserts one row per model it is handed — an empty diff
-        // still lands as `changes = null` — so unchanged rows must be filtered out
-        // here, before the mass update (which does not touch these instances).
-        $auditTargets = $hardwares
-            ->filter(fn (Hardware $hw): bool => $hw->mark !== $targetMark)
-            ->values();
-
         // Suppress individual audit entries during bulk operations
         request()->attributes->set('suppress_audit', true);
         try {
+            // #2303 (F-09): the preload, the scope check and the audit diff
+            // must be read under the same row lock as the update. Loading the
+            // rows outside the transaction left a stale snapshot between
+            // preload and write: a concurrent mark flip was overwritten with
+            // no audit row for the real change (the filter below dropped it
+            // as "unchanged"), and a person transferred out of scope in that
+            // window was still modified.
+            //
             // #1744: the mass update and its audit rows are one atomic unit — a
             // failed audit insert rolls the update back instead of leaving a
             // mutation with no trail. Order stays write → audit (#1362).
-            $count = DB::transaction(function () use ($accessibleHardwareIds, $targetMark, $auditTargets): int {
+            $count = DB::transaction(function () use ($ids, $accessibleIds, $targetMark): ?int {
+                // Single query: lock and load accessible hardwares. The join
+                // also locks the `persons` rows, so a concurrent unit transfer
+                // cannot move a target out of scope mid-transaction.
+                $hardwares = Hardware::join('persons', 'hardwares.n_code', '=', 'persons.n_code')
+                    ->whereIn('hardwares.id', $ids)
+                    ->whereIn('persons.u_id', $accessibleIds)
+                    ->select('hardwares.*')
+                    ->lockForUpdate()
+                    ->get();
+
+                if ($hardwares->count() !== count($ids)) {
+                    return null;
+                }
+
+                $accessibleHardwareIds = $hardwares->pluck('id')->toArray();
+
+                // #1670: the writer inserts one row per model it is handed — an empty diff
+                // still lands as `changes = null` — so unchanged rows must be filtered out
+                // here, before the mass update (which does not touch these instances).
+                $auditTargets = $hardwares
+                    ->filter(fn (Hardware $hw): bool => $hw->mark !== $targetMark)
+                    ->values();
+
                 // Single update query on the verified IDs
                 $count = Hardware::whereIn('id', $accessibleHardwareIds)
                     ->update(['mark' => $targetMark]);
@@ -380,6 +393,10 @@ class HardwareController extends Controller
             });
         } finally {
             request()->attributes->remove('suppress_audit');
+        }
+
+        if ($count === null) {
+            return response()->json(['message' => 'Some hardware records are not accessible.'], 403);
         }
 
         // After the commit, synchronously — not inside the transaction and not
@@ -410,26 +427,33 @@ class HardwareController extends Controller
 
         $accessibleIds = $request->accessibleIds();
 
-        // Single query: load accessible hardwares
-        $hardwares = Hardware::join('persons', 'hardwares.n_code', '=', 'persons.n_code')
-            ->whereIn('hardwares.id', $ids)
-            ->whereIn('persons.u_id', $accessibleIds)
-            ->select('hardwares.*')
-            ->get();
-
-        if ($hardwares->count() !== count($ids)) {
-            return response()->json(['message' => 'Some hardware records are not accessible.'], 403);
-        }
-
-        $accessibleHardwareIds = $hardwares->pluck('id')->toArray();
-
         // Suppress individual audit entries during bulk operations
         request()->attributes->set('suppress_audit', true);
         try {
+            // #2303 (F-09): see bulkMark() — the preload, scope check and the
+            // deletion snapshot are read under the row lock inside the
+            // transaction, so a concurrent update cannot interleave between
+            // the snapshot and the delete and leave a stale deletion audit.
+            //
             // #1744: the mass delete and its audit rows are one atomic unit — a
             // failed audit insert rolls the delete back. Order stays delete →
             // audit (#1362).
-            $count = DB::transaction(function () use ($accessibleHardwareIds, $hardwares): int {
+            $count = DB::transaction(function () use ($ids, $accessibleIds): ?int {
+                // Single query: lock and load accessible hardwares. The join
+                // also locks the `persons` rows (scope cannot move mid-tx).
+                $hardwares = Hardware::join('persons', 'hardwares.n_code', '=', 'persons.n_code')
+                    ->whereIn('hardwares.id', $ids)
+                    ->whereIn('persons.u_id', $accessibleIds)
+                    ->select('hardwares.*')
+                    ->lockForUpdate()
+                    ->get();
+
+                if ($hardwares->count() !== count($ids)) {
+                    return null;
+                }
+
+                $accessibleHardwareIds = $hardwares->pluck('id')->toArray();
+
                 $count = Hardware::whereIn('id', $accessibleHardwareIds)->delete();
 
                 // #1362: write the bulk_delete audit only AFTER the delete succeeds. The
@@ -449,6 +473,10 @@ class HardwareController extends Controller
             });
         } finally {
             request()->attributes->remove('suppress_audit');
+        }
+
+        if ($count === null) {
+            return response()->json(['message' => 'Some hardware records are not accessible.'], 403);
         }
 
         // After the commit, synchronously — see bulkMark() for why.

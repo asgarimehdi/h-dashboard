@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Exceptions\UnitCycleException;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\UnitScopedRequest;
 use App\Models\Unit;
@@ -11,6 +12,7 @@ use App\Rules\PerPage;
 use App\Rules\StrictInteger;
 use App\Services\AccessService;
 use App\Services\UnitDeletionService;
+use App\Services\UnitReparentService;
 use App\Support\ApiError;
 use App\Support\RegionScope;
 use App\Support\RootUnitPrivilege;
@@ -295,14 +297,15 @@ class UnitController extends Controller
         // its descendants (#324). #1737: the forbidden set must be STRUCTURAL —
         // an inactive descendant is still a descendant, and traversing it is
         // exactly how the cycle gets created.
-        if (empty($validated['parent_id'])) {
-            $unit->update($validated);
-        } else {
-            $forbiddenIds = Unit::structuralDescendantIds($unit->id)->push($unit->id)->all();
-            if (in_array((int) $validated['parent_id'], array_map('intval', $forbiddenIds), true)) {
-                return response()->json(['message' => 'Cannot set a descendant or self as parent (would create a cycle).'], 422);
-            }
-            $unit->update($validated);
+        // #2273 (audit #2266 F-02): the cycle check and the parent write are
+        // one transaction under the unit-hierarchy lock in
+        // `UnitReparentService` (shared with the Livewire form), so a
+        // concurrent opposite reparent can no longer slip a cycle between the
+        // check and the update.
+        try {
+            $unit = app(UnitReparentService::class)->update($unit, $validated);
+        } catch (UnitCycleException) {
+            return response()->json(['message' => 'Cannot set a descendant or self as parent (would create a cycle).'], 422);
         }
 
         // Check if hierarchy is being changed (compare against pre-update value)
@@ -345,27 +348,29 @@ class UnitController extends Controller
         // a unit safe to delete" has exactly one definition. The counts travel
         // with the refusal: a client that can only read a sentence cannot show
         // the user what the delete is about to cost.
-        $impact = app(UnitDeletionService::class)->impact($unit);
+        //
+        // #2272 (audit #2266 F-01): `delete()` counts and deletes in one
+        // transaction with the unit row locked, so a write that commits while
+        // the delete is in flight is either counted here (refusal) or rejected
+        // by its foreign key after the delete commits — never silently NULLed
+        // or CASCADEd into the gap.
+        try {
+            $impact = app(UnitDeletionService::class)->delete($unit);
+        } catch (\Throwable $e) {
+            // A RESTRICT FK can still fire here if a writer slipped in before
+            // the lock. Keep a blocked delete a 422 with a reason rather than
+            // an unhandled 500, and log it: a user complaint is the only other
+            // evidence this branch ever fired.
+            report($e);
+
+            return response()->json(['message' => 'Cannot delete unit.'], 422);
+        }
 
         if (! $impact->isClear()) {
             return response()->json([
                 'message' => 'Cannot delete unit.',
                 'blockers' => $impact->blockers(),
             ], 422);
-        }
-
-        try {
-            $unit->delete();
-        } catch (\Throwable $e) {
-            // The RESTRICT FKs can still fire in the window between the count
-            // above and this delete. Step 5 exists so a blocked delete is a
-            // 422 with a reason rather than an uncaught 500, and an unhandled
-            // exception here would reintroduce exactly that. Log it: this
-            // branch is a race-window guard, so a user complaint is the only
-            // other evidence it ever fired.
-            report($e);
-
-            return response()->json(['message' => 'Cannot delete unit.'], 422);
         }
 
         // Invalidate AccessService cache as hierarchy is changing. Placement is

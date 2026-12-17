@@ -5,12 +5,14 @@ namespace Tests\Feature;
 use App\Models\Person;
 use App\Models\Ticket;
 use App\Models\TicketComment;
+use App\Models\TicketCommentReaction;
 use App\Models\Unit;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Session;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
 use Spatie\Permission\PermissionRegistrar;
@@ -227,5 +229,155 @@ class TicketCommentTest extends TestCase
             ->assertStatus(200);
 
         $this->assertSoftDeleted('ticket_comments', ['id' => $comment['id']]);
+    }
+
+    // ─── #2284: closed tickets are immutable for comments and reactions ─────
+
+    /**
+     * @return array<string, array{string, bool}>
+     */
+    public static function closedTicketStateProvider(): array
+    {
+        return [
+            'completed' => ['completed', false],
+            'rejected' => ['rejected', false],
+            'archived' => ['created', true],
+        ];
+    }
+
+    private function closeTicket(string $status, bool $archived): void
+    {
+        $attributes = ['status' => $status];
+
+        if ($status === 'completed') {
+            $attributes['completed_at'] = now();
+        }
+
+        if ($archived) {
+            $attributes['archived_at'] = now();
+        }
+
+        $this->ticket->update($attributes);
+    }
+
+    #[DataProvider('closedTicketStateProvider')]
+    public function test_comment_store_is_rejected_on_a_closed_ticket(string $status, bool $archived): void
+    {
+        $token = $this->createApiToken($this->user, ['tickets:read', 'tickets:write']);
+        $this->closeTicket($status, $archived);
+
+        $this->apiPost("/api/tickets/{$this->ticket->id}/comments", [
+            'body' => 'کامنت روی تیکت بسته',
+        ], $token)
+            ->assertStatus(422)
+            ->assertJson(['message' => 'Closed tickets cannot be edited.']);
+
+        $this->assertDatabaseMissing('ticket_comments', [
+            'ticket_id' => $this->ticket->id,
+            'body' => 'کامنت روی تیکت بسته',
+        ]);
+    }
+
+    #[DataProvider('closedTicketStateProvider')]
+    public function test_comment_update_is_rejected_on_a_closed_ticket(string $status, bool $archived): void
+    {
+        $token = $this->createApiToken($this->user, ['tickets:read', 'tickets:write']);
+        $comment = TicketComment::create([
+            'ticket_id' => $this->ticket->id,
+            'user_id' => $this->user->id,
+            'body' => 'قبل از بستن',
+        ]);
+
+        $this->closeTicket($status, $archived);
+
+        $this->apiPut("/api/tickets/{$this->ticket->id}/comments/{$comment->id}", [
+            'body' => 'بعد از بستن',
+        ], $token)
+            ->assertStatus(422)
+            ->assertJson(['message' => 'Closed tickets cannot be edited.']);
+
+        $this->assertDatabaseHas('ticket_comments', [
+            'id' => $comment->id,
+            'body' => 'قبل از بستن',
+        ]);
+    }
+
+    #[DataProvider('closedTicketStateProvider')]
+    public function test_comment_destroy_is_rejected_on_a_closed_ticket(string $status, bool $archived): void
+    {
+        $token = $this->createApiToken($this->user, ['tickets:read', 'tickets:write']);
+        $comment = TicketComment::create([
+            'ticket_id' => $this->ticket->id,
+            'user_id' => $this->user->id,
+            'body' => 'حذف روی تیکت بسته',
+        ]);
+
+        $this->closeTicket($status, $archived);
+
+        $this->apiDelete("/api/tickets/{$this->ticket->id}/comments/{$comment->id}", $token)
+            ->assertStatus(422)
+            ->assertJson(['message' => 'Closed tickets cannot be edited.']);
+
+        $this->assertNotSoftDeleted('ticket_comments', ['id' => $comment->id]);
+    }
+
+    #[DataProvider('closedTicketStateProvider')]
+    public function test_comment_reaction_is_rejected_on_a_closed_ticket(string $status, bool $archived): void
+    {
+        $token = $this->createApiToken($this->user, ['tickets:read', 'tickets:write']);
+        $comment = TicketComment::create([
+            'ticket_id' => $this->ticket->id,
+            'user_id' => $this->user->id,
+            'body' => 'واکنش روی تیکت بسته',
+        ]);
+
+        $this->closeTicket($status, $archived);
+
+        $this->apiPost("/api/tickets/{$this->ticket->id}/comments/{$comment->id}/react", [
+            'reaction' => '+1',
+        ], $token)
+            ->assertStatus(422)
+            ->assertJson(['message' => 'Closed tickets cannot be edited.']);
+
+        $this->assertDatabaseMissing('ticket_comment_reactions', [
+            'comment_id' => $comment->id,
+            'user_id' => $this->user->id,
+            'reaction' => '+1',
+        ]);
+    }
+
+    #[DataProvider('closedTicketStateProvider')]
+    public function test_comment_reaction_removal_is_rejected_on_a_closed_ticket(string $status, bool $archived): void
+    {
+        $token = $this->createApiToken($this->user, ['tickets:read', 'tickets:write']);
+        $comment = TicketComment::create([
+            'ticket_id' => $this->ticket->id,
+            'user_id' => $this->user->id,
+            'body' => 'برداشتن واکنش روی تیکت بسته',
+        ]);
+        TicketCommentReaction::create([
+            'comment_id' => $comment->id,
+            'user_id' => $this->user->id,
+            'reaction' => '+1',
+        ]);
+
+        $this->closeTicket($status, $archived);
+
+        $this->forgetGuards();
+        $this->withHeaders([
+            'Authorization' => 'Bearer '.$token,
+            'Accept' => 'application/json',
+            'Content-Type' => 'application/json',
+        ])->deleteJson("/api/tickets/{$this->ticket->id}/comments/{$comment->id}/react", [
+            'reaction' => '+1',
+        ])
+            ->assertStatus(422)
+            ->assertJson(['message' => 'Closed tickets cannot be edited.']);
+
+        $this->assertDatabaseHas('ticket_comment_reactions', [
+            'comment_id' => $comment->id,
+            'user_id' => $this->user->id,
+            'reaction' => '+1',
+        ]);
     }
 }

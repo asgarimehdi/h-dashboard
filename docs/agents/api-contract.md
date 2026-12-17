@@ -104,6 +104,12 @@ Additive pagination convention, owner-approved in #2211 (F03):
   `per_page`, not a silent clamp or fallback. Ticket/Notification responses
   remain `Resource::collection($paginator)` envelopes; Unit/Person keep their
   `{data, links, meta}` shape.
+- #2293 completed the strict `per_page` contract across the remaining list
+  endpoints (`/api/hardware` max 100, `/api/hardware/{hardware}/audits` max 50,
+  `/api/todos` max 100, `/api/hr/personnel` max 100, and
+  `/api/tickets/{ticket}/comments` max 100). Ticket comments, hardware audits
+  and HR personnel now also return the `{data, links, meta}` envelope with
+  `withQueryString()` so links preserve filters and the page window.
 - Notifications' `since` cursor mode is not a page sequence: it keeps
   `{data, meta: {next_since, next_cursor, has_more}}` (no `links`), and
   `per_page` sets the cursor window size. `meta.next_cursor` (the notification
