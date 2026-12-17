@@ -121,7 +121,12 @@
                                             }
                                         },
                                         "expires_at": {
-                                            "type": "null"
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ],
+                                            "format": "date-time",
+                                            "description": "Token expiry as an ISO-8601 UTC timestamp, or null when tokens do not expire."
                                         },
                                         "expires_in": {
                                             "type": [
@@ -469,7 +474,7 @@
                                 "schema": {
                                     "type": "array",
                                     "items": {
-                                        "$ref": "#/components/schemas/Disease"
+                                        "$ref": "#/components/schemas/DiseaseSummary"
                                     }
                                 }
                             }
@@ -2338,7 +2343,7 @@
                         "$ref": "#/components/responses/Forbidden"
                     },
                     "422": {
-                        "$ref": "#/components/responses/ValidationError"
+                        "$ref": "#/components/responses/UnprocessableContent"
                     },
                     "429": {
                         "description": "Too many requests",
@@ -2953,7 +2958,7 @@
                         "$ref": "#/components/responses/Forbidden"
                     },
                     "422": {
-                        "$ref": "#/components/responses/ValidationError"
+                        "$ref": "#/components/responses/UnprocessableContent"
                     },
                     "404": {
                         "$ref": "#/components/responses/NotFound"
@@ -3286,7 +3291,7 @@
                         "$ref": "#/components/responses/Forbidden"
                     },
                     "422": {
-                        "$ref": "#/components/responses/ValidationError"
+                        "$ref": "#/components/responses/UnprocessableContent"
                     },
                     "404": {
                         "$ref": "#/components/responses/NotFound"
@@ -3417,15 +3422,20 @@
                                 "properties": {
                                     "ids": {
                                         "type": "array",
+                                        "description": "Hardware record ids (1-500 distinct ids).",
                                         "items": {
-                                            "type": "string"
+                                            "type": "integer"
                                         },
                                         "minItems": 1,
                                         "maxItems": 500
+                                    },
+                                    "mark": {
+                                        "type": "boolean"
                                     }
                                 },
                                 "required": [
-                                    "ids"
+                                    "ids",
+                                    "mark"
                                 ]
                             }
                         }
@@ -3515,8 +3525,9 @@
                                 "properties": {
                                     "ids": {
                                         "type": "array",
+                                        "description": "Hardware record ids (1-500 distinct ids).",
                                         "items": {
-                                            "type": "string"
+                                            "type": "integer"
                                         },
                                         "minItems": 1,
                                         "maxItems": 500
@@ -4304,7 +4315,7 @@
                         }
                     },
                     "422": {
-                        "$ref": "#/components/responses/ValidationError"
+                        "$ref": "#/components/responses/UnprocessableContent"
                     },
                     "403": {
                         "$ref": "#/components/responses/Forbidden"
@@ -4585,6 +4596,9 @@
                     },
                     "403": {
                         "$ref": "#/components/responses/Forbidden"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationError"
                     }
                 },
                 "x-required-abilities": [
@@ -4672,6 +4686,9 @@
                     },
                     "403": {
                         "$ref": "#/components/responses/Forbidden"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationError"
                     }
                 },
                 "x-required-abilities": [
@@ -5066,8 +5083,7 @@
                                         "data": {
                                             "type": "array",
                                             "items": {
-                                                "type": "object",
-                                                "additionalProperties": {}
+                                                "$ref": "#/components/schemas/PersonSummary"
                                             }
                                         },
                                         "links": {
@@ -5196,7 +5212,7 @@
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/components/schemas/Person"
+                                            "$ref": "#/components/schemas/PersonSummary"
                                         }
                                     },
                                     "required": [
@@ -6324,7 +6340,7 @@
                                         "data": {
                                             "type": "array",
                                             "items": {
-                                                "$ref": "#/components/schemas/Person"
+                                                "$ref": "#/components/schemas/PersonProfile"
                                             }
                                         },
                                         "links": {
@@ -6502,7 +6518,7 @@
                                             "type": "boolean"
                                         },
                                         "data": {
-                                            "$ref": "#/components/schemas/Person"
+                                            "$ref": "#/components/schemas/PersonProfile"
                                         }
                                     },
                                     "required": [
@@ -6579,7 +6595,7 @@
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/components/schemas/Person"
+                                            "$ref": "#/components/schemas/PersonProfile"
                                         }
                                     },
                                     "required": [
@@ -6697,7 +6713,7 @@
                                             "type": "boolean"
                                         },
                                         "data": {
-                                            "$ref": "#/components/schemas/Person"
+                                            "$ref": "#/components/schemas/PersonProfile"
                                         }
                                     },
                                     "required": [
@@ -7029,6 +7045,9 @@
                     },
                     "403": {
                         "$ref": "#/components/responses/Forbidden"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationError"
                     }
                 },
                 "x-required-abilities": [
@@ -7133,6 +7152,9 @@
                     },
                     "403": {
                         "$ref": "#/components/responses/Forbidden"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationError"
                     }
                 },
                 "x-required-abilities": [
@@ -7380,7 +7402,7 @@
                     }
                 },
                 "responses": {
-                    "200": {
+                    "201": {
                         "description": "",
                         "content": {
                             "application/json": {
@@ -7805,7 +7827,7 @@
                         "$ref": "#/components/responses/NotFound"
                     },
                     "422": {
-                        "$ref": "#/components/responses/ValidationError"
+                        "$ref": "#/components/responses/UnprocessableContent"
                     }
                 },
                 "x-required-abilities": [
@@ -7878,6 +7900,9 @@
                     },
                     "404": {
                         "$ref": "#/components/responses/NotFound"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/DomainError"
                     }
                 },
                 "x-required-abilities": [
@@ -8116,7 +8141,7 @@
                         "$ref": "#/components/responses/NotFound"
                     },
                     "422": {
-                        "$ref": "#/components/responses/ValidationError"
+                        "$ref": "#/components/responses/UnprocessableContent"
                     }
                 },
                 "x-required-abilities": [
@@ -8195,6 +8220,9 @@
                     },
                     "404": {
                         "$ref": "#/components/responses/NotFound"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/DomainError"
                     }
                 },
                 "x-required-abilities": [
@@ -8273,6 +8301,9 @@
                     },
                     "404": {
                         "$ref": "#/components/responses/NotFound"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/DomainError"
                     }
                 },
                 "x-required-abilities": [
@@ -8360,7 +8391,7 @@
                         "$ref": "#/components/responses/NotFound"
                     },
                     "422": {
-                        "$ref": "#/components/responses/ValidationError"
+                        "$ref": "#/components/responses/UnprocessableContent"
                     }
                 },
                 "x-required-abilities": [
@@ -8455,7 +8486,7 @@
                         "$ref": "#/components/responses/NotFound"
                     },
                     "422": {
-                        "$ref": "#/components/responses/ValidationError"
+                        "$ref": "#/components/responses/UnprocessableContent"
                     }
                 },
                 "x-required-abilities": [
@@ -8507,7 +8538,7 @@
                     }
                 },
                 "responses": {
-                    "200": {
+                    "201": {
                         "description": "",
                         "content": {
                             "application/json": {
@@ -8546,7 +8577,7 @@
                         "$ref": "#/components/responses/NotFound"
                     },
                     "422": {
-                        "$ref": "#/components/responses/ValidationError"
+                        "$ref": "#/components/responses/UnprocessableContent"
                     }
                 },
                 "x-required-abilities": [
@@ -8876,7 +8907,7 @@
                         }
                     },
                     "422": {
-                        "$ref": "#/components/responses/ValidationError"
+                        "$ref": "#/components/responses/UnprocessableContent"
                     },
                     "403": {
                         "$ref": "#/components/responses/Forbidden"
@@ -9095,7 +9126,7 @@
                         "$ref": "#/components/responses/Forbidden"
                     },
                     "422": {
-                        "$ref": "#/components/responses/ValidationError"
+                        "$ref": "#/components/responses/UnprocessableContent"
                     },
                     "404": {
                         "$ref": "#/components/responses/NotFound"
@@ -9215,7 +9246,7 @@
                         "$ref": "#/components/responses/Forbidden"
                     },
                     "422": {
-                        "$ref": "#/components/responses/ValidationError"
+                        "$ref": "#/components/responses/UnprocessableContent"
                     },
                     "404": {
                         "$ref": "#/components/responses/NotFound"
@@ -9565,7 +9596,7 @@
                         "$ref": "#/components/responses/NotFound"
                     },
                     "422": {
-                        "$ref": "#/components/responses/ValidationError"
+                        "$ref": "#/components/responses/UnprocessableContent"
                     }
                 },
                 "x-required-abilities": [
@@ -9638,7 +9669,7 @@
                         }
                     },
                     "422": {
-                        "$ref": "#/components/responses/ValidationError"
+                        "$ref": "#/components/responses/UnprocessableContent"
                     },
                     "404": {
                         "$ref": "#/components/responses/NotFound"
@@ -10224,7 +10255,7 @@
                         }
                     },
                     "422": {
-                        "$ref": "#/components/responses/ValidationError"
+                        "$ref": "#/components/responses/UnprocessableContent"
                     },
                     "403": {
                         "$ref": "#/components/responses/Forbidden"
@@ -10614,7 +10645,7 @@
                                         "data": {
                                             "type": "array",
                                             "items": {
-                                                "$ref": "#/components/schemas/Unit"
+                                                "$ref": "#/components/schemas/UnitSummary"
                                             }
                                         },
                                         "links": {
@@ -10791,7 +10822,7 @@
                                             "type": "boolean"
                                         },
                                         "data": {
-                                            "$ref": "#/components/schemas/Unit"
+                                            "$ref": "#/components/schemas/UnitSummary"
                                         }
                                     },
                                     "required": [
@@ -10803,7 +10834,7 @@
                         }
                     },
                     "422": {
-                        "$ref": "#/components/responses/ValidationError"
+                        "$ref": "#/components/responses/UnprocessableContent"
                     },
                     "403": {
                         "$ref": "#/components/responses/Forbidden"
@@ -10867,7 +10898,7 @@
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/components/schemas/Unit"
+                                            "$ref": "#/components/schemas/UnitSummary"
                                         }
                                     },
                                     "required": [
@@ -10995,7 +11026,7 @@
                                             "type": "boolean"
                                         },
                                         "data": {
-                                            "$ref": "#/components/schemas/Unit"
+                                            "$ref": "#/components/schemas/UnitSummary"
                                         }
                                     },
                                     "required": [
@@ -11007,7 +11038,7 @@
                         }
                     },
                     "422": {
-                        "$ref": "#/components/responses/ValidationError"
+                        "$ref": "#/components/responses/UnprocessableContent"
                     },
                     "403": {
                         "$ref": "#/components/responses/Forbidden"
@@ -11246,7 +11277,7 @@
                 ],
                 "title": "AttachmentResource"
             },
-            "Disease": {
+            "DiseaseSummary": {
                 "type": "object",
                 "properties": {
                     "id": {
@@ -11257,38 +11288,27 @@
                     },
                     "slug": {
                         "type": "string"
-                    },
-                    "is_active": {
-                        "type": "boolean"
-                    },
-                    "sort": {
-                        "type": "integer"
-                    },
-                    "created_at": {
-                        "type": [
-                            "string",
-                            "null"
-                        ],
-                        "format": "date-time"
-                    },
-                    "updated_at": {
-                        "type": [
-                            "string",
-                            "null"
-                        ],
-                        "format": "date-time"
                     }
                 },
                 "required": [
                     "id",
                     "name_fa",
-                    "slug",
-                    "is_active",
-                    "sort",
-                    "created_at",
-                    "updated_at"
+                    "slug"
                 ],
-                "title": "Disease"
+                "title": "DiseaseSummary"
+            },
+            "DomainError": {
+                "type": "object",
+                "properties": {
+                    "message": {
+                        "type": "string",
+                        "description": "Human-readable error message explaining why the resource state refused the request."
+                    }
+                },
+                "required": [
+                    "message"
+                ],
+                "title": "DomainError"
             },
             "ErrorResponse": {
                 "type": "object",
@@ -11385,7 +11405,7 @@
                 ],
                 "title": "NotificationResource"
             },
-            "Person": {
+            "PersonProfile": {
                 "type": "object",
                 "properties": {
                     "id": {
@@ -11413,21 +11433,16 @@
                         "type": "integer"
                     },
                     "u_id": {
-                        "type": "integer"
+                        "type": [
+                            "integer",
+                            "null"
+                        ]
                     },
-                    "created_at": {
+                    "phone": {
                         "type": [
                             "string",
                             "null"
-                        ],
-                        "format": "date-time"
-                    },
-                    "updated_at": {
-                        "type": [
-                            "string",
-                            "null"
-                        ],
-                        "format": "date-time"
+                        ]
                     },
                     "birth_date": {
                         "type": [
@@ -11446,34 +11461,138 @@
                     "status": {
                         "type": "string"
                     },
-                    "phone": {
+                    "created_at": {
                         "type": [
                             "string",
                             "null"
+                        ],
+                        "format": "date-time"
+                    },
+                    "updated_at": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "format": "date-time"
+                    },
+                    "unit": {
+                        "type": [
+                            "object",
+                            "null"
+                        ],
+                        "properties": {
+                            "id": {
+                                "type": [
+                                    "integer",
+                                    "null"
+                                ]
+                            },
+                            "name": {
+                                "type": [
+                                    "string",
+                                    "null"
+                                ]
+                            }
+                        },
+                        "required": [
+                            "id",
+                            "name"
                         ]
                     },
-                    "f_name_folded": {
+                    "semat": {
                         "type": [
-                            "string",
+                            "object",
                             "null"
+                        ],
+                        "properties": {
+                            "id": {
+                                "type": [
+                                    "integer",
+                                    "null"
+                                ]
+                            },
+                            "name": {
+                                "type": [
+                                    "string",
+                                    "null"
+                                ]
+                            }
+                        },
+                        "required": [
+                            "id",
+                            "name"
                         ]
                     },
-                    "l_name_folded": {
+                    "tahsil": {
                         "type": [
-                            "string",
+                            "object",
                             "null"
+                        ],
+                        "properties": {
+                            "id": {
+                                "type": [
+                                    "integer",
+                                    "null"
+                                ]
+                            },
+                            "name": {
+                                "type": [
+                                    "string",
+                                    "null"
+                                ]
+                            }
+                        },
+                        "required": [
+                            "id",
+                            "name"
                         ]
                     },
-                    "full_name_folded": {
+                    "estekhdam": {
                         "type": [
-                            "string",
+                            "object",
                             "null"
+                        ],
+                        "properties": {
+                            "id": {
+                                "type": [
+                                    "integer",
+                                    "null"
+                                ]
+                            },
+                            "name": {
+                                "type": [
+                                    "string",
+                                    "null"
+                                ]
+                            }
+                        },
+                        "required": [
+                            "id",
+                            "name"
                         ]
                     },
-                    "full_name_rev_folded": {
+                    "radif": {
                         "type": [
-                            "string",
+                            "object",
                             "null"
+                        ],
+                        "properties": {
+                            "id": {
+                                "type": [
+                                    "integer",
+                                    "null"
+                                ]
+                            },
+                            "name": {
+                                "type": [
+                                    "string",
+                                    "null"
+                                ]
+                            }
+                        },
+                        "required": [
+                            "id",
+                            "name"
                         ]
                     }
                 },
@@ -11488,17 +11607,216 @@
                     "r_id",
                     "u_id",
                     "created_at",
-                    "updated_at",
-                    "birth_date",
-                    "hire_date",
-                    "status",
-                    "phone",
-                    "f_name_folded",
-                    "l_name_folded",
-                    "full_name_folded",
-                    "full_name_rev_folded"
+                    "updated_at"
                 ],
-                "title": "Person"
+                "title": "PersonProfile"
+            },
+            "PersonSummary": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "integer"
+                    },
+                    "n_code": {
+                        "type": "string"
+                    },
+                    "f_name": {
+                        "type": "string"
+                    },
+                    "l_name": {
+                        "type": "string"
+                    },
+                    "u_id": {
+                        "type": [
+                            "integer",
+                            "null"
+                        ]
+                    },
+                    "s_id": {
+                        "type": "integer"
+                    },
+                    "t_id": {
+                        "type": "integer"
+                    },
+                    "e_id": {
+                        "type": "integer"
+                    },
+                    "r_id": {
+                        "type": "integer"
+                    },
+                    "status": {
+                        "type": "string"
+                    },
+                    "created_at": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "format": "date-time"
+                    },
+                    "updated_at": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "format": "date-time"
+                    },
+                    "phone": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "birth_date": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "format": "date-time"
+                    },
+                    "hire_date": {
+                        "type": [
+                            "string",
+                            "null"
+                        ],
+                        "format": "date-time"
+                    },
+                    "unit": {
+                        "type": [
+                            "object",
+                            "null"
+                        ],
+                        "properties": {
+                            "id": {
+                                "type": [
+                                    "integer",
+                                    "null"
+                                ]
+                            },
+                            "name": {
+                                "type": [
+                                    "string",
+                                    "null"
+                                ]
+                            }
+                        },
+                        "required": [
+                            "id",
+                            "name"
+                        ]
+                    },
+                    "semat": {
+                        "type": [
+                            "object",
+                            "null"
+                        ],
+                        "properties": {
+                            "id": {
+                                "type": [
+                                    "integer",
+                                    "null"
+                                ]
+                            },
+                            "name": {
+                                "type": [
+                                    "string",
+                                    "null"
+                                ]
+                            }
+                        },
+                        "required": [
+                            "id",
+                            "name"
+                        ]
+                    },
+                    "tahsil": {
+                        "type": [
+                            "object",
+                            "null"
+                        ],
+                        "properties": {
+                            "id": {
+                                "type": [
+                                    "integer",
+                                    "null"
+                                ]
+                            },
+                            "name": {
+                                "type": [
+                                    "string",
+                                    "null"
+                                ]
+                            }
+                        },
+                        "required": [
+                            "id",
+                            "name"
+                        ]
+                    },
+                    "estekhdam": {
+                        "type": [
+                            "object",
+                            "null"
+                        ],
+                        "properties": {
+                            "id": {
+                                "type": [
+                                    "integer",
+                                    "null"
+                                ]
+                            },
+                            "name": {
+                                "type": [
+                                    "string",
+                                    "null"
+                                ]
+                            }
+                        },
+                        "required": [
+                            "id",
+                            "name"
+                        ]
+                    },
+                    "radif": {
+                        "type": [
+                            "object",
+                            "null"
+                        ],
+                        "properties": {
+                            "id": {
+                                "type": [
+                                    "integer",
+                                    "null"
+                                ]
+                            },
+                            "name": {
+                                "type": [
+                                    "string",
+                                    "null"
+                                ]
+                            }
+                        },
+                        "required": [
+                            "id",
+                            "name"
+                        ]
+                    }
+                },
+                "required": [
+                    "id",
+                    "n_code",
+                    "f_name",
+                    "l_name",
+                    "u_id",
+                    "s_id",
+                    "t_id",
+                    "e_id",
+                    "r_id",
+                    "status",
+                    "created_at",
+                    "updated_at"
+                ],
+                "title": "PersonSummary"
             },
             "TaskActivityResource": {
                 "type": "object",
@@ -12054,7 +12372,7 @@
                 ],
                 "title": "TodoResource"
             },
-            "Unit": {
+            "UnitSummary": {
                 "type": "object",
                 "properties": {
                     "id": {
@@ -12125,32 +12443,87 @@
                         ],
                         "format": "date-time"
                     },
-                    "geom": {},
-                    "name_folded": {
+                    "unitType": {
                         "type": [
-                            "string",
+                            "object",
                             "null"
+                        ],
+                        "properties": {
+                            "id": {
+                                "type": [
+                                    "integer",
+                                    "null"
+                                ]
+                            },
+                            "name": {
+                                "type": [
+                                    "string",
+                                    "null"
+                                ]
+                            }
+                        },
+                        "required": [
+                            "id",
+                            "name"
+                        ]
+                    },
+                    "region": {
+                        "type": [
+                            "object",
+                            "null"
+                        ],
+                        "properties": {
+                            "id": {
+                                "type": [
+                                    "integer",
+                                    "null"
+                                ]
+                            },
+                            "name": {
+                                "type": [
+                                    "string",
+                                    "null"
+                                ]
+                            }
+                        },
+                        "required": [
+                            "id",
+                            "name"
+                        ]
+                    },
+                    "parent": {
+                        "type": [
+                            "object",
+                            "null"
+                        ],
+                        "properties": {
+                            "id": {
+                                "type": [
+                                    "integer",
+                                    "null"
+                                ]
+                            },
+                            "name": {
+                                "type": [
+                                    "string",
+                                    "null"
+                                ]
+                            }
+                        },
+                        "required": [
+                            "id",
+                            "name"
                         ]
                     }
                 },
                 "required": [
                     "id",
-                    "region_id",
-                    "parent_id",
                     "name",
                     "unit_type_id",
-                    "lat",
-                    "lng",
-                    "description",
-                    "boundary_id",
-                    "is_active",
-                    "can_receive_tickets",
                     "created_at",
-                    "updated_at",
-                    "geom",
-                    "name_folded"
+                    "updated_at"
                 ],
-                "title": "Unit"
+                "title": "UnitSummary"
             },
             "User": {
                 "type": "object",
@@ -12323,6 +12696,33 @@
                     "application/json": {
                         "schema": {
                             "$ref": "#/components/schemas/ValidationError"
+                        }
+                    }
+                }
+            },
+            "DomainError": {
+                "description": "Domain state conflict \u2014 the request was valid but the resource state refused it (closed ticket, stale audit, missing relation, \u2026). The body is `{message}` only: there is no `errors` map.",
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "$ref": "#/components/schemas/DomainError"
+                        }
+                    }
+                }
+            },
+            "UnprocessableContent": {
+                "description": "Unprocessable \u2014 either field validation failed (`errors` map present) or the resource state refused the request (`message` only). Check for `errors` before branching on field messages.",
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "anyOf": [
+                                {
+                                    "$ref": "#/components/schemas/ValidationError"
+                                },
+                                {
+                                    "$ref": "#/components/schemas/DomainError"
+                                }
+                            ]
                         }
                     }
                 }

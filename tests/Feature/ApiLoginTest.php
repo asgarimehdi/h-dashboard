@@ -71,6 +71,46 @@ class ApiLoginTest extends TestCase
         );
     }
 
+    /**
+     * #2325 P1-1: the login body must match the committed OpenAPI schema —
+     * in particular `expires_at` is a nullable ISO-8601 string, never
+     * null-only.
+     */
+    public function test_login_response_shape_matches_the_documented_contract(): void
+    {
+        $this->freezeTime();
+        config(['sanctum.expiration' => 1440]);
+
+        ['user' => $user] = $this->createUserWithUnit();
+
+        $body = $this->postJson('/api/login', [
+            'n_code' => $user->n_code,
+            'password' => 'password',
+        ])->assertOk()->json();
+
+        $spec = json_decode(
+            (string) file_get_contents(base_path('docs/api/openapi.json')),
+            true,
+            flags: JSON_THROW_ON_ERROR,
+        );
+        $schema = $spec['paths']['/login']['post']['responses']['200']['content']['application/json']['schema'];
+
+        $this->assertEqualsCanonicalizing($schema['required'], array_keys($body));
+        $this->assertIsString($body['token']);
+        $this->assertNotSame('', $body['token']);
+        $this->assertIsArray($body['abilities']);
+        foreach ($body['abilities'] as $ability) {
+            $this->assertIsString($ability);
+        }
+        $this->assertIsString($body['expires_at']);
+        $this->assertMatchesRegularExpression(
+            '/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/',
+            $body['expires_at'],
+        );
+        $this->assertIsInt($body['expires_in']);
+        $this->assertSame(['string', 'null'], $schema['properties']['expires_at']['type']);
+    }
+
     public function test_login_returns_null_expiry_when_expiration_is_zero(): void
     {
         $this->freezeTime();

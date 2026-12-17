@@ -2,6 +2,8 @@
 
 namespace Tests\Feature;
 
+use App\Http\Controllers\Api\PersonController;
+use App\Http\Controllers\Api\UnitController;
 use Dedoc\Scramble\SecurityDocumentation\MiddlewareAuthSecurityStrategy;
 use Illuminate\Support\Str;
 use Tests\TestCase;
@@ -247,10 +249,13 @@ class OpenApiSpecTest extends TestCase
             }
 
             if (($operation['requestBody'] ?? null) !== null) {
-                $this->assertSame(
-                    '#/components/responses/ValidationError',
+                $this->assertContains(
                     $operation['responses']['422']['$ref'] ?? null,
-                    "{$label} must document the 422 validation envelope.",
+                    [
+                        '#/components/responses/ValidationError',
+                        '#/components/responses/UnprocessableContent',
+                    ],
+                    "{$label} must document the 422 envelope.",
                 );
             }
         }
@@ -282,12 +287,21 @@ class OpenApiSpecTest extends TestCase
 
     public function test_login_abilities_are_documented_as_a_string_array(): void
     {
-        $abilities = $this->paths()['/login']['post']['responses']['200']['content']['application/json']['schema']['properties']['abilities'] ?? null;
+        $schema = $this->paths()['/login']['post']['responses']['200']['content']['application/json']['schema'] ?? null;
+        $abilities = $schema['properties']['abilities'] ?? null;
 
         $this->assertIsArray($abilities);
         $this->assertSame('array', $abilities['type'] ?? null);
         $this->assertSame('string', $abilities['items']['type'] ?? null);
         $this->assertArrayNotHasKey('prefixItems', $abilities, 'The abilities are per-user, not a fixed tuple.');
+
+        // #2325: runtime returns an ISO-8601 string or null (never null-only).
+        $expiresAt = $schema['properties']['expires_at'] ?? null;
+        $this->assertIsArray($expiresAt);
+        $this->assertSame(['string', 'null'], $expiresAt['type'] ?? null, 'expires_at must be a nullable date-time string.');
+        $this->assertSame('date-time', $expiresAt['format'] ?? null);
+        $this->assertContains('expires_at', $schema['required'] ?? []);
+        $this->assertSame(['integer', 'null'], $schema['properties']['expires_in']['type'] ?? null);
     }
 
     public function test_bearer_authentication_is_the_security_scheme(): void
@@ -348,9 +362,9 @@ class OpenApiSpecTest extends TestCase
             $this->assertSame($put['requestBody'] ?? null, $patch['requestBody'] ?? null);
             $this->assertSame($put['tags'] ?? null, $patch['tags'] ?? null);
             $this->assertSame(
-                '#/components/responses/ValidationError',
-                $patch['responses']['422']['$ref'] ?? null,
-                "{$path} PATCH must keep the 422 validation envelope.",
+                $put['responses']['422'] ?? null,
+                $patch['responses']['422'] ?? null,
+                "{$path} PATCH must keep the PUT 422 envelope.",
             );
         }
     }
@@ -672,7 +686,13 @@ class OpenApiSpecTest extends TestCase
                         "{$label} must document the closed-ticket 422 messages.",
                     );
                 } else {
-                    $this->assertSame('#/components/responses/ValidationError', $responses['422']['$ref'] ?? null, "{$label} must document 422.");
+                    // #2325: comment writes can also refuse on domain state
+                    // (missing/closed ticket), so both 422 variants apply.
+                    $this->assertSame(
+                        '#/components/responses/UnprocessableContent',
+                        $responses['422']['$ref'] ?? null,
+                        "{$label} must document both 422 variants.",
+                    );
                 }
             }
         }
@@ -681,6 +701,264 @@ class OpenApiSpecTest extends TestCase
         $this->assertArrayHasKey('422', $paths['/tickets/{ticket}/comments/{comment}']['put']['responses'] ?? []);
         $this->assertArrayHasKey('422', $paths['/tickets/{ticket}/comments/{comment}/react']['post']['responses'] ?? []);
         $this->assertArrayHasKey('422', $paths['/tickets/{ticket}/comments/{comment}/react']['delete']['responses'] ?? []);
+    }
+
+    /**
+     * #2325 P1-2: bulk-mark requires `mark: boolean` and both bulk ops take
+     * integer ids (the StrictInteger second validation block is invisible to
+     * Scramble, which inferred `string[]`).
+     */
+    public function test_bulk_operations_document_integer_ids_and_required_mark(): void
+    {
+        $paths = $this->paths();
+
+        $mark = $paths['/hardware/bulk-mark']['post']['requestBody']['content']['application/json']['schema'] ?? null;
+        $this->assertIsArray($mark);
+        $this->assertSame('integer', $mark['properties']['ids']['items']['type'] ?? null, 'bulk-mark ids must be integers.');
+        $this->assertSame(1, $mark['properties']['ids']['minItems'] ?? null);
+        $this->assertSame(500, $mark['properties']['ids']['maxItems'] ?? null);
+        $this->assertSame('boolean', $mark['properties']['mark']['type'] ?? null, 'bulk-mark mark must be a boolean.');
+        $this->assertContains('ids', $mark['required'] ?? []);
+        $this->assertContains('mark', $mark['required'] ?? [], 'bulk-mark mark must be required.');
+
+        $delete = $paths['/hardware/bulk-delete']['post']['requestBody']['content']['application/json']['schema'] ?? null;
+        $this->assertIsArray($delete);
+        $this->assertSame('integer', $delete['properties']['ids']['items']['type'] ?? null, 'bulk-delete ids must be integers.');
+        $this->assertContains('ids', $delete['required'] ?? []);
+        $this->assertArrayNotHasKey('mark', $delete['properties'] ?? []);
+    }
+
+    /**
+     * #2325 P1-3: every create endpoint returns 201 and must document only 201
+     * (the two ticket creates used to document 200).
+     */
+    public function test_create_endpoints_document_201_and_not_200(): void
+    {
+        $creates = [
+            ['post', '/tickets'],
+            ['post', '/tickets/{ticket}/attachments'],
+            ['post', '/hardware'],
+            ['post', '/persons'],
+            ['post', '/todos'],
+            ['post', '/units'],
+            ['post', '/tickets/{ticket}/comments'],
+        ];
+
+        foreach ($creates as [$method, $path]) {
+            $responses = $this->paths()[$path][$method]['responses'] ?? [];
+            $label = strtoupper($method).' '.$path;
+
+            $this->assertArrayHasKey('201', $responses, "{$label} must document 201.");
+            $this->assertArrayNotHasKey('200', $responses, "{$label} must not document 200.");
+        }
+    }
+
+    /**
+     * #2325 P1-4: projected schemas must match the controller allowlists
+     * instead of the raw Eloquent model (folded columns, geom, PII).
+     */
+    public function test_projected_schemas_match_the_controller_allowlists(): void
+    {
+        $schemas = $this->spec()['components']['schemas'] ?? [];
+        $paths = $this->paths();
+
+        foreach (['Disease', 'Person', 'Unit'] as $raw) {
+            $this->assertArrayNotHasKey($raw, $schemas, "Raw model schema {$raw} must not remain.");
+        }
+
+        $disease = $schemas['DiseaseSummary'] ?? null;
+        $this->assertIsArray($disease);
+        $this->assertEqualsCanonicalizing(['id', 'name_fa', 'slug'], array_keys($disease['properties'] ?? []));
+        $this->assertEqualsCanonicalizing(['id', 'name_fa', 'slug'], $disease['required'] ?? []);
+
+        $relations = ['unit', 'semat', 'tahsil', 'estekhdam', 'radif'];
+        $personProfile = $schemas['PersonProfile'] ?? null;
+        $this->assertIsArray($personProfile);
+        $profileProperties = array_keys($personProfile['properties'] ?? []);
+        $this->assertEqualsCanonicalizing(
+            PersonController::PERSON_COLUMNS,
+            array_values(array_diff($profileProperties, $relations)),
+            'PersonProfile must match PERSON_COLUMNS (plus relations).',
+        );
+        foreach (['f_name_folded', 'l_name_folded', 'full_name_folded', 'full_name_rev_folded'] as $folded) {
+            $this->assertArrayNotHasKey($folded, $personProfile['properties'] ?? []);
+        }
+        foreach (['phone', 'birth_date', 'hire_date', 'status'] as $optional) {
+            $this->assertArrayNotHasKey($optional, $personProfile['required'] ?? [], "{$optional} must stay optional on store().");
+        }
+        $this->assertSame(['integer', 'null'], $personProfile['properties']['u_id']['type'] ?? null);
+        $this->assertEqualsCanonicalizing(['id', 'n_code', 'f_name', 'l_name', 't_id', 'e_id', 's_id', 'r_id', 'u_id', 'created_at', 'updated_at'], $personProfile['required'] ?? []);
+
+        $hrSummary = ['id', 'n_code', 'f_name', 'l_name', 'u_id', 's_id', 't_id', 'e_id', 'r_id', 'status', 'created_at', 'updated_at'];
+        $hrPii = ['phone', 'birth_date', 'hire_date'];
+        $personSummary = $schemas['PersonSummary'] ?? null;
+        $this->assertIsArray($personSummary);
+        $summaryProperties = array_keys($personSummary['properties'] ?? []);
+        $this->assertEqualsCanonicalizing(
+            array_merge($hrSummary, $hrPii),
+            array_values(array_diff($summaryProperties, $relations)),
+            'PersonSummary must match HR summary + conditional PII columns.',
+        );
+        foreach ($hrPii as $pii) {
+            $this->assertArrayNotHasKey($pii, $personSummary['required'] ?? [], "{$pii} must be optional when the caller lacks PII permission.");
+        }
+        $this->assertSame(['integer', 'null'], $personSummary['properties']['u_id']['type'] ?? null);
+
+        $unitRelations = ['unitType', 'region', 'parent'];
+        $unitSummary = $schemas['UnitSummary'] ?? null;
+        $this->assertIsArray($unitSummary);
+        $unitProperties = array_keys($unitSummary['properties'] ?? []);
+        $this->assertEqualsCanonicalizing(
+            UnitController::UNIT_COLUMNS,
+            array_values(array_diff($unitProperties, $unitRelations)),
+            'UnitSummary must match UNIT_COLUMNS (plus relations).',
+        );
+        $this->assertArrayNotHasKey('geom', $unitSummary['properties'] ?? []);
+        $this->assertArrayNotHasKey('name_folded', $unitSummary['properties'] ?? []);
+        foreach (['boundary_id', 'is_active', 'can_receive_tickets'] as $optional) {
+            $this->assertArrayNotHasKey($optional, $unitSummary['required'] ?? [], "{$optional} must stay optional on store().");
+        }
+        foreach ($unitRelations as $relation) {
+            $this->assertArrayHasKey($relation, $unitSummary['properties'] ?? [], "UnitSummary must declare the {$relation} relation.");
+        }
+
+        $this->assertSame('#/components/schemas/DiseaseSummary', $paths['/gis/diseases']['get']['responses']['200']['content']['application/json']['schema']['items']['$ref'] ?? null);
+
+        $this->assertSame('#/components/schemas/PersonSummary', $paths['/hr/personnel']['get']['responses']['200']['content']['application/json']['schema']['properties']['data']['items']['$ref'] ?? null);
+        $this->assertSame('#/components/schemas/PersonSummary', $paths['/hr/personnel/{n_code}']['get']['responses']['200']['content']['application/json']['schema']['properties']['data']['$ref'] ?? null);
+
+        $this->assertSame('#/components/schemas/PersonProfile', $paths['/persons']['get']['responses']['200']['content']['application/json']['schema']['properties']['data']['items']['$ref'] ?? null);
+        $this->assertSame('#/components/schemas/PersonProfile', $paths['/persons']['post']['responses']['201']['content']['application/json']['schema']['properties']['data']['$ref'] ?? null);
+        $this->assertSame('#/components/schemas/PersonProfile', $paths['/persons/{person}']['get']['responses']['200']['content']['application/json']['schema']['properties']['data']['$ref'] ?? null);
+        $this->assertSame('#/components/schemas/PersonProfile', $paths['/persons/{person}']['put']['responses']['200']['content']['application/json']['schema']['properties']['data']['$ref'] ?? null);
+
+        $this->assertSame('#/components/schemas/UnitSummary', $paths['/units']['get']['responses']['200']['content']['application/json']['schema']['properties']['data']['items']['$ref'] ?? null);
+        $this->assertSame('#/components/schemas/UnitSummary', $paths['/units']['post']['responses']['201']['content']['application/json']['schema']['properties']['data']['$ref'] ?? null);
+        $this->assertSame('#/components/schemas/UnitSummary', $paths['/units/{unit}']['get']['responses']['200']['content']['application/json']['schema']['properties']['data']['$ref'] ?? null);
+        $this->assertSame('#/components/schemas/UnitSummary', $paths['/units/{unit}']['put']['responses']['200']['content']['application/json']['schema']['properties']['data']['$ref'] ?? null);
+    }
+
+    /**
+     * #2325 P1-5: 422 has two variants — ValidationError (requires `errors`)
+     * and DomainError (`{message}` only). Domain-capable operations are wired
+     * explicitly, including the previously undocumented ones.
+     */
+    public function test_domain_422_operations_use_the_explicit_error_variants(): void
+    {
+        $spec = $this->spec();
+        $schemas = $spec['components']['schemas'] ?? [];
+        $responses = $spec['components']['responses'] ?? [];
+        $paths = $this->paths();
+
+        $this->assertSame(['message'], $schemas['DomainError']['required'] ?? null);
+        $this->assertArrayNotHasKey('errors', $schemas['DomainError']['properties'] ?? []);
+
+        $anyOf = $responses['UnprocessableContent']['content']['application/json']['schema']['anyOf'] ?? null;
+        $this->assertIsArray($anyOf);
+        $this->assertEqualsCanonicalizing(
+            ['#/components/schemas/ValidationError', '#/components/schemas/DomainError'],
+            array_column($anyOf, '$ref'),
+        );
+
+        $mixed = [
+            ['post', '/hardware'],
+            ['put', '/hardware/{hardware}'],
+            ['patch', '/hardware/{hardware}'],
+            ['post', '/hardware/{hardware}/audits/{audit}/rollback'],
+            ['post', '/tickets/{ticket}/attachments'],
+            ['put', '/tickets/{ticket}'],
+            ['post', '/tickets/{ticket}/assign'],
+            ['post', '/tickets/{ticket}/reject'],
+            ['post', '/tickets/{ticket}/forward'],
+            ['post', '/tickets/{ticket}/comments'],
+            ['put', '/tickets/{ticket}/comments/{comment}'],
+            ['patch', '/tickets/{ticket}/comments/{comment}'],
+            ['post', '/tickets/{ticket}/comments/{comment}/react'],
+            ['delete', '/tickets/{ticket}/comments/{comment}/react'],
+            ['post', '/units'],
+            ['put', '/units/{unit}'],
+            ['put', '/todos/{todo}'],
+        ];
+
+        foreach ($mixed as [$method, $path]) {
+            $this->assertSame(
+                '#/components/responses/UnprocessableContent',
+                $paths[$path][$method]['responses']['422']['$ref'] ?? null,
+                strtoupper($method).' '.$path.' must document both 422 variants.',
+            );
+        }
+
+        $domainOnly = [
+            ['post', '/tickets/{ticket}/accept'],
+            ['post', '/tickets/{ticket}/complete'],
+            ['delete', '/tickets/{ticket}'],
+        ];
+
+        foreach ($domainOnly as [$method, $path]) {
+            $this->assertSame(
+                '#/components/responses/DomainError',
+                $paths[$path][$method]['responses']['422']['$ref'] ?? null,
+                strtoupper($method).' '.$path.' must document the domain 422 envelope.',
+            );
+        }
+
+        $inlineMessageOnly = [
+            ['post', '/hardware/audits/{audit}/restore-record'],
+            ['delete', '/persons/{person}'],
+            ['delete', '/units/{unit}'],
+            ['post', '/todos/{todo}/toggle-complete'],
+            ['delete', '/tickets/{ticket}/comments/{comment}'],
+        ];
+
+        foreach ($inlineMessageOnly as [$method, $path]) {
+            $label = strtoupper($method).' '.$path;
+            $response = $paths[$path][$method]['responses']['422'] ?? null;
+            $this->assertIsArray($response, "{$label} must document 422.");
+            $this->assertArrayNotHasKey('$ref', $response, "{$label} keeps its inferred message-only schema.");
+            $schema = $response['content']['application/json']['schema'] ?? [];
+            $this->assertTrue(
+                $this->isMessageOnlySchema($schema),
+                "{$label} 422 must be message-only (no required errors map).",
+            );
+        }
+
+        // Previously missing 422s: domain transitions and query-window GETs.
+        $this->assertSame('#/components/responses/DomainError', $paths['/tickets/{ticket}/accept']['post']['responses']['422']['$ref'] ?? null);
+        $this->assertSame('#/components/responses/DomainError', $paths['/tickets/{ticket}/complete']['post']['responses']['422']['$ref'] ?? null);
+        $this->assertSame('#/components/responses/DomainError', $paths['/tickets/{ticket}']['delete']['responses']['422']['$ref'] ?? null);
+
+        foreach (['/hr/analytics/headcount-trend', '/hr/analytics/vacancy-trend', '/reports/todos', '/reports/tickets'] as $path) {
+            $this->assertSame(
+                '#/components/responses/ValidationError',
+                $paths[$path]['get']['responses']['422']['$ref'] ?? null,
+                "GET {$path} must document the query validation 422.",
+            );
+        }
+
+        // Validation-only operations stay on ValidationError.
+        $this->assertSame('#/components/responses/ValidationError', $paths['/tickets']['post']['responses']['422']['$ref'] ?? null);
+        $this->assertSame('#/components/responses/ValidationError', $paths['/hardware/bulk-mark']['post']['responses']['422']['$ref'] ?? null);
+        $this->assertSame('#/components/responses/ValidationError', $paths['/persons']['post']['responses']['422']['$ref'] ?? null);
+    }
+
+    /**
+     * @param  array<string, mixed>  $schema
+     */
+    private function isMessageOnlySchema(array $schema): bool
+    {
+        if (isset($schema['anyOf']) && is_array($schema['anyOf'])) {
+            foreach ($schema['anyOf'] as $item) {
+                if (! is_array($item) || ! $this->isMessageOnlySchema($item)) {
+                    return false;
+                }
+            }
+
+            return $schema['anyOf'] !== [];
+        }
+
+        return isset($schema['properties']['message'])
+            && ! isset($schema['properties']['errors'])
+            && ! in_array('errors', $schema['required'] ?? [], true);
     }
 
     public function test_the_document_contains_no_example_values(): void
