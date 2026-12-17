@@ -161,9 +161,10 @@ abstract class AbstractImportPipeline
             $this->loadExistingRecords($dataByRow);
 
             // #2311: a confirm may only apply when every record the preview
-            // diff was computed against is still identical. The rows are
-            // locked in id order first, so no concurrent write can slip in
-            // between this check and the flush below.
+            // diff was computed against is still identical. Matching keys are
+            // serialized first, then the matching state is re-read under that
+            // lock, and only then are the matched rows locked FOR UPDATE and
+            // compared with the preview snapshot.
             if ($this->optimisticSnapshots !== null && $this->selectedActions !== []) {
                 $this->verifyOptimisticSnapshots($dataByRow);
             }
@@ -374,8 +375,11 @@ abstract class AbstractImportPipeline
      * every table whose match key has no unique index the confirm takes a
      * transaction-scoped `SHARE ROW EXCLUSIVE` lock: INSERT/UPDATE/DELETE all
      * take `ROW EXCLUSIVE`, which conflicts with it, so no writer — importer,
-     * form, API — can create or change a matching row between the fresh
-     * lookup and the flush.
+     * form, API, `HardwareWriteService`, audit rollback/restore, or unit
+     * management — can create or change a matching row between the fresh
+     * lookup and the flush. Writers do not need to opt in to a lock protocol
+     * for that to hold; every DML statement on the table conflicts with this
+     * table lock.
      *
      * This is deliberately stronger than an advisory lock on the normalized
      * keys: advisory locks only serialize writers that take the same lock, and
