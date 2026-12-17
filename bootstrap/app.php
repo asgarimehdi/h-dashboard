@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\ReadinessController;
 use App\Http\Middleware\NoStoreApiResponses;
 use App\Http\Middleware\NoStoreAuthenticatedResponses;
 use App\Http\Middleware\RequestId;
@@ -8,6 +9,7 @@ use App\Http\Middleware\SecurityHeaders;
 use App\Http\Middleware\ValidateSessionEpoch;
 use App\Http\Middleware\ValidateUnitContext;
 use App\Jobs\SyncZabbixJob;
+use App\Support\ApiError;
 use App\Support\CacheHeaders;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
@@ -17,6 +19,7 @@ use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Middleware\SubstituteBindings;
 use Illuminate\Session\Middleware\AuthenticateSession;
+use Illuminate\Support\Facades\Route;
 use Laravel\Sanctum\Http\Middleware\CheckAbilities;
 use Laravel\Sanctum\Http\Middleware\CheckForAnyAbility;
 use Sentry\Laravel\Integration;
@@ -32,6 +35,12 @@ return Application::configure(basePath: dirname(__DIR__))
         api: __DIR__.'/../routes/api.php',
         commands: __DIR__.'/../routes/console.php',
         health: '/up',
+        then: function () {
+            // Issue #2276: readiness is deliberately outside the `web`
+            // middleware group — a probe must not depend on session/cookie
+            // storage to report that Redis is down.
+            Route::get('/ready', ReadinessController::class)->name('health.ready');
+        },
     )
     ->withSchedule(function (Schedule $schedule) {
         // Issue #864: the schedule used to live in App\Console\Kernel, which
@@ -231,7 +240,14 @@ return Application::configure(basePath: dirname(__DIR__))
 
         // Custom handling for NotFoundHttpException to return clean 404 responses
         $exceptions->render(function (NotFoundHttpException $e, $request) {
-            if ($request->is('api/*') || $request->expectsJson()) {
+            if ($request->is('api/*')) {
+                // #2287: every API 404 carries the same body so an out-of-scope
+                // read cannot be told apart from a missing record — never leak
+                // the exception message or class here, not even in debug.
+                return ApiError::notFound();
+            }
+
+            if ($request->expectsJson()) {
                 // In debug mode, return the full exception details
                 if (config('app.debug')) {
                     return response()->json([
@@ -249,7 +265,12 @@ return Application::configure(basePath: dirname(__DIR__))
 
         // Custom handling for ModelNotFoundException (route model binding 404s)
         $exceptions->render(function (ModelNotFoundException $e, $request) {
-            if ($request->is('api/*') || $request->expectsJson()) {
+            if ($request->is('api/*')) {
+                // #2287: same generic body as NotFoundHttpException above.
+                return ApiError::notFound();
+            }
+
+            if ($request->expectsJson()) {
                 // In debug mode, return the full exception details
                 if (config('app.debug')) {
                     return response()->json([

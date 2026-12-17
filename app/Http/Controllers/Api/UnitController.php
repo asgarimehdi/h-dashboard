@@ -13,6 +13,7 @@ use App\Rules\StrictInteger;
 use App\Services\AccessService;
 use App\Services\UnitDeletionService;
 use App\Services\UnitReparentService;
+use App\Support\ApiError;
 use App\Support\RegionScope;
 use App\Support\RootUnitPrivilege;
 use Dedoc\Scramble\Attributes\QueryParameter;
@@ -94,9 +95,9 @@ class UnitController extends Controller
     {
         $ids = $request->accessibleIds();
 
-        // Read path: out-of-scope is a 404 (API audit).
+        // Read path: out-of-scope is a generic 404 (#2287).
         if (! in_array($unit->id, $ids)) {
-            return response()->json(['message' => 'Unit not accessible.'], 404);
+            return ApiError::notFound();
         }
 
         $data = Unit::query()

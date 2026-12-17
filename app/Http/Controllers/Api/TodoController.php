@@ -8,6 +8,7 @@ use App\Http\Requests\UnitScopedRequest;
 use App\Http\Resources\TodoResource;
 use App\Models\Todo;
 use App\Rules\StrictInteger;
+use App\Support\ApiError;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -122,9 +123,9 @@ class TodoController extends Controller
 
     public function show(UnitScopedRequest $request, Todo $todo): JsonResponse
     {
-        // Read path: out-of-scope is a 404 (API audit).
+        // Read path: out-of-scope is a generic 404 (#2287).
         if (! $this->isTodoAccessible($request, $todo)) {
-            return response()->json(['message' => 'Unauthorized.'], 404);
+            return ApiError::notFound();
         }
 
         return response()->json([

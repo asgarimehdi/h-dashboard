@@ -180,6 +180,113 @@ test('#1607: a non-admin cannot rename a role to admin', function () {
     expect($role->fresh()->name)->toBe('operator');
 });
 
+/*
+ * ---------------------------------------------------------------------------
+ * Issue #2317 — a permission name is a reserved ROLE name too
+ * ---------------------------------------------------------------------------
+ * API gates use `role_or_permission:<name>`, so a role named like a permission
+ * passes the gate without holding that permission. The reserved set is read
+ * from the `permissions` table, never a hard-coded list.
+ */
+test('#2317: a non-admin cannot create a role named like a permission', function () {
+    $this->user->givePermissionTo('manage_roles');
+
+    Livewire::actingAs($this->user)
+        ->test('roles/index')
+        ->set('name', 'organization')
+        ->set('label', 'سازمان جعلی')
+        ->set('permissions', ['manage_roles'])
+        ->call('createRole')
+        ->assertForbidden();
+
+    expect(Role::where('name', 'organization')->exists())->toBeFalse();
+});
+
+test('#2317: a non-admin cannot rename its own role to a permission name', function () {
+    // No permission change: only the reserved NAME must refuse the write.
+    $this->user->givePermissionTo('manage_roles');
+    $role = Role::create(['name' => 'operator', 'label' => 'اپراتور']);
+    $role->syncPermissions(['manage_roles']);
+    $this->user->assignRole($role);
+
+    Livewire::actingAs($this->user)
+        ->test('roles/index')
+        ->call('editRole', $role->id)
+        ->set('name', 'organization')
+        ->call('updateRole')
+        ->assertForbidden();
+
+    expect($role->fresh()->name)->toBe('operator');
+    expect($role->fresh()->permissions->pluck('name')->all())->toBe(['manage_roles']);
+});
+
+test('#2317: a non-admin cannot rename a role to the map gate name', function () {
+    $this->user->givePermissionTo('manage_roles');
+    $role = Role::create(['name' => 'operator', 'label' => 'اپراتور']);
+    $role->syncPermissions(['manage_roles']);
+    $this->user->assignRole($role);
+
+    Livewire::actingAs($this->user)
+        ->test('roles/index')
+        ->call('editRole', $role->id)
+        ->set('name', 'map')
+        ->call('updateRole')
+        ->assertForbidden();
+
+    expect($role->fresh()->name)->toBe('operator');
+});
+
+test('#2317: the reservation is independent of the alpha_num role-name rule', function () {
+    // `manage_hardware` cannot pass `alpha_num:ascii`, but createRole() calls
+    // the guard BEFORE validation — the reservation must still refuse it.
+    $this->user->givePermissionTo('manage_roles');
+
+    Livewire::actingAs($this->user)
+        ->test('roles/index')
+        ->set('name', 'manage_hardware')
+        ->set('label', 'سخت‌افزار جعلی')
+        ->set('permissions', ['manage_roles'])
+        ->call('createRole')
+        ->assertForbidden();
+
+    expect(Role::where('name', 'manage_hardware')->exists())->toBeFalse();
+});
+
+test('#2317: a legacy role already named like a permission stays editable', function () {
+    // The reservation applies to a rename, not to the unchanged name, so
+    // pre-existing data is not locked out of permission/label edits.
+    $this->user->givePermissionTo('manage_roles');
+    $role = Role::create(['name' => 'organization', 'label' => 'سازمان قدیمی']);
+    $role->syncPermissions(['manage_roles']);
+    $this->user->assignRole($role);
+
+    Livewire::actingAs($this->user)
+        ->test('roles/index')
+        ->call('editRole', $role->id)
+        ->set('label', 'سازمان ویرایش‌شده')
+        ->call('updateRole')
+        ->assertHasNoErrors();
+
+    expect($role->fresh()->name)->toBe('organization');
+    expect($role->fresh()->label)->toBe('سازمان ویرایش‌شده');
+});
+
+test('#2317: an admin-role holder can still create a role named like a permission', function () {
+    // The admin exemption is preserved, exactly like the `admin` name.
+    $this->user->givePermissionTo('manage_roles');
+    $this->user->assignRole('admin');
+
+    Livewire::actingAs($this->user)
+        ->test('roles/index')
+        ->set('name', 'organization')
+        ->set('label', 'سازمان')
+        ->set('permissions', ['manage_roles'])
+        ->call('createRole')
+        ->assertHasNoErrors();
+
+    expect(Role::where('name', 'organization')->exists())->toBeTrue();
+});
+
 test('#1607: an admin-role holder can create, rename and delete a role', function () {
     // The bypass is on the ROLE, not the permission: the seeded `admin` role
     // does not carry `manage_roles`, so both are granted here.

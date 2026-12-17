@@ -59,6 +59,11 @@
 - [contracts/tests/laravel-fixture-adapter-implementation-plan-v1.md](contracts/tests/laravel-fixture-adapter-implementation-plan-v1.md)
 - [contracts/tests/runner/README.md](contracts/tests/runner/README.md)
 
+## عملیات (operations)
+
+- [operations/monitoring.md](operations/monitoring.md) — آمادگی (`/ready`)، هشدارها و فعال‌سازی Sentry
+- [راهنمای بک‌آپ، کپی off-host و تمرین بازیابی](operations/backup-restore-drill.md)
+
 ## تصمیم‌های معماری (ADR)
 
 - [adr/0001-architecture-overview.md](adr/0001-architecture-overview.md)
@@ -86,11 +91,8 @@
 ## استقرار (deployment)
 
 - [راهنمای TLS/443 و پایش انقضای گواهی](deployment/tls-443.md)
+- [runbooks/deployment-and-rollback.md](runbooks/deployment-and-rollback.md) — استقرار، snapshot پیش از migration، maintenance، rollback کد و داده، چک‌لیست پس از استقرار و معیارهای توقف
 
 ## API
 
 - [OpenAPI](api/openapi.json)
-
-## عملیات (operations)
-
-- [راهنمای بک‌آپ، کپی off-host و تمرین بازیابی](operations/backup-restore-drill.md)

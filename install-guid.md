@@ -174,6 +174,11 @@ ZABBIX_URL=http://127.0.0.1:8443/api_jsonrpc.php
 ZABBIX_TOKEN=...
 ZABBIX_OUT_ITEM_ID=...    # Zabbix itemid — outbound interface
 ZABBIX_IN_ITEM_ID=...     # Zabbix itemid — inbound interface
+
+SENTRY_LARAVEL_DSN=       # empty = disabled; activation in §14
+MONITORING_FAILED_JOBS_THRESHOLD=1
+MONITORING_CERT_WARN_DAYS=21
+
 # ── Map gateway (#2194) ──
 # One host and scheme for tiles, routing and geocoding; each service adds its
 # own gateway port and path prefix. Change MAP_SERVER_SCHEME to https once.
@@ -511,6 +516,8 @@ maintenance, archives, daily reports, Zabbix sync:
 curl -I http://localhost/            # expect 302 -> /login (auth guard)
 curl -I http://localhost/login       # expect 200
 curl -I http://localhost/build/manifest.json   # expect 200
+curl -fsS -H 'Accept: application/json' http://localhost/up      # liveness (boot check)
+curl -fsS http://localhost/ready     # readiness (DB, Redis, queue) — see §14
 tail -f storage/logs/laravel-*.log  # daily-rotated log; watch for errors while you log in via browser
 df -h /home/dashboard/h-dashboard/storage  # log retention must keep this from filling up
 systemctl status nginx php8.5-fpm h-dashboard-queue h-dashboard-queue-maintenance h-dashboard-queue-reports
@@ -686,6 +693,36 @@ default (§6), and a deployment left on `true` leaks stack traces on every error
   deployment's ops log: the reason, the owner, and the date you will re-run
   13.1–13.3 — then re-run them at each release. Leaving it undated is the
   failure this section exists to prevent.
+
+---
+
+## 14. Readiness, monitoring and Sentry
+
+`/up` is only a liveness/boot check. Add `/ready` to the load balancer or
+uptime checker — it checks PostgreSQL, Redis and the queue connection and
+returns 503 without leaking error details when a dependency is down:
+
+```bash
+curl -fsS http://127.0.0.1/ready
+# {"status":"ok","checks":{"database":true,"redis":true,"queue":true}}
+```
+
+Alert thresholds for failed jobs, disk usage and certificate expiry are
+configured in `config/monitoring.php` and its `MONITORING_*` env keys (for
+example `MONITORING_FAILED_JOBS_THRESHOLD`, `MONITORING_DISK_WARN_PERCENT`,
+`MONITORING_CERT_WARN_DAYS`). The env template ships safe defaults; set
+`MONITORING_CERT_ENABLED=true` and `MONITORING_CERT_HOST` after TLS is in place.
+The full alert queries, cron guidance and `send_default_pii` notes are in
+[docs/operations/monitoring.md](docs/operations/monitoring.md).
+
+Sentry is installed but off by default (`SENTRY_LARAVEL_DSN` empty, so no
+external traffic). To enable it, set the DSN in `.env`, keep
+`send_default_pii` false, rebuild cached config and send a probe event:
+
+```bash
+php artisan config:clear && php artisan optimize
+php artisan sentry:test
+```
 
 ---
 
