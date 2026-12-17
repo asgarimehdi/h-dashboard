@@ -357,12 +357,27 @@ class HardwareAuditController extends Controller
         }
 
         $format = strtolower($format);
-        $filename = "hardware-{$hardware->pc_name}-audits-".now()->format('Ymd-His');
+        // #2282: `pc_name` is user-controlled and Symfony's Content-Disposition
+        // builder rejects `/`, `\` and `%` (500). Sanitize it before it reaches
+        // the filename; an all-unsafe name falls back to a stable identifier.
+        $pcName = $this->safeFilenameSegment((string) $hardware->pc_name) ?: "hardware-{$hardware->id}";
+        $filename = "hardware-{$pcName}-audits-".now()->format('Ymd-His');
 
         return Excel::download(
             new HardwareAuditsExport($query, csv: $format === 'csv'),
             "{$filename}.{$format}"
         );
+    }
+
+    /**
+     * Keep Unicode letters/digits/marks plus simple filename punctuation and
+     * replace every other run with a single dash.
+     */
+    private function safeFilenameSegment(string $value): string
+    {
+        $sanitized = preg_replace('/[^\p{L}\p{M}\p{N}._ -]+/u', '-', $value) ?? '';
+
+        return trim($sanitized, ".- \t\n\r\0\x0B");
     }
 
     /**
