@@ -14,11 +14,15 @@ uses(TestCase::class, RefreshDatabase::class);
  * against a hand-written list — the graph is built from information_schema so
  * later alter-migrations cannot drift away from it.
  */
-test('registry holds exactly the 32 business tables', function () {
+test('registry holds exactly the 37 backed up tables', function () {
     $tables = app(TableRegistry::class)->tables();
 
-    expect($tables)->toHaveCount(32);
-    expect($tables)->toContain('users', 'persons', 'units', 'tickets');
+    expect($tables)->toHaveCount(37);
+    expect($tables)->toContain(
+        'users', 'persons', 'units', 'tickets',
+        // Spatie authorization contract (#2270)
+        'permissions', 'roles', 'model_has_permissions', 'model_has_roles', 'role_has_permissions',
+    );
 });
 
 test('registry excludes the table that only exists in the issue body', function () {
@@ -28,17 +32,14 @@ test('registry excludes the table that only exists in the issue body', function 
     expect(app(TableRegistry::class)->tables())->not->toContain('hardware_histories');
 });
 
-test('registry excludes system spatie and postgis tables', function () {
+test('registry excludes system and postgis tables', function () {
     $tables = app(TableRegistry::class)->tables();
 
     $forbidden = [
         // system tables
         'cache', 'cache_locks', 'sessions', 'jobs', 'job_batches',
         'failed_jobs', 'password_reset_tokens', 'personal_access_tokens',
-        'migrations',
-        // Spatie permission tables
-        'permissions', 'roles', 'model_has_permissions', 'model_has_roles',
-        'role_has_permissions',
+        'migrations', 'backup_runs', 'import_runs',
         // PostGIS / ledger
         'spatial_ref_sys', 'geometry_columns', 'geography_columns',
     ];
@@ -46,6 +47,17 @@ test('registry excludes system spatie and postgis tables', function () {
     foreach ($forbidden as $table) {
         expect($tables)->not->toContain($table);
     }
+});
+
+test('every spatie authorization table has its runtime primary key metadata', function () {
+    $registry = app(TableRegistry::class);
+
+    expect($registry->primaryKey('permissions'))->toBe(['id']);
+    expect($registry->primaryKey('roles'))->toBe(['id']);
+    expect($registry->primaryKey('model_has_permissions'))->toBe(['permission_id', 'model_id', 'model_type']);
+    expect($registry->primaryKey('model_has_roles'))->toBe(['role_id', 'model_id', 'model_type']);
+    expect($registry->primaryKey('role_has_permissions'))->toBe(['permission_id', 'role_id']);
+    expect($registry->primaryKey('users'))->toBe(['id']);
 });
 
 test('every registered table exists in the live database', function () {
@@ -85,7 +97,7 @@ test('foreign key graph only relates registered tables', function () {
 test('topological order puts parents before children', function () {
     $order = app(TableRegistry::class)->topologicalOrder();
 
-    expect($order)->toHaveCount(32);
+    expect($order)->toHaveCount(37);
 
     $position = fn (string $table) => array_search($table, $order, true);
 
@@ -94,4 +106,8 @@ test('topological order puts parents before children', function () {
     expect($position('persons'))->toBeLessThan($position('users'));
     expect($position('tickets'))->toBeLessThan($position('attachments'));
     expect($position('ticket_comments'))->toBeLessThan($position('ticket_comment_reactions'));
+    expect($position('permissions'))->toBeLessThan($position('model_has_permissions'));
+    expect($position('roles'))->toBeLessThan($position('model_has_roles'));
+    expect($position('permissions'))->toBeLessThan($position('role_has_permissions'));
+    expect($position('roles'))->toBeLessThan($position('role_has_permissions'));
 });

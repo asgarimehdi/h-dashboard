@@ -365,6 +365,8 @@ class OpenApiSpecTest extends TestCase
             '/hr/analytics/vacancy-trend' => ['months', 12],
             '/reports/todos' => ['days', 30],
             '/reports/tickets' => ['days', 30],
+            '/tickets/{ticket}/comments' => ['per_page', 20],
+            '/todos' => ['per_page', 15],
         ];
 
         foreach ($expected as $path => [$name, $default]) {
@@ -382,6 +384,64 @@ class OpenApiSpecTest extends TestCase
             $this->assertSame('integer', $parameter['schema']['type'] ?? null, "{$path} `{$name}` must be an integer.");
             $this->assertSame($default, $parameter['schema']['default'] ?? null, "{$path} `{$name}` must document its default.");
         }
+    }
+
+    public function test_ticket_write_fk_ids_are_documented_as_integers(): void
+    {
+        $paths = $this->paths();
+
+        // #2281: `StrictInteger` rejects JSON booleans without weakening the
+        // `integer` API contract; Scramble cannot infer a type from the custom
+        // rule, so these request schemas must stay explicitly integer.
+        $store = $paths['/tickets']['post']['requestBody']['content']['multipart/form-data']['schema'] ?? null;
+        $this->assertIsArray($store);
+        $this->assertSame('integer', $store['properties']['unit_id']['type'] ?? null, 'POST /tickets unit_id must be an integer.');
+        $this->assertContains('unit_id', $store['required'] ?? [], 'POST /tickets unit_id must stay required.');
+
+        $assign = $paths['/tickets/{ticket}/assign']['post']['requestBody']['content']['application/json']['schema'] ?? null;
+        $this->assertIsArray($assign);
+        $this->assertSame('integer', $assign['properties']['assignee_id']['type'] ?? null, 'POST /tickets/{ticket}/assign assignee_id must be an integer.');
+
+        $forward = $paths['/tickets/{ticket}/forward']['post']['requestBody']['content']['application/json']['schema'] ?? null;
+        $this->assertIsArray($forward);
+        $this->assertSame('integer', $forward['properties']['unit_id']['type'] ?? null, 'POST /tickets/{ticket}/forward unit_id must be an integer.');
+        $this->assertContains('unit_id', $forward['required'] ?? [], 'POST /tickets/{ticket}/forward unit_id must stay required.');
+    }
+
+    public function test_ticket_actor_schema_matches_runtime_types(): void
+    {
+        $schema = $this->spec()['components']['schemas']['TicketActorResource'] ?? null;
+
+        $this->assertIsArray($schema);
+        $properties = $schema['properties'] ?? [];
+
+        $this->assertSame('integer', $properties['id']['type'] ?? null, 'TicketActorResource.id is an int at runtime.');
+        $this->assertSame('string', $properties['n_code']['type'] ?? null);
+        $this->assertSame(['string', 'null'], $properties['name']['type'] ?? null);
+        $this->assertSame('boolean', $properties['is_active']['type'] ?? null);
+        $this->assertSame(['id', 'n_code', 'name', 'is_active'], $schema['required'] ?? null);
+    }
+
+    public function test_every_per_page_query_parameter_is_an_integer_with_a_default(): void
+    {
+        $seen = 0;
+
+        foreach ($this->operations() as [$method, $path, $operation]) {
+            foreach ($operation['parameters'] ?? [] as $parameter) {
+                if (! is_array($parameter) || ($parameter['in'] ?? null) !== 'query' || ($parameter['name'] ?? null) !== 'per_page') {
+                    continue;
+                }
+
+                $seen++;
+                $label = strtoupper($method).' '.$path;
+
+                $this->assertSame('integer', $parameter['schema']['type'] ?? null, "{$label} `per_page` must be an integer.");
+                $this->assertIsInt($parameter['schema']['default'] ?? null, "{$label} `per_page` must document its default.");
+                $this->assertNotSame('', $parameter['description'] ?? '', "{$label} `per_page` needs a description.");
+            }
+        }
+
+        $this->assertGreaterThan(0, $seen, 'No `per_page` query parameter was found in the OpenAPI document.');
     }
 
     public function test_authentication_operations_are_tagged(): void
@@ -557,6 +617,70 @@ class OpenApiSpecTest extends TestCase
         }
 
         $this->assertSame(count($ids), count(array_unique($ids)), 'operationId values must be unique.');
+    }
+
+    /**
+     * #2305: locking the comment write paths behind DB::transaction made
+     * Scramble emit bogus success schemas (a stray string 200, `anyOf` with
+     * an error array, or `data` nullable). Pin the concrete success envelopes
+     * and the 403/404/422 error responses the controller can actually return.
+     */
+    public function test_comment_write_operations_document_concrete_success_and_error_responses(): void
+    {
+        $paths = $this->paths();
+
+        $success = [
+            ['post', '/tickets/{ticket}/comments', '201', null],
+            ['put', '/tickets/{ticket}/comments/{comment}', '200', null],
+            ['patch', '/tickets/{ticket}/comments/{comment}', '200', null],
+            ['post', '/tickets/{ticket}/comments/{comment}/react', '200', '#/components/schemas/TicketCommentReaction'],
+            ['delete', '/tickets/{ticket}/comments/{comment}/react', '200', null],
+            ['delete', '/tickets/{ticket}/comments/{comment}', '200', null],
+        ];
+
+        foreach ($success as [$method, $path, $status, $dataRef]) {
+            $label = strtoupper($method).' '.$path;
+            $responses = $paths[$path][$method]['responses'] ?? [];
+
+            $schema = $responses[$status]['content']['application/json']['schema'] ?? null;
+            $this->assertIsArray($schema, "{$label} must document a {$status} JSON schema.");
+            $this->assertSame('object', $schema['type'] ?? null, "{$label} {$status} must be an object envelope.");
+            $this->assertArrayNotHasKey('anyOf', $schema, "{$label} {$status} must not be a union schema.");
+
+            if ($status === '201') {
+                $this->assertArrayNotHasKey('200', $responses, "{$label} must not emit a stray 200 response.");
+            }
+
+            if ($dataRef !== null) {
+                $this->assertSame(
+                    $dataRef,
+                    $schema['properties']['data']['$ref'] ?? null,
+                    "{$label} {$status}.data must point at the concrete resource.",
+                );
+            }
+
+            $this->assertSame('#/components/responses/Forbidden', $responses['403']['$ref'] ?? null, "{$label} must document 403.");
+            $this->assertSame('#/components/responses/NotFound', $responses['404']['$ref'] ?? null, "{$label} must document 404.");
+
+            if (isset($responses['422'])) {
+                if ($method === 'delete' && $path === '/tickets/{ticket}/comments/{comment}') {
+                    // #2284: deleting a comment on a closed ticket is a domain
+                    // 422 (`{message}` enum), not a field validation error.
+                    $this->assertSame(
+                        ['Ticket no longer exists.', 'Closed tickets cannot be edited.'],
+                        $responses['422']['content']['application/json']['schema']['properties']['message']['enum'] ?? null,
+                        "{$label} must document the closed-ticket 422 messages.",
+                    );
+                } else {
+                    $this->assertSame('#/components/responses/ValidationError', $responses['422']['$ref'] ?? null, "{$label} must document 422.");
+                }
+            }
+        }
+
+        $this->assertArrayHasKey('422', $paths['/tickets/{ticket}/comments']['post']['responses'] ?? []);
+        $this->assertArrayHasKey('422', $paths['/tickets/{ticket}/comments/{comment}']['put']['responses'] ?? []);
+        $this->assertArrayHasKey('422', $paths['/tickets/{ticket}/comments/{comment}/react']['post']['responses'] ?? []);
+        $this->assertArrayHasKey('422', $paths['/tickets/{ticket}/comments/{comment}/react']['delete']['responses'] ?? []);
     }
 
     public function test_the_document_contains_no_example_values(): void

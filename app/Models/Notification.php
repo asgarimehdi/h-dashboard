@@ -10,6 +10,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
 /**
@@ -56,9 +57,15 @@ class Notification extends Model
         // explicitly, and the bell component and NotificationService bump
         // their own query-builder paths.
         $bump = function (): void {
-            $cache = app(CacheInvalidationServiceInterface::class);
-            $cache->increment('notifications');
-            $cache->increment('tools_stats');
+            // #2305: notification writes are frequently part of a domain
+            // transaction (comment + notifications are one atomic unit), and
+            // the contract publishes notifications after commit. Defer the
+            // cache round-trips so a rollback never bumps the bell version.
+            DB::afterCommit(function (): void {
+                $cache = app(CacheInvalidationServiceInterface::class);
+                $cache->increment('notifications');
+                $cache->increment('tools_stats');
+            });
         };
 
         static::created($bump);

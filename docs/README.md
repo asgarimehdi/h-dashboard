@@ -62,6 +62,7 @@
 ## عملیات (operations)
 
 - [operations/monitoring.md](operations/monitoring.md) — آمادگی (`/ready`)، هشدارها و فعال‌سازی Sentry
+- [راهنمای بک‌آپ، کپی off-host و تمرین بازیابی](operations/backup-restore-drill.md)
 
 ## تصمیم‌های معماری (ADR)
 

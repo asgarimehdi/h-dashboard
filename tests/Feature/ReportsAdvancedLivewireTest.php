@@ -140,12 +140,14 @@ class ReportsAdvancedLivewireTest extends TestCase
             'title' => 'کار تکمیل‌شده گزارش پیشرفته',
             'unit_id' => $unit->id,
             'start_at' => now()->subDay(),
+            'end_at' => now()->addDay(),
         ]);
         Todo::factory()->create([
             'title' => 'کار ناتمام گزارش پیشرفته',
             'unit_id' => $unit->id,
             'is_completed' => false,
             'start_at' => now()->subDay(),
+            'end_at' => now()->addDay(),
         ]);
 
         $component = Livewire::test('reports.advanced')
@@ -180,6 +182,7 @@ class ReportsAdvancedLivewireTest extends TestCase
             'title' => 'کار تکمیل‌شده گزارش پیشرفته',
             'unit_id' => $unit->id,
             'start_at' => now()->subDay(),
+            'end_at' => now()->addDay(),
         ]);
 
         $component = Livewire::test('reports.advanced')

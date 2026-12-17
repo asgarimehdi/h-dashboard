@@ -10,11 +10,14 @@ use RuntimeException;
  *
  * Two facts live here:
  *
- * 1. WHICH tables are in scope — exactly the 32 business tables. System
- *    tables (`cache`, `sessions`, `jobs`, …), the Spatie permission tables
- *    and the PostGIS ledger are NOT in it. The issue body's list of 33 tables
- *    is wrong: `hardware_histories` is dropped by the migrate-to-audits
- *    migration and does not exist on a database migrated to the current tip.
+ * 1. WHICH tables are in scope — every business table plus the Spatie
+ *    role/permission tables (37 total). System tables (`cache`, `sessions`,
+ *    `jobs`, …), API tokens (`personal_access_tokens`) and the PostGIS ledger
+ *    are NOT in it. The issue #1375 body's list of 33 tables is wrong:
+ *    `hardware_histories` is dropped by the migrate-to-audits migration and
+ *    does not exist on a database migrated to the current tip. Issue #2270
+ *    adds the five Spatie tables after the audit found that a restore lost
+ *    every role/permission grant.
  *
  * 2. HOW they depend on each other — the FK graph is read from
  *    `information_schema` at RUNTIME, never parsed out of the migrations:
@@ -26,7 +29,12 @@ use RuntimeException;
 class TableRegistry
 {
     /**
-     * The 32 business tables, in a stable declaration order.
+     * The 37 backed-up tables, in a stable declaration order.
+     *
+     * The Spatie tables are part of the business backup since #2270: roles,
+     * permissions and their pivots are the source of truth for authorization
+     * and must return with the rows they describe. Composite primary keys
+     * are read from `information_schema` at runtime.
      *
      * @var list<string>
      */
@@ -43,11 +51,16 @@ class TableRegistry
         'hardware_audits',
         'hardwares',
         'maintenance_schedules',
+        'model_has_permissions',
+        'model_has_roles',
         'notifications',
+        'permissions',
         'patients',
         'persons',
         'radifs',
         'regions',
+        'role_has_permissions',
+        'roles',
         'semats',
         'tahsils',
         'task_activities',
@@ -90,6 +103,13 @@ class TableRegistry
      * @var array<string, list<string>>
      */
     private array $columns = [];
+
+    /**
+     * Primary-key columns per table, in key order, cached per instance.
+     *
+     * @var array<string, list<string>>
+     */
+    private array $primaryKeys = [];
 
     /**
      * The tables a backup may contain.
@@ -270,8 +290,47 @@ class TableRegistry
     }
 
     /**
+     * The primary-key columns of a table, in key order.
+     *
+     * Not every backed-up table has an `id`: the Spatie pivots
+     * (`model_has_permissions`, `model_has_roles`, `role_has_permissions`)
+     * have composite primary keys. Export, validation and restore all read
+     * the key from here instead of assuming `id`.
+     *
+     * @return list<string>
+     */
+    public function primaryKey(string $table): array
+    {
+        if (isset($this->primaryKeys[$table])) {
+            return $this->primaryKeys[$table];
+        }
+
+        $rows = DB::select(
+            'SELECT kcu.column_name'
+            .' FROM information_schema.table_constraints tc'
+            .' JOIN information_schema.key_column_usage kcu'
+            .' ON tc.constraint_catalog = kcu.constraint_catalog'
+            .' AND tc.constraint_schema = kcu.constraint_schema'
+            .' AND tc.constraint_name = kcu.constraint_name'
+            .' AND tc.table_catalog = kcu.table_catalog'
+            .' AND tc.table_schema = kcu.table_schema'
+            .' AND tc.table_name = kcu.table_name'
+            .' WHERE tc.table_schema = current_schema()'
+            .' AND tc.table_name = ?'
+            .' AND tc.constraint_type = \'PRIMARY KEY\''
+            .' ORDER BY kcu.ordinal_position',
+            [$table]
+        );
+
+        return $this->primaryKeys[$table] = array_map(
+            fn ($row): string => (string) $row->column_name,
+            $rows
+        );
+    }
+
+    /**
      * Every FK edge of the current schema, including the ones whose child or
-     * parent is outside the registry (the Spatie permission tables).
+     * parent is outside the registry.
      *
      * @return list<ForeignKey>
      */
@@ -287,11 +346,20 @@ class TableRegistry
             .' rc.delete_rule AS on_delete'
             .' FROM information_schema.table_constraints tc'
             .' JOIN information_schema.key_column_usage kcu'
-            .' ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema'
+            .' ON tc.constraint_catalog = kcu.constraint_catalog'
+            .' AND tc.constraint_schema = kcu.constraint_schema'
+            .' AND tc.constraint_name = kcu.constraint_name'
+            .' AND tc.table_catalog = kcu.table_catalog'
+            .' AND tc.table_schema = kcu.table_schema'
+            .' AND tc.table_name = kcu.table_name'
             .' JOIN information_schema.constraint_column_usage ccu'
-            .' ON ccu.constraint_name = tc.constraint_name AND ccu.table_schema = tc.table_schema'
+            .' ON ccu.constraint_catalog = tc.constraint_catalog'
+            .' AND ccu.constraint_schema = tc.constraint_schema'
+            .' AND ccu.constraint_name = tc.constraint_name'
             .' JOIN information_schema.referential_constraints rc'
-            .' ON rc.constraint_name = tc.constraint_name AND rc.constraint_schema = tc.table_schema'
+            .' ON rc.constraint_catalog = tc.constraint_catalog'
+            .' AND rc.constraint_schema = tc.constraint_schema'
+            .' AND rc.constraint_name = tc.constraint_name'
             .' WHERE tc.constraint_type = \'FOREIGN KEY\' AND tc.table_schema = current_schema()'
             .' ORDER BY tc.table_name, kcu.column_name'
         );

@@ -3,13 +3,17 @@
 namespace App\Services\Backup;
 
 use App\Support\Backup\ApplicationVersion;
+use App\Support\Backup\ArchiveAttachments;
 use App\Support\Backup\BackupArchive;
 use App\Support\Backup\TableRegistry;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 use JsonException;
 use RuntimeException;
+use Throwable;
 use ZipArchive;
 
 /**
@@ -17,7 +21,9 @@ use ZipArchive;
  *
  * A backup is a `.zip` holding one JSON document per table. The JSON is the
  * plain row array — every column, including `id` and `deleted_at`, because a
- * backup that quietly drops the soft-deleted rows is not a backup.
+ * backup that quietly drops the soft-deleted rows is not a backup. Attachment
+ * files referenced by the rows live under the reserved `files/` namespace
+ * (issue #2270), so the archive is self-contained.
  *
  * The whole read happens inside ONE transaction at REPEATABLE READ
  * (expert correction C8): a full backup that read the tables one by one
@@ -32,6 +38,11 @@ use ZipArchive;
  * successfully or not — and the archive itself is built as `.part` and only
  * renamed into place once `ZipArchive::close()` succeeded, so neither a
  * staged file nor a half-written archive is ever left behind.
+ *
+ * After a local archive is complete, it is copied to the configured off-host
+ * filesystem disk (issue #2270) when `backup.offhost.disk` is set. The copy
+ * is automatic and a failure is surfaced as an export failure instead of
+ * being silently ignored.
  */
 class BackupService
 {
@@ -57,9 +68,13 @@ class BackupService
     /**
      * Back up one table.
      *
+     * `$bestEffortOffHost` lets the manual download path keep serving the
+     * completed local archive when the optional off-host copy fails; the
+     * scheduled path keeps failing loudly instead.
+     *
      * @throws InvalidArgumentException when the table is not part of the registry.
      */
-    public function exportTable(string $table): BackupArchive
+    public function exportTable(string $table, bool $bestEffortOffHost = false): BackupArchive
     {
         if (! $this->registry->isRegistered($table)) {
             throw new InvalidArgumentException("جدول «{$table}» در رجیستری بک‌آپ نیست.");
@@ -69,17 +84,23 @@ class BackupService
         $directory = $this->backupDirectory();
         $temp = $directory.'/'.$filename.'.'.$table.'.json.part';
         $rows = 0;
+        $attachments = [];
 
         try {
-            $this->inSnapshot(function () use ($table, $temp, &$rows): void {
+            $this->inSnapshot(function () use ($table, $temp, &$rows, &$attachments): void {
                 $rows = $this->streamTable($table, $temp);
+
+                if ($table === 'attachments') {
+                    $attachments = $this->attachmentFiles();
+                }
             });
 
             $manifestTables = [['table' => $table, 'rows' => $rows]];
 
             // A one-table archive stays a PER-TABLE archive: it carries no
             // manifest, so the reader does not mistake it for a full backup.
-            $path = $this->writeArchive($directory, $filename, [$table.'.json' => $temp]);
+            $path = $this->writeArchive($directory, $filename, [$table.'.json' => $temp], null, $attachments);
+            $this->copyToOffHostOrReport($path, $filename, $bestEffortOffHost);
 
             return new BackupArchive($path, $filename, $manifestTables);
         } finally {
@@ -94,8 +115,12 @@ class BackupService
      * (issue #2056) while the manual download path keeps `backupPath()` — the
      * staged files and the finished archive live together, so neither path can
      * see the other's leftovers.
+     *
+     * `$bestEffortOffHost` is passed by the manual download path only: a
+     * temporary off-host outage must not block the admin from downloading the
+     * completed local archive.
      */
-    public function exportAll(?string $directory = null): BackupArchive
+    public function exportAll(?string $directory = null, bool $bestEffortOffHost = false): BackupArchive
     {
         $tables = $this->registry->tables();
         $filename = $this->archiveFilename('backup-full');
@@ -105,17 +130,26 @@ class BackupService
         $files = [];
         /** @var list<array{table: string, rows: int}> $manifestTables */
         $manifestTables = [];
+        /** @var array<string, string> $attachments entry name => source file */
+        $attachments = [];
 
         try {
-            $this->inSnapshot(function () use ($tables, $directory, $filename, &$files, &$manifestTables): void {
+            $this->inSnapshot(function () use ($tables, $directory, $filename, &$files, &$manifestTables, &$attachments): void {
                 foreach ($tables as $table) {
                     $temp = $directory.'/'.$filename.'.'.$table.'.json.part';
                     $files[$table.'.json'] = $temp;
                     $manifestTables[] = ['table' => $table, 'rows' => $this->streamTable($table, $temp)];
                 }
+
+                // Inside the same snapshot as the `attachments` rows: the
+                // file set belongs to the rows the archive carries.
+                if (in_array('attachments', $tables, true)) {
+                    $attachments = $this->attachmentFiles();
+                }
             });
 
-            $path = $this->writeArchive($directory, $filename, $files, $this->manifest($manifestTables));
+            $path = $this->writeArchive($directory, $filename, $files, $this->manifest($manifestTables), $attachments);
+            $this->copyToOffHostOrReport($path, $filename, $bestEffortOffHost);
 
             return new BackupArchive($path, $filename, $manifestTables);
         } finally {
@@ -148,8 +182,10 @@ class BackupService
     /**
      * Write one table to a staged JSON file, one row at a time.
      *
-     * `chunkById()` imposes `ORDER BY id`, so the rows are written in id
-     * order instead of the unspecified heap order of a plain `get()`.
+     * Rows are ordered by the table's primary key — a single `id` for most
+     * tables, a composite tuple for the Spatie pivots (issue #2270) — and
+     * read in keyset pages of {@see CHUNK_SIZE} rows. Keyset paging keeps the
+     * memory bounded without assuming every table has an `id` column.
      *
      * The selected columns come from the registry, which excludes generated
      * columns: they are derived data and PostgreSQL rejects an explicit value
@@ -166,21 +202,71 @@ class BackupService
         }
 
         $columns = $this->registry->columns($table);
+        $keys = $this->registry->primaryKey($table);
         $rows = 0;
+
+        if ($keys === []) {
+            fclose($handle);
+
+            // A missing table has no columns either: let the database raise
+            // its own QueryException instead of masking it with the no-key
+            // refusal below (the export-failure path records database errors).
+            if ($columns === []) {
+                DB::table($table)->limit(1)->get();
+            }
+
+            throw new RuntimeException("جدول «{$table}» کلید اصلی ندارد و بک‌آپ آن ممکن نیست.");
+        }
 
         try {
             $this->writeTo($handle, '[');
 
-            DB::table($table)->select($columns)->chunkById(self::CHUNK_SIZE, function ($chunk) use ($handle, &$rows): void {
+            $last = null;
+
+            do {
+                $query = DB::table($table)->select($columns);
+
+                if ($last !== null) {
+                    $query->where(function ($query) use ($keys, $last): void {
+                        $count = count($keys);
+
+                        for ($index = 0; $index < $count; $index++) {
+                            $method = $index === 0 ? 'where' : 'orWhere';
+
+                            $query->{$method}(function ($nested) use ($keys, $last, $index): void {
+                                for ($earlier = 0; $earlier < $index; $earlier++) {
+                                    $nested->where($keys[$earlier], '=', $last[$keys[$earlier]]);
+                                }
+
+                                $nested->where($keys[$index], '>', $last[$keys[$index]]);
+                            });
+                        }
+                    });
+                }
+
+                foreach ($keys as $key) {
+                    $query->orderBy($key);
+                }
+
+                $chunk = $query->limit(self::CHUNK_SIZE)->get();
+
                 foreach ($chunk as $row) {
                     if ($rows > 0) {
                         $this->writeTo($handle, ',');
                     }
 
-                    $this->writeTo($handle, $this->encode($this->normalizeRow($row)));
+                    $values = $this->normalizeRow($row);
+                    $this->writeTo($handle, $this->encode($values));
                     $rows++;
+
+                    $last = [];
+                    foreach ($keys as $key) {
+                        $last[$key] = $values[$key] ?? null;
+                    }
                 }
-            });
+
+                $more = $chunk->count() === self::CHUNK_SIZE;
+            } while ($more);
 
             $this->writeTo($handle, ']');
         } finally {
@@ -188,6 +274,59 @@ class BackupService
         }
 
         return $rows;
+    }
+
+    /**
+     * Every existing attachment file referenced by the current `attachments`
+     * rows, keyed by its reserved archive entry name (issue #2270).
+     *
+     * Missing or unsafe files are skipped: an orphan row must not make the
+     * whole backup fail, and a path that escapes the private disk root must
+     * never be read. Called inside the export's snapshot transaction.
+     *
+     * @return array<string, string> archive entry name => absolute file path
+     */
+    private function attachmentFiles(): array
+    {
+        $entries = [];
+        $disk = Storage::disk('local');
+        $root = realpath($disk->path(''));
+
+        if ($root === false) {
+            return [];
+        }
+
+        $root = rtrim($root, DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR;
+
+        DB::table('attachments')
+            ->select(['id', 'file_path'])
+            ->orderBy('id')
+            ->chunkById(self::CHUNK_SIZE, function ($rows) use (&$entries, $disk, $root): void {
+                foreach ($rows as $row) {
+                    $values = $this->normalizeRow($row);
+                    $relative = ArchiveAttachments::fromDatabasePath($values['file_path'] ?? null);
+
+                    if ($relative === null) {
+                        continue;
+                    }
+
+                    $entry = ArchiveAttachments::entryName($relative);
+
+                    if (isset($entries[$entry])) {
+                        continue;
+                    }
+
+                    $real = realpath($disk->path($relative));
+
+                    if ($real === false || ! is_file($real) || ! str_starts_with($real, $root)) {
+                        continue;
+                    }
+
+                    $entries[$entry] = $real;
+                }
+            });
+
+        return $entries;
     }
 
     /**
@@ -565,9 +704,15 @@ class BackupService
      * per-table backup (the reader treats a manifest as the full-backup mark).
      *
      * @param  array<string, string>  $files  entry name => staged file path
+     * @param  array<string, string>  $attachments  archive entry name => source attachment file
      */
-    private function writeArchive(string $directory, string $filename, array $files, ?string $manifest = null): string
-    {
+    private function writeArchive(
+        string $directory,
+        string $filename,
+        array $files,
+        ?string $manifest = null,
+        array $attachments = [],
+    ): string {
         $path = $directory.'/'.$filename;
         $partial = $path.'.part';
 
@@ -584,6 +729,12 @@ class BackupService
                 }
             }
 
+            foreach ($attachments as $name => $file) {
+                if (! is_file($file) || $zip->addFile($file, $name) !== true) {
+                    throw new RuntimeException("فایل پیوست بک‌آپ به آرشیو اضافه نشد: {$file}");
+                }
+            }
+
             if ($manifest !== null && $zip->addFromString('manifest.json', $manifest) !== true) {
                 throw new RuntimeException("مانیفست بک‌آپ به آرشیو اضافه نشد: {$path}");
             }
@@ -591,12 +742,12 @@ class BackupService
             if ($zip->close() !== true) {
                 throw new RuntimeException("فایل بک‌آپ بسته نشد: {$path}");
             }
-        } catch (\Throwable $exception) {
+        } catch (Throwable $exception) {
             // Close the zip object BEFORE dropping the file: its destructor
             // would otherwise write the half-built archive back to disk.
             try {
                 $zip->close();
-            } catch (\Throwable) {
+            } catch (Throwable) {
                 // Nothing left to flush.
             }
 
@@ -612,6 +763,77 @@ class BackupService
         }
 
         return $path;
+    }
+
+    /**
+     * Copy to the off-host disk, or log and continue on the manual-download
+     * path.
+     *
+     * The local archive is already complete when this runs, so an unavailable
+     * off-host disk must not turn an admin's manual download into a 500 (and
+     * leave the archive orphaned). `backup:create` keeps the strict behaviour
+     * and records a failed run.
+     */
+    private function copyToOffHostOrReport(string $archivePath, string $filename, bool $bestEffort): void
+    {
+        try {
+            $this->copyToOffHost($archivePath, $filename);
+        } catch (Throwable $exception) {
+            if (! $bestEffort) {
+                throw $exception;
+            }
+
+            Log::warning('Manual backup off-host copy failed; serving the local archive.', [
+                'archive' => $filename,
+                'error' => $exception->getMessage(),
+            ]);
+        }
+    }
+
+    /**
+     * Copy a completed archive to the configured off-host disk (issue #2270).
+     *
+     * The local archive stays in place. The disk name and path come from
+     * `config/backup.php` (env-driven); credentials live in the filesystem
+     * disk configuration, never here. A failed copy throws so the scheduled
+     * command records the run as failed instead of reporting a backup that
+     * is still only on the same host.
+     */
+    private function copyToOffHost(string $archivePath, string $filename): void
+    {
+        $disk = config('backup.offhost.disk');
+
+        if (! is_string($disk) || trim($disk) === '') {
+            return;
+        }
+
+        $disk = trim($disk);
+        $directory = trim((string) config('backup.offhost.path', 'backups'), '/');
+        $target = ($directory === '' ? '' : $directory.'/').$filename;
+
+        $stream = fopen($archivePath, 'rb');
+
+        if ($stream === false) {
+            throw new RuntimeException("فایل بک‌آپ برای کپی off-host خوانده نشد: {$filename}");
+        }
+
+        try {
+            $stored = Storage::disk($disk)->put($target, $stream);
+        } catch (Throwable $exception) {
+            throw new RuntimeException(
+                "کپی off-host بک‌آپ «{$filename}» روی دیسک «{$disk}» ناموفق بود.",
+                0,
+                $exception,
+            );
+        } finally {
+            if (is_resource($stream)) {
+                fclose($stream);
+            }
+        }
+
+        if ($stored === false) {
+            throw new RuntimeException("کپی off-host بک‌آپ «{$filename}» روی دیسک «{$disk}» ناموفق بود.");
+        }
     }
 
     /**

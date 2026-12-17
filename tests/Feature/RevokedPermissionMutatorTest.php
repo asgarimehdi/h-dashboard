@@ -99,7 +99,7 @@ beforeEach(function () {
  * `$seed` against the already-mounted component, then revoke — reproducing an
  * open tab whose permission was revoked mid-session, mid-edit.
  *
- * @param  (callable(User, Unit): void)|null  $seed
+ * @param  (callable(User, Unit, mixed): void)|null  $seed
  */
 function revokedHardwareTab(?Closure $seed = null): array
 {
@@ -109,7 +109,7 @@ function revokedHardwareTab(?Closure $seed = null): array
     $component = Livewire::test('hardware.index')->assertStatus(200);
 
     if ($seed) {
-        $seed($user, $unit);
+        $seed($user, $unit, $component);
     }
 
     $user->revokePermissionTo('manage_hardware');
@@ -121,7 +121,7 @@ function revokedHardwareTab(?Closure $seed = null): array
 /**
  * Same shape for `units.index` (gated by `organization`).
  *
- * @param  (callable(User, Unit): void)|null  $seed
+ * @param  (callable(User, Unit, mixed): void)|null  $seed
  */
 function revokedUnitsTab(?Closure $seed = null): array
 {
@@ -131,7 +131,7 @@ function revokedUnitsTab(?Closure $seed = null): array
     $component = Livewire::test('units.index')->assertStatus(200);
 
     if ($seed) {
-        $seed($user, $unit);
+        $seed($user, $unit, $component);
     }
 
     $user->revokePermissionTo('organization');
@@ -143,7 +143,7 @@ function revokedUnitsTab(?Closure $seed = null): array
 /**
  * Same shape for the four `kargozini` lookup components.
  *
- * @param  (callable(User, Unit): void)|null  $seed
+ * @param  (callable(User, Unit, mixed): void)|null  $seed
  */
 function revokedKargoziniTab(string $component, ?Closure $seed = null): array
 {
@@ -209,32 +209,31 @@ function hardwareFor(User $user, array $overrides = []): Hardware
 // ======================================================================
 
 test('createHardware is refused after manage_hardware is revoked', function () {
-    [, $unit, $component] = revokedHardwareTab();
+    // #2288: stage the valid form while `manage_hardware` is still held —
+    // `boot()` now refuses the FIRST update after the revoke, so the fields
+    // cannot be set on the already-revoked instance.
+    [, , $component] = revokedHardwareTab(function ($user, $unit, $component) {
+        $this->person = Person::factory()->create(['u_id' => $unit->id]);
+        $component
+            ->set('n_code', $this->person->n_code)
+            ->set('pc_name', 'EscalatedHw975');
+    });
 
-    $person = Person::factory()->create(['u_id' => $unit->id]);
-
-    $component
-        ->set('n_code', $person->n_code)
-        ->set('pc_name', 'EscalatedHw975')
-        ->call('createHardware')
-        ->assertForbidden();
+    $component->call('createHardware')->assertForbidden();
 
     $this->assertDatabaseMissing('hardwares', ['pc_name' => 'EscalatedHw975']);
 });
 
 test('updateHardware is refused after manage_hardware is revoked', function () {
-    [, , $component] = revokedHardwareTab(function ($user) {
+    [, , $component] = revokedHardwareTab(function ($user, $unit, $component) {
         $this->hardware = hardwareFor($user, ['pc_name' => 'PC-Original-975']);
+        // Populate the edit form while the permission is still held, so the only
+        // thing the update call can be refused by is authorization.
+        $component->call('editHardware', $this->hardware->id)->assertStatus(200);
+        $component->set('pc_name', 'PC-Hijacked-975');
     });
 
-    // Populate the edit form while the permission is still held, so the only
-    // thing the update call can be refused by is authorization.
-    $component->call('editHardware', $this->hardware->id)->assertStatus(200);
-
-    $component
-        ->set('pc_name', 'PC-Hijacked-975')
-        ->call('updateHardware')
-        ->assertForbidden();
+    $component->call('updateHardware')->assertForbidden();
 
     $this->assertDatabaseHas('hardwares', ['id' => $this->hardware->id, 'pc_name' => 'PC-Original-975']);
 });
@@ -250,27 +249,23 @@ test('delete hardware is refused with 403 after manage_hardware is revoked', fun
 });
 
 test('bulkMark is refused after manage_hardware is revoked', function () {
-    [, , $component] = revokedHardwareTab(function ($user) {
+    [, , $component] = revokedHardwareTab(function ($user, $unit, $component) {
         $this->hardware = hardwareFor($user, ['pc_name' => 'PC-Mark-975', 'mark' => false]);
+        $component->set('selected', [$this->hardware->id]);
     });
 
-    $component
-        ->set('selected', [$this->hardware->id])
-        ->call('bulkMark', true)
-        ->assertForbidden();
+    $component->call('bulkMark', true)->assertForbidden();
 
     $this->assertDatabaseHas('hardwares', ['id' => $this->hardware->id, 'mark' => false]);
 });
 
 test('bulkDelete is refused after manage_hardware is revoked', function () {
-    [, , $component] = revokedHardwareTab(function ($user) {
+    [, , $component] = revokedHardwareTab(function ($user, $unit, $component) {
         $this->hardware = hardwareFor($user, ['pc_name' => 'PC-BulkDelete-975']);
+        $component->set('selected', [$this->hardware->id]);
     });
 
-    $component
-        ->set('selected', [$this->hardware->id])
-        ->call('bulkDelete')
-        ->assertForbidden();
+    $component->call('bulkDelete')->assertForbidden();
 
     $this->assertDatabaseHas('hardwares', ['id' => $this->hardware->id]);
 });
@@ -292,13 +287,13 @@ test('exportExcel is refused after manage_hardware is revoked', function () {
 // ======================================================================
 
 test('saveUnit create is refused after organization is revoked', function () {
-    [, , $component] = revokedUnitsTab();
+    [, , $component] = revokedUnitsTab(function ($user, $unit, $component) {
+        $component
+            ->set('name', 'واحد-۹۷۵-ممنوع')
+            ->set('unit_type_id', 1);
+    });
 
-    $component
-        ->set('name', 'واحد-۹۷۵-ممنوع')
-        ->set('unit_type_id', 1)
-        ->call('saveUnit')
-        ->assertForbidden();
+    $component->call('saveUnit')->assertForbidden();
 
     $this->assertDatabaseMissing('units', ['name' => 'واحد-۹۷۵-ممنوع']);
 });
@@ -368,12 +363,11 @@ test('delete on the lookup page is refused after kargozini is revoked', function
 })->with('kargoziniLookups');
 
 test('create on the lookup page is refused after kargozini is revoked', function (array $lookup) {
-    [, , $instance] = revokedKargoziniTab($lookup['component']);
+    [, , $instance] = revokedKargoziniTab($lookup['component'], function ($user, $unit, $instance) use ($lookup) {
+        $instance->set('name', 'نام-جدید-'.$lookup['table'].'-۹۷۵');
+    });
 
-    $instance
-        ->set('name', 'نام-جدید-'.$lookup['table'].'-۹۷۵')
-        ->call($lookup['create'])
-        ->assertForbidden();
+    $instance->call($lookup['create'])->assertForbidden();
 
     $this->assertDatabaseMissing($lookup['table'], ['name' => 'نام-جدید-'.$lookup['table'].'-۹۷۵']);
 })->with('kargoziniLookups');
@@ -385,12 +379,10 @@ test('update on the lookup page is refused after kargozini is revoked', function
     [, , $instance] = revokedKargoziniTab($lookup['component'], function ($user, $unit, $tab) use ($lookup) {
         $this->row = $lookup['model']::create(['name' => 'نام-'.$lookup['table'].'-اصلی']);
         $tab->call($lookup['edit'], $this->row->id)->assertStatus(200);
+        $tab->set('name', 'نام-'.$lookup['table'].'-دزدیده');
     });
 
-    $instance
-        ->set('name', 'نام-'.$lookup['table'].'-دزدیده')
-        ->call($lookup['update'])
-        ->assertForbidden();
+    $instance->call($lookup['update'])->assertForbidden();
 
     $this->assertDatabaseHas($lookup['table'], ['id' => $this->row->id, 'name' => 'نام-'.$lookup['table'].'-اصلی']);
 })->with('kargoziniLookups');
@@ -415,14 +407,14 @@ test('edit on the lookup page is refused after kargozini is revoked', function (
 // ======================================================================
 
 test('save create todo is refused after calendar is revoked', function () {
-    [, $unit, $component] = revokedTodoTab();
+    [, $unit, $component] = revokedTodoTab(function ($user, $unit, $component) {
+        $component
+            ->set('title', 'تسک جدید ۹۷۸')
+            ->set('unit_id', $unit->id)
+            ->set('start_date_picker', '1405/07/01');
+    });
 
-    $component
-        ->set('title', 'تسک جدید ۹۷۸')
-        ->set('unit_id', $unit->id)
-        ->set('start_date_picker', '1405/07/01')
-        ->call('save')
-        ->assertForbidden();
+    $component->call('save')->assertForbidden();
 
     $this->assertDatabaseMissing('todos', ['title' => 'تسک جدید ۹۷۸']);
 });
@@ -435,13 +427,12 @@ test('save update todo is refused after calendar is revoked', function () {
             'title' => 'عنوان اصلی ۹۷۸',
         ]);
         $comp->call('editEvent', $this->todo->id);
+        $comp
+            ->set('title', 'عنوان تغییریافته ۹۷۸')
+            ->set('start_date_picker', '1405/07/01');
     });
 
-    $component
-        ->set('title', 'عنوان تغییریافته ۹۷۸')
-        ->set('start_date_picker', '1405/07/01')
-        ->call('save')
-        ->assertForbidden();
+    $component->call('save')->assertForbidden();
 
     $this->assertDatabaseHas('todos', [
         'id' => $this->todo->id,

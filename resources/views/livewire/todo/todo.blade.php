@@ -15,6 +15,17 @@ return new class extends Component
 {
     use Toast;
 
+    /**
+     * Issue #2288 (#2265 audit, finding 1): the route gate
+     * (`role_or_permission:calendar`) does not run on `/livewire/update`, so
+     * `getEvents()` — rendered from `with()` — stayed reachable after a
+     * mid-session revoke. `boot()` re-authorizes on mount AND hydrate.
+     */
+    public function boot(): void
+    {
+        $this->authorize('calendar');
+    }
+
     public bool $showHelpModal = false;
 
     public bool $modal = false;

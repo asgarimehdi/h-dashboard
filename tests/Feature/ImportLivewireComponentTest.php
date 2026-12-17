@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Imports\HardwareImport;
+use App\Jobs\ImportHardwareJob;
 use App\Models\Hardware;
 use App\Models\Person;
 use App\Models\User;
@@ -10,6 +11,8 @@ use App\Support\ImportPreviewStore;
 use Database\Seeders\PermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Livewire\Livewire;
 use ReflectionMethod;
@@ -54,7 +57,7 @@ class ImportLivewireComponentTest extends TestCase
      * @param  array<int, array<string, mixed>>  $preview
      * @param  array<string, mixed>  $overrides
      */
-    private function storePreview(array $preview, array $overrides = []): string
+    private function storePreview(array $preview, array $overrides = [], ?int $ownerId = null): string
     {
         $token = (string) Str::uuid();
 
@@ -65,7 +68,7 @@ class ImportLivewireComponentTest extends TestCase
             'errors' => [],
             'changes' => [],
             'preview' => $preview,
-        ], $overrides), hash('sha256', $token));
+        ], $overrides), hash('sha256', $token), $ownerId ?? $this->user->id);
 
         return $token;
     }
@@ -73,9 +76,9 @@ class ImportLivewireComponentTest extends TestCase
     /**
      * @param  array<int, array<string, mixed>>  $rows
      */
-    private function hardwarePreview(array $rows): string
+    private function hardwarePreview(array $rows, array $overrides = [], ?int $ownerId = null): string
     {
-        return $this->storePreview($rows);
+        return $this->storePreview($rows, $overrides, $ownerId);
     }
 
     /**
@@ -159,7 +162,7 @@ class ImportLivewireComponentTest extends TestCase
             ->assertSet('previewToken', null)
             ->assertSet('rowActions', []);
 
-        $this->assertNull(ImportPreviewStore::get($token));
+        $this->assertNull(ImportPreviewStore::get($token, $this->user->id));
         $this->assertArrayNotHasKey('previewData', $component->snapshot['data']);
     }
 
@@ -228,7 +231,7 @@ class ImportLivewireComponentTest extends TestCase
             ->assertSet('previewToken', null)
             ->assertSet('rowActions', []);
 
-        $this->assertNull(ImportPreviewStore::get($token));
+        $this->assertNull(ImportPreviewStore::get($token, $this->user->id));
     }
 
     // ==================== payload lock ====================
@@ -245,7 +248,7 @@ class ImportLivewireComponentTest extends TestCase
         }
 
         $component = Livewire::test('hardware.import-hardware.import-hardware')
-            ->set('previewToken', $this->hardwarePreview($rows))
+            ->set('previewToken', $this->hardwarePreview($rows, [], $user->id))
             ->set('showPreview', true);
 
         $data = $component->snapshot['data'];
@@ -440,6 +443,90 @@ class ImportLivewireComponentTest extends TestCase
         $this->assertDatabaseHas('persons', ['n_code' => '9000000049']);
         $this->assertDatabaseMissing('persons', ['n_code' => '9000000050']);
         $this->assertDatabaseMissing('persons', ['n_code' => '9000000059']);
+    }
+
+    // ==================== #2290: preview token ownership ====================
+
+    public function test_foreign_user_cannot_read_another_users_preview(): void
+    {
+        ['user' => $owner] = $this->createUserWithUnit(['manage_hardware']);
+        ['user' => $intruder] = $this->createUserWithUnit(['manage_hardware']);
+        $token = $this->storePreview([
+            ['id' => 1, 'status' => 'create', 'pc_name' => 'OWNER-SECRET-ROW'],
+        ], [], $owner->id);
+
+        $component = Livewire::actingAs($intruder)
+            ->test('hardware.import-hardware.import-hardware')
+            ->set('previewToken', $token)
+            ->set('showPreview', true);
+
+        $this->assertSame(0, $component->instance()->previewStats['total']);
+        $this->assertSame([], $component->instance()->previewErrors);
+        $component->assertDontSee('OWNER-SECRET-ROW');
+        $this->assertNotNull(ImportPreviewStore::get($token, $owner->id));
+    }
+
+    public function test_foreign_user_cannot_delete_another_users_preview(): void
+    {
+        ['user' => $owner] = $this->createUserWithUnit(['manage_hardware']);
+        ['user' => $intruder] = $this->createUserWithUnit(['manage_hardware']);
+        $token = $this->storePreview([
+            ['id' => 1, 'status' => 'create', 'pc_name' => 'OWNER-SECRET-ROW'],
+        ], [], $owner->id);
+
+        Livewire::actingAs($intruder)
+            ->test('hardware.import-hardware.import-hardware')
+            ->set('previewToken', $token)
+            ->set('showPreview', true)
+            ->call('cancelImport');
+
+        $this->assertNotNull(ImportPreviewStore::get($token, $owner->id));
+
+        Livewire::actingAs($intruder)
+            ->test('hardware.import-hardware.import-hardware')
+            ->set('previewToken', $token)
+            ->set('showPreview', true)
+            ->set('file', $this->hardwareCsv(1, $intruder->person->n_code));
+
+        $this->assertNotNull(ImportPreviewStore::get($token, $owner->id));
+    }
+
+    public function test_foreign_user_cannot_confirm_another_users_preview_even_with_the_same_file(): void
+    {
+        Queue::fake();
+        Storage::fake('local');
+
+        ['user' => $owner] = $this->createUserWithUnit(['manage_hardware']);
+        ['user' => $intruder] = $this->createUserWithUnit(['manage_hardware']);
+
+        $csv = "n_code\tpc_name\ttype\tos\tcpu\tram\thdd\tmac\n"
+            .$owner->person->n_code."\tOWNED-PC\tpc\tWindows 11\tCPU\t8192\tHDD\tAA:BB:CC:DD:EE:01\n";
+
+        $ownerComponent = Livewire::actingAs($owner)
+            ->test('hardware.import-hardware.import-hardware')
+            ->set('file', UploadedFile::fake()->createWithContent('hardware.csv', $csv))
+            ->call('importPreview')
+            ->assertSet('showPreview', true);
+
+        $token = (string) $ownerComponent->get('previewToken');
+        $results = $ownerComponent->get('importResults');
+
+        $this->assertNotNull(ImportPreviewStore::get($token, $owner->id));
+        $this->assertNull(ImportPreviewStore::get($token, $intruder->id));
+
+        $component = Livewire::actingAs($intruder)
+            ->test('hardware.import-hardware.import-hardware')
+            ->set('file', UploadedFile::fake()->createWithContent('hardware.csv', $csv))
+            ->set('previewToken', $token)
+            ->set('importResults', $results)
+            ->set('showPreview', true)
+            ->call('confirmImport');
+
+        Queue::assertNotPushed(ImportHardwareJob::class);
+        Storage::disk('local')->assertDirectoryEmpty('imports');
+        $this->assertDatabaseMissing('hardwares', ['pc_name' => 'OWNED-PC']);
+        $this->assertStringContainsString('منقضی', implode(' | ', $this->toastTitles($component)));
+        $this->assertNotNull(ImportPreviewStore::get($token, $owner->id));
     }
 
     // ==================== expired token ====================

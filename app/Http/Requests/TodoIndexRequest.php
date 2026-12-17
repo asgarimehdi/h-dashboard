@@ -3,7 +3,9 @@
 namespace App\Http\Requests;
 
 use App\Rules\PerPage;
+use App\Rules\StrictInteger;
 use Carbon\Carbon;
+use Dedoc\Scramble\Attributes\QueryParameter;
 use Illuminate\Validation\Validator;
 
 /**
@@ -23,6 +25,7 @@ use Illuminate\Validation\Validator;
  * - never combined with `date`/`month`/`year`: two start-date windows in one
  *   request have no obvious meaning, so the ambiguity is refused.
  */
+#[QueryParameter('per_page', type: 'integer', description: 'Number of results per page (1-100). Defaults to 15.', default: 15, infer: false)]
 class TodoIndexRequest extends UnitScopedRequest
 {
     /**
@@ -41,7 +44,7 @@ class TodoIndexRequest extends UnitScopedRequest
             'year' => ['sometimes', 'nullable', 'numeric', 'between:1,9999'],
             'from' => ['sometimes', 'nullable', 'date', 'date_format:Y-m-d'],
             'to' => ['sometimes', 'nullable', 'date', 'date_format:Y-m-d'],
-            'per_page' => ['sometimes', new PerPage(100)],
+            'per_page' => ['sometimes', new StrictInteger, new PerPage(100)],
         ];
     }
 

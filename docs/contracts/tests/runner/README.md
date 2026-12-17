@@ -1,21 +1,18 @@
-# HTTP Contract Runner (Design Only)
+# HTTP Contract Runner (Implemented)
 
-> **جایگاه این سند:** دارایی طراحی آزمون انطباق؛ در این import مستنداتی هیچ Runner یا ابزار اجرایی وارد نشده (#2261) و هیچ اجرای موفقی ثبت نشده است. بخشی از Adapter فعلی Laravel در شاخه `beta` پیاده‌سازی شده است. ماتریس وضعیت: `docs/contracts-traceability.md`.
+> **جایگاه این سند:** ابزار اجرایی آزمون انطباق در این مخزن پیاده‌سازی شد (#2261). Runner در `tests/contracts/run.mjs` قرار دارد و تست‌های آن در `tests/js/contract-runner.test.js` داخل گیت موجود Vitest اجرا می‌شوند. بخشی از Adapter فعلی Laravel در شاخه `beta` پیاده‌سازی شده است. ماتریس وضعیت: `docs/contracts-traceability.md`.
 
-> **وضعیت:** این سند فقط **مشخصات طراحی** Runner است. در این import مستنداتی، هیچ فایل اجرایی (`run.mjs`)، `package.json` یا اسکریپت npm وارد مخزن نشده است. پیاده‌سازی واقعی و تصمیم درباره محل آن در #2261 پیگیری می‌شود.
->
-> بنابراین فرمان‌های نمونه در ادامه، قرارداد رابط پیشنهادی‌اند و در این مخزن قابل اجرا نیستند.
+Runner یک کلاینت HTTP بدون وابستگی خارجی (فقط `fetch` و ماژول‌های داخلی Node) است و فایل fixture/scenario/binding را می‌خواند و درخواست‌ها را طبق binding اجرا می‌کند. Runner نسخه 1 خودش هیچ Fixture یا داده‌ای نمی‌سازد و هیچ HTTP endpoint جدیدی در برنامه ایجاد نشده است.
 
-Runner پیشنهادی، بدون وابستگی خارجی و برای اجرای درخواست‌های HTTP بر اساس فایل‌های سناریو و نگاشت Endpoint.
+## نیازمندی
 
-## نیازمندی پیشنهادی
-- Node.js 20.11 یا جدیدتر
-- API آزمایشی در دسترس
-- نگاشت Endpoint برای عملیات مورد آزمون
+- Node.js **20.11 یا جدیدتر** (برای `import.meta.dirname` و `fetch`/`AbortSignal.timeout`؛ در ریشه `package.json` فیلد `engines` اضافه نشده است)
+- API آزمایشی در دسترس روی `API_BASE_URL`
+- نگاشت Endpoint برای عملیات مورد آزمون (`API_BINDINGS_FILE` یا آرگومان `--bindings`)
 
-## رابط پیشنهادی
+## رابط خط فرمان
 
-فرمان‌های زیر شکل مورد انتظار رابط هستند و تنها پس از پیاده‌سازی در #2261 معنا پیدا می‌کنند:
+دو اسکریپت ریشه در `package.json` وجود دارد:
 
 ```bash
 # اعتبارسنجی ساختار فایل‌ها، شناسه‌های تکراری و پوشش نگاشت عملیات
@@ -28,7 +25,50 @@ API_BINDINGS_FILE=endpoint-bindings.php.json \
 npm run contract:run
 ```
 
-خروجی غیرصفر `contract:validate` به معنی ناقص بودن نگاشت است.
+خروجی `contract:validate` یک JSON خلاصه است و در صورت ناقص بودن نگاشت (`missing_operations`) با کد غیرصفر (`2`) خارج می‌شود. خروجی `contract:run` گزارش JSON است؛ هر `failed`، هر `blocked` (از جمله سناریوی بدون binding) یا هر alias مستثنای capability profile باعث خروج غیرصفر (`1`) می‌شود. حالت بدون آرگومان فقط راهنمای استفاده را چاپ می‌کند.
+
+### مسیر فایل‌ها و override
+
+به‌صورت پیش‌فرض فایل‌ها نسبت به `docs/contracts/tests/` حل می‌شوند:
+
+| داده | پیش‌فرض (نسبت به `docs/contracts/tests/`) | متغیر محیطی | آرگومان CLI |
+|---|---|---|---|
+| Fixture | `fixtures/core-mvp-v1.json` | `CONTRACT_FIXTURE_FILE` | `--fixture <path>` یا `--fixture=<path>` |
+| Scenario | `scenarios/core-mvp-v1.json` | `CONTRACT_SCENARIOS_FILE` | `--scenarios <path>` یا `--scenarios=<path>` |
+| Binding | `endpoint-bindings.example.json` | `API_BINDINGS_FILE` یا `CONTRACT_BINDINGS_FILE` | `--bindings <path>` یا `--bindings=<path>` |
+| Capability profile | `tests/fixtures/adapters/laravel-identity-organization-v1.json` (نسبت به ریشه مخزن) | `CONTRACT_CAPABILITY_PROFILE` | `--capability-profile <path>` |
+
+مسیر پایه `docs/contracts/tests/` با `CONTRACT_TESTS_DIR` قابل override است. مسیر مساویِ مطلق همان‌طور استفاده می‌شود؛ مسیر نسبیِ fixture/scenario/binding نسبت به مسیر پایه و مسیر نسبیِ capability-profile نسبت به دایرکتوری جاری حل می‌شود. متغیرهای اجرای درخواست:
+
+- `API_BASE_URL` (برای `--run` الزامی)
+- `API_IMPLEMENTATION` (پیش‌فرض `unconfigured`)
+- `API_TIMEOUT_MS` (پیش‌فرض `10000`)
+- متغیر محیطی نام‌برده‌شده در `auth_env` هر binding (مقدار آن هرگز در گزارش چاپ نمی‌شود)
+
+## توالی صریح آماده‌سازی و پاک‌سازی Fixture
+
+Runner نسخه 1 فقط کلاینت HTTP است و خودش fixture نمی‌سازد. آماده‌سازی و پاک‌سازی باید **بیرون از Runner** و فقط با فرمان‌های فعلی Artisan انجام شود؛ environment guard و بررسی‌های fail-closed آن‌ها بدون تغییر باقی مانده‌اند:
+
+```bash
+# 1) آماده‌سازی Fixture در محیط testing (خروجی Run ID را نگه دارید)
+php artisan contract-fixtures:prepare \
+  --fixture=docs/contracts/tests/fixtures/core-mvp-v1.json \
+  --laravel-overlay=tests/fixtures/adapters/laravel-current-core-v1.json \
+  --capability-profile=tests/fixtures/adapters/laravel-identity-organization-v1.json \
+  --confirm-test-environment
+
+# 2) اجرای Runner علیه API آزمایشی
+API_BASE_URL=http://127.0.0.1:8000 \
+API_IMPLEMENTATION=php \
+API_BINDINGS_FILE=endpoint-bindings.php.json \
+npm run contract:run
+
+# 3) پاک‌سازی همان Run (حتی اگر Runner شکست خورده باشد)
+php artisan contract-fixtures:cleanup <RUN_ID> \
+  --confirm-test-environment --confirm-cleanup
+```
+
+`FIXTURE_ADAPTER_URL` و `FIXTURE_ADAPTER_TOKEN` در نسخه 1 **پشتیبانی نمی‌شوند** و هیچ سطح HTTP آزمایشی جدیدی اضافه نشده است. اگر سناریو یا binding به این متغیرها/قابلیت Adapter HTTP نیاز داشته باشد، نتیجه `blocked` با دلیل صریح گزارش می‌شود؛ نه موفقیت و نه skip خاموش.
 
 ## شکل Binding
 
@@ -51,20 +91,31 @@ npm run contract:run
 }
 ```
 
-متغیرهای مسیر و بدنه با `${NAME}` از بخش `variables` جایگزین می‌شوند. برای Bearer Token، نام متغیر محیطی را در `auth_env` قرار دهید. برای درخواست‌های بدون احراز هویت، `auth_env` را حذف کنید.
+متغیرهای مسیر، query و بدنه با `${NAME}` از بخش `variables` (سطح فایل و سطح binding) جایگزین می‌شوند. برای Bearer Token نام متغیر محیطی را در `auth_env` قرار دهید؛ برای درخواست بدون احراز هویت `auth_env` را حذف کنید. متغیر گمشده یا binding ناقص باعث `blocked` با دلیل می‌شود.
 
-Assertionهای پیش‌بینی‌شده در طرح اولیه:
-- `json_exists`
-- `json_equals`
-- `header_exists`
+## Assertionهای معنایی
+
+فقط سه نوع assertion معنایی پشتیبانی می‌شوند:
+
+- `json_exists` (مسیر JSON در بدنه پاسخ موجود باشد)
+- `json_equals` (مقدار مسیر JSON با مقدار مورد انتظار برابر باشد)
+- `header_exists` (هدر پاسخ موجود باشد)
+
+مقایسه byte-for-byte مجاز نیست و هر نوع assertion ناشناخته به‌عنوان failure گزارش می‌شود. گزارش فقط شناسه سناریو، وضعیت، کد HTTP، `request_id` و دلایل شکست/blocked را ثبت می‌کند و هیچ Token، Secret، هدر Authorization یا داده حساسی چاپ نمی‌کند.
+
+## دامنه پوشش و رفتار Fail-Closed
+
+- دامنه پوشش فعلی فقط برش **Identity/Organization** آداپتور Laravel است.
+- Aliasهای مستثنای capability profile (`U_ADMIN`، `U_DISABLED`، `M_ADMIN_ROOT`، `M_DISABLED_A`، `M_EXPIRED` و مجموعه‌های deferred مانند roles/grants/records/workflow/delegations) در گزارش به‌صورت `blocked` با دلیل صریح می‌آیند و خروج `--run` را غیرصفر می‌کنند؛ سناریویی که به آن‌ها ارجاع دهد نیز `blocked` می‌شود.
+- سناریوی بدون binding یا با binding ناقص هرگز موفق شمرده نمی‌شود و `blocked` می‌گیرد.
+- هر `blocked` باید دلیل مشخص داشته باشد.
+- Runner هیچ Fixtureای نمی‌سازد و تنها از `API_BASE_URL` و binding‌های تأییدشده استفاده می‌کند.
 
 ## محدودیت‌های صریح نسخه 1.0
 
-- Fixture Adapter در `beta` فرمان `contract-fixtures:prepare`/`cleanup` و کلاس‌های `app/Support/ContractFixtures/` را دارد، اما Runner موجود نیست و به آن متصل نشده است؛ هیچ اجرای زنجیره‌ای واقعی ثبت نشده است.
-- هر سناریو فعلاً به یک درخواست HTTP نگاشت می‌شود؛ سناریوهای چندمرحله‌ای E2E هنوز اجرا نمی‌شوند.
-- assertionهای معنایی موجود در فایل سناریو تا زمانی که به Assertionهای قابل اجرا در binding یا مراحل setup/teardown تبدیل نشوند، خودکار ارزیابی نمی‌شوند.
-- پاسخ‌های فعلی فقط از نظر HTTP status و assertionهای تعریف‌شده در binding سنجیده می‌شوند.
-- Runner هیچ‌گاه سناریوی فاقد binding را موفق گزارش نمی‌کند؛ آن را blocked می‌زند.
-- این نسخه را نمی‌توان معیار قبولی MVP دانست تا Fixture Adapter، اجرای زنجیره‌ای E2E، و پوشش کامل assertionها اضافه شوند.
+- آماده‌سازی/پاک‌سازی Fixture خارج از Runner و با فرمان‌های Artisan انجام می‌شود؛ اتصال HTTP به Fixture Adapter (`FIXTURE_ADAPTER_URL`/`FIXTURE_ADAPTER_TOKEN`) پیاده نشده است.
+- هر سناریو فعلاً به یک درخواست HTTP نگاشت می‌شود؛ سناریوهای چندمرحله‌ای E2E و کنترل ساعت هنوز اجرا نمی‌شوند.
+- Assertionهای متنی سناریو تا زمانی که به assertionهای ساخت‌یافته در binding تبدیل نشوند خودکار ارزیابی نمی‌شوند.
+- گسترش Adapter برای پوشش کامل Fixture خارج از محدوده #2261 است و هیچ gate یا job جدیدی در CI اضافه نشده است؛ تست‌های Runner در همان گیت Vitest موجود (`tests/js/`) اجرا می‌شوند.
 
 این محدودیت‌ها عمدی‌اند تا گزارش کاذب موفقیت تولید نشود.

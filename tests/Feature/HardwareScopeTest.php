@@ -175,6 +175,47 @@ it('createHardware rejects out-of-scope person', function () {
     $this->assertDatabaseMissing('hardwares', ['pc_name' => 'PC-OUT-OF-SCOPE']);
 });
 
+it('createHardware says the person no longer exists when deleted mid-write', function () {
+    [$unit, $person] = makeUnitAndPerson('Unit A', '9999999999', 'Ali', 'Rezaei');
+    $user = makeUserInUnit($unit);
+
+    // The form's exists rule passes, then the person is deleted before the
+    // locked write runs (the #2274 race). The toast must not blame scope.
+    $deleted = false;
+    DB::listen(function ($query) use (&$deleted, $person): void {
+        if ($deleted) {
+            return;
+        }
+
+        $sql = strtolower(ltrim($query->sql));
+        if (str_starts_with($sql, 'select') && str_contains($sql, 'from "persons"')
+            && str_contains($sql, 'count(*)')
+            && in_array('9999999999', $query->bindings, true)) {
+            $deleted = true;
+            DB::table('persons')->where('id', $person->id)->delete();
+        }
+    });
+
+    $component = Livewire::actingAs($user)
+        ->test('hardware.index')
+        ->call('startCreate')
+        ->set('n_code', '9999999999')
+        ->set('pc_name', 'PC-DELETED-PERSON')
+        ->call('createHardware')
+        ->assertHasNoErrors();
+
+    expect($deleted)->toBeTrue();
+    $this->assertDatabaseMissing('hardwares', ['pc_name' => 'PC-DELETED-PERSON']);
+
+    $toastJs = collect($component->effects['xjs'] ?? [])
+        ->pluck('expression')
+        ->first(fn (string $expression) => str_starts_with($expression, 'toast('));
+    $toast = $toastJs ? json_decode(substr($toastJs, 6, -1), true) : null;
+
+    expect($toast['toast']['type'] ?? null)->toBe('error');
+    expect($toast['toast']['title'] ?? null)->toBe('این پرسنل دیگر وجود ندارد.');
+});
+
 it('general search matches the full person name (f_name + l_name)', function () {
     [$unit, $person] = makeUnitAndPerson('Unit A', '1234567890', 'Mehdi', 'Asgari');
     $user = makeUserInUnit($unit);
