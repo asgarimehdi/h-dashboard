@@ -14,6 +14,7 @@ use Closure;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\Support\Concerns\InteractsWithTestSetup;
@@ -372,6 +373,51 @@ class DiseaseCaseServiceTest extends TestCase
 
         $this->assertSame((int) $this->disease->id, (int) $updated->disease_id);
         $this->assertSame(['sys' => 150], $updated->fields);
+    }
+
+    public function test_update_preserves_historical_key_values_from_the_locked_row(): void
+    {
+        $case = DiseaseCase::factory()->create([
+            'patient_id' => $this->patient->id,
+            'disease_id' => $this->disease->id,
+            'unit_id' => $this->center->id,
+            'subject_unit_id' => $this->house->id,
+            'diagnosed_at' => '2026-03-11',
+            'recorded_at' => '2026-04-01',
+            'fields' => ['sys' => 140, 'legacy' => 'kept'],
+        ]);
+
+        $updated = $this->service->update(
+            $case->id,
+            $this->payload(['fields' => ['sys' => '150']]),
+            $this->accessIds,
+        );
+
+        $this->assertSame('kept', $updated->fields['legacy'] ?? null);
+        $this->assertSame(150, $updated->fields['sys'] ?? null);
+    }
+
+    public function test_update_of_a_vanished_case_is_not_found_and_writes_no_audit(): void
+    {
+        $case = DiseaseCase::factory()->create([
+            'patient_id' => $this->patient->id,
+            'disease_id' => $this->disease->id,
+            'unit_id' => $this->center->id,
+            'subject_unit_id' => $this->house->id,
+            'diagnosed_at' => '2026-03-11',
+            'recorded_at' => '2026-04-01',
+            'fields' => ['sys' => 140],
+        ]);
+        $caseId = (int) $case->id;
+        DB::table('disease_cases')->where('id', $caseId)->delete();
+        $logsBefore = ActivityLog::query()->where('type', 'updated')->count();
+
+        try {
+            $this->service->update($caseId, $this->payload(), $this->accessIds);
+            $this->fail('Expected ModelNotFoundException');
+        } catch (ModelNotFoundException) {
+            $this->assertSame($logsBefore, ActivityLog::query()->where('type', 'updated')->count());
+        }
     }
 
     /** @return array<string, array{mixed}> */
