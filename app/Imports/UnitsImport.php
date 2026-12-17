@@ -1422,6 +1422,65 @@ class UnitsImport extends AbstractImportPipeline implements ToCollection, WithCu
     }
 
     /**
+     * #2331: lock the existing unit rows the flush will touch BEFORE the
+     * `units` table lock.
+     *
+     * `UnitDeletionService::delete()` locks the unit row and then DELETEs
+     * (which needs `ROW EXCLUSIVE`, conflicting with our `SHARE ROW
+     * EXCLUSIVE`). Taking the same row locks first — every matched unit from
+     * the preview plus every existing parent the sheet writes under, sorted
+     * by id — means a concurrent delete waits on the row lock instead of
+     * holding one while waiting for the table lock. The hierarchy advisory
+     * lock (collection()) is already first, matching UnitReparentService.
+     *
+     * @param  array<int, array{data: array<string, mixed>, invalid: array<string, string>}>  $candidates
+     */
+    protected function lockFlushRowsBeforeMatchingTables(array $candidates): void
+    {
+        $snapshot = $this->optimisticSnapshots;
+        $snapshotRows = is_array($snapshot['rows'] ?? null) ? $snapshot['rows'] : [];
+        $ids = [];
+
+        foreach ($candidates as $rowNumber => $mapped) {
+            $previewId = $snapshotRows[$rowNumber] ?? $snapshotRows[(string) $rowNumber] ?? null;
+
+            if ($previewId !== null) {
+                $ids[(int) $previewId] = true;
+            }
+
+            $fullPath = $mapped['data']['full_path'] ?? null;
+            if (! is_string($fullPath) || trim($fullPath) === '') {
+                continue;
+            }
+
+            $segments = $this->splitPath($fullPath);
+            if ($segments === null || count($segments) <= 1) {
+                continue;
+            }
+
+            $parentKey = $this->pathKey(array_slice($segments, 0, -1));
+            $parentId = $this->unitIdByPath[$parentKey] ?? null;
+
+            if ($parentId !== null) {
+                $ids[(int) $parentId] = true;
+            }
+        }
+
+        if ($ids === []) {
+            return;
+        }
+
+        $ids = array_map('intval', array_keys($ids));
+        sort($ids);
+
+        Unit::query()
+            ->whereIn('id', $ids)
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->get(['id']);
+    }
+
+    /**
      * #2311: a unit's identity is its derived `full_path`, which is not a
      * column and therefore cannot carry a unique index. A concurrent INSERT (or
      * a rename that creates the path) would otherwise land between the fresh
