@@ -15,7 +15,7 @@ A full backup is one `.zip` archive written by `php artisan backup:create`
 | Content | Location in the archive |
 |---|---|
 | Every registered business table — **37 tables**, including the five Spatie authorization tables (`permissions`, `roles`, `model_has_permissions`, `model_has_roles`, `role_has_permissions`) | `<table>.json` |
-| Row counts and format version | `manifest.json` |
+| Row counts, skipped attachment count and format version | `manifest.json` |
 | Attachment bytes referenced by `attachments.file_path` rows | `files/<normalized relative path>` |
 
 Deliberately **not** included: system/laravel tables (`sessions`, `cache`,
@@ -26,13 +26,21 @@ always revokes them for accounts that existed before the restore.
 
 Missing or unsafe attachment files (for example an orphan row whose file is
 already gone, or a path escaping the private disk root) are skipped during
-export instead of failing the whole backup. A restore writes back only
-attachment payloads referenced by the restored `attachments` rows, and it
-refuses — before touching the database — an archive whose restored rows
-reference a payload the archive does not carry, as well as a destination path
-that leaves the private disk root or passes through a symlink. Any archive
-carrying an unsafe `files/` path is likewise refused before the database or
-disk is touched.
+export instead of failing the whole backup. They are never silent (#2332):
+the export counts them, logs a warning with the skipped row ids, and records
+`skipped_attachments` in `manifest.json`. A scheduled `backup:create` run
+that skipped any payload is recorded in `backup_runs` with status `warning`
+and a message carrying the count — never as green `success` — and the Backup
+page shows it as a warning. A restore still writes back only attachment
+payloads referenced by the restored `attachments` rows, and it refuses —
+before touching the database — an archive whose restored rows reference a
+payload the archive does not carry, as well as a destination path that leaves
+the private disk root or passes through a symlink. Any archive carrying an
+unsafe `files/` path is likewise refused before the database or disk is
+touched. Manifest per-table row counts are also verified while the restore
+validator streams the tables; a row removed from or added to a table document
+without updating the manifest is refused before any write. Older manifests that
+carry no per-table row counts are still accepted, with the count check skipped.
 
 ---
 
@@ -75,14 +83,18 @@ Rules:
 - Every completed export (`backup:create`, manual full export, or a single
   table export) is copied automatically to
   `<BACKUP_OFFHOST_PATH>/<archive filename>` on `BACKUP_OFFHOST_DISK`.
-- A failed off-host copy makes `backup:create` exit non-zero and records a
-  failed `backup_runs` row (the next consecutive failures trigger the admin
-  notification). Check `backup_runs`, the daily-rotated
+- After the upload the copy is verified against the local archive: its
+  destination size must match, and its checksum is compared where the disk
+  supports checksumming. A size or checksum mismatch, or an unreadable
+  destination, makes `backup:create` exit non-zero and records a failed
+  `backup_runs` row; a manual download falls back to the local archive and
+  logs the off-host warning. The next consecutive failures trigger the admin
+  notification. Check `backup_runs`, the daily-rotated
   `storage/logs/laravel-YYYY-MM-DD.log` files and the backup page after
   deployment.
-- Verify the destination manually after enabling it: run `php artisan
-  backup:create`, confirm the same archive name exists on the off-host disk,
-  and compare its size/checksum.
+- Periodic manual spot checks remain useful: run `php artisan backup:create`,
+  confirm the same archive name exists on the off-host disk, and compare its
+  size/checksum.
 
 ---
 

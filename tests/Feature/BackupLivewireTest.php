@@ -285,6 +285,21 @@ test('the backup page shows the latest scheduled run status and failure', functi
         ->assertSee('پوشهٔ بک‌آپ ساخته نشد');
 });
 
+test('the backup page shows a warning run with its message', function () {
+    BackupRun::create([
+        'status' => BackupRun::STATUS_WARNING,
+        'archive' => 'backup-full-20261201-020000-bbbbbbbb.zip',
+        'message' => '2 فایل پیوست گمشده یا نامعتبر در بک‌آپ رد شد؛ آرشیو ناقص است.',
+    ]);
+
+    $this->actingAs($this->admin);
+
+    Livewire::test('backup.index')
+        ->assertSee('هشدار')
+        ->assertSee('backup-full-20261201-020000-bbbbbbbb.zip')
+        ->assertSee('2 فایل پیوست گمشده');
+});
+
 test('non-admin does not see the backup menu item', function () {
     $this->actingAs($this->user);
 

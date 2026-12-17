@@ -52,6 +52,7 @@ class BackupValidationException extends RuntimeException
                 BackupProblem::KIND_MISSING_TABLE => "جدول «{$problem->relatedTable}» در فایل بک‌آپ نیست؛ ابتدا آن را بازگردانی کنید (جدول «{$problem->table}» به آن ارجاع دارد).",
                 BackupProblem::KIND_MISSING_REFERENCE => "جدول «{$problem->table}» ردیف «{$problem->rowId}» در ستون «{$problem->column}» به مقدار «{$problem->value}» اشاره می‌کند که در جدول «{$problem->relatedTable}» وجود ندارد؛ ابتدا جدول «{$problem->relatedTable}» را بازگردانی کنید.",
                 BackupProblem::KIND_ORPHAN_CHILD => "بازگردانی جدول «{$problem->relatedTable}» ممکن نیست: جدول «{$problem->table}» ردیف «{$problem->rowId}» در ستون «{$problem->column}» به مقدار «{$problem->value}» ارجاع می‌دهد که در فایل نیست؛ ابتدا جدول «{$problem->table}» را بازگردانی یا حذف کنید.",
+                BackupProblem::KIND_ROW_COUNT_MISMATCH => "تعداد ردیف‌های جدول «{$problem->table}» با مانیفست نمی‌خواند: مانیفست {$problem->expectedRows} ردیف و فایل {$problem->value} ردیف دارد.",
                 default => 'فایل بک‌آپ نامعتبر است.',
             };
         }

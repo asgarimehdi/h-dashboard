@@ -43,6 +43,12 @@ final readonly class BackupProblem
      */
     public const KIND_ORPHAN_CHILD = 'orphan_child';
 
+    /**
+     * A table's actual row count differs from the count in the manifest
+     * (issue #2332).
+     */
+    public const KIND_ROW_COUNT_MISMATCH = 'row_count_mismatch';
+
     public function __construct(
         public string $kind,
         public string $table,
@@ -50,5 +56,6 @@ final readonly class BackupProblem
         public string $column,
         public mixed $value,
         public string $relatedTable,
+        public ?int $expectedRows = null,
     ) {}
 }
