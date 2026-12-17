@@ -46,6 +46,56 @@ return new class extends Component
         $this->showDropdown = ! $this->showDropdown;
     }
 
+    /**
+     * Issue #2340: only same-origin relative paths may be navigated to.
+     * Absolute URLs, protocol-relative `//host`, backslash tricks and
+     * scheme URLs (javascript:, data:, …) are rejected so a stored url can
+     * never turn the bell into an open redirect.
+     */
+    public function safeNotificationUrl(?string $url): ?string
+    {
+        if ($url === null) {
+            return null;
+        }
+
+        $url = trim($url);
+
+        if ($url === '' || ! str_starts_with($url, '/')) {
+            return null;
+        }
+
+        if (str_starts_with($url, '//') || str_contains($url, '\\')) {
+            return null;
+        }
+
+        // Control characters can smuggle a second location past the parser.
+        if (preg_match('/[\x00-\x1F\x7F]/', $url) === 1) {
+            return null;
+        }
+
+        return $url;
+    }
+
+    /**
+     * Issue #2340: a click on a notification must both mark it read and take
+     * the user to its stored target. Without a safe url it degrades to the
+     * previous mark-as-read-only behaviour.
+     */
+    public function openNotification(int|string $id): void
+    {
+        $url = Notification::where('id', $id)
+            ->where('user_id', auth()->id())
+            ->value('url');
+
+        $this->markAsRead($id);
+
+        $safeUrl = $this->safeNotificationUrl(is_string($url) ? $url : null);
+
+        if ($safeUrl !== null) {
+            $this->redirect($safeUrl, navigate: false);
+        }
+    }
+
     public function markAsRead($id): void
     {
         Notification::where('id', $id)
@@ -88,7 +138,10 @@ return new class extends Component
         </div>
         <div class="overflow-y-auto max-h-72">
             @forelse($notifications as $notif)
-            <div wire:click="markAsRead('{{ $notif['id'] }}')"
+            @php($itemUrl = $this->safeNotificationUrl($notif['url'] ?? null))
+            <a @if($itemUrl) href="{{ $itemUrl }}" @endif
+                wire:click.prevent="openNotification('{{ $notif['id'] }}')"
+                @if(! $itemUrl) role="button" tabindex="0" @endif
                 class="flex items-start gap-3 p-3 hover:bg-base-200 transition cursor-pointer border-b border-base-100 {{ !$notif['is_read'] ? 'bg-primary/5' : '' }}">
                 <x-icon name="{{ $notif['icon'] }}" class="w-5 h-5 {{ $notif['color'] }} mt-0.5" />
                 <div class="flex-1 min-w-0">
@@ -101,7 +154,7 @@ return new class extends Component
                 @if(!$notif['is_read'])
                 <span class="w-2 h-2 bg-primary rounded-full mt-2 shrink-0"></span>
                 @endif
-            </div>
+            </a>
             @empty
             <div class="text-center py-8 text-base-content/30">
                 <x-icon name="o-bell-slash" class="w-10 h-10 mx-auto mb-2" />
