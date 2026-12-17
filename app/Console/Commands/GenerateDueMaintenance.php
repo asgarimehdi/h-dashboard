@@ -106,6 +106,22 @@ class GenerateDueMaintenance extends Command
             return false;
         }
 
+        // Issue #876 (race): the unit can be nulled between the due read and
+        // acquiring the row lock (e.g. the unit is deleted by an overlapping
+        // run). Skip instead of reaching Ticket::create() with a null unit.
+        if ($locked->unit_id === null) {
+            return false;
+        }
+
+        // Issue #2328: re-check due-ness under the lock. The due set was read
+        // without a lock, so an overlapping run may have already created the
+        // ticket and advanced `next_due_at` before this run acquired the row.
+        // Returning early keeps this run from advancing the schedule a second
+        // time and silently skipping an occurrence.
+        if (! $locked->isDue()) {
+            return false;
+        }
+
         // Issue #533: idempotency guard — skip if an open ticket already exists
         // for this schedule (prevents duplicates on scheduler overlap or crash).
         // The guard key is now *(schedule id, open, current cycle)*: each
@@ -150,7 +166,9 @@ class GenerateDueMaintenance extends Command
 
         if ($existingTicket) {
             $this->warn("  Skipping schedule #{$locked->id} — open ticket already exists.");
-            // Still advance the schedule to avoid getting stuck
+            // Still advance the schedule to avoid getting stuck — safe because
+            // the due-ness re-check above guarantees it is still due here and
+            // an already-advanced schedule has already returned early.
             $this->advance($locked);
 
             return false;
