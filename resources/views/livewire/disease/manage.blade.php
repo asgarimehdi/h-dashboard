@@ -8,6 +8,7 @@ use App\Traits\ClampsPageSize;
 use App\Traits\PersianNormalizer;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Pagination\LengthAwarePaginator;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Livewire\Component;
@@ -131,22 +132,27 @@ return new class extends Component
         ]);
 
         if ($this->editingDiseaseId !== null) {
-            $disease = Disease::query()->findOrFail($this->editingDiseaseId);
+            $disease = DB::transaction(function (): Disease {
+                $disease = Disease::query()->whereKey($this->editingDiseaseId)->lockForUpdate()->firstOrFail();
 
-            $payload = [
-                'name_fa' => $this->nameFa,
-                'is_active' => $this->isActive,
-                'sort' => $this->sort,
-            ];
+                $payload = [
+                    'name_fa' => $this->nameFa,
+                    'is_active' => $this->isActive,
+                    'sort' => $this->sort,
+                ];
 
-            // Decision «ه»: once cases exist the slug is a consumed machine key.
-            // The form disables the input; keep the stored value even if a
-            // tampered payload still submits a different one.
-            if (! $this->diseaseHasCases($disease)) {
-                $payload['slug'] = $this->slug;
-            }
+                // Decision «ه»: once cases exist the slug is a consumed machine key.
+                // The form disables the input; keep the stored value even if a
+                // tampered payload still submits a different one. Checked under
+                // the disease row lock shared with case writers.
+                if (! $this->diseaseHasCases($disease)) {
+                    $payload['slug'] = $this->slug;
+                }
 
-            $disease->update($payload);
+                $disease->update($payload);
+
+                return $disease;
+            });
 
             $this->selectedDiseaseId = $disease->id;
             $this->success("«{$disease->name_fa}» بروزرسانی شد", 'با موفقیت', position: 'toast-bottom');
@@ -178,7 +184,7 @@ return new class extends Component
         // transaction. The write goes through the model so `Disease::updated`
         // still invalidates disease_maps + disease_catalog (AppServiceProvider).
         // FQCN on purpose: no new `use` here.
-        $isActive = \Illuminate\Support\Facades\DB::transaction(function () use ($disease): ?bool {
+        $isActive = DB::transaction(function () use ($disease): ?bool {
             $rows = \Illuminate\Support\Facades\DB::select(
                 'SELECT id, is_active FROM diseases WHERE id = ? FOR UPDATE',
                 [$disease->id],
@@ -348,9 +354,26 @@ return new class extends Component
         ];
 
         if ($this->editingFieldId !== null) {
+            // Read once only to discover the parent disease id; every guard
+            // decision is re-evaluated under the disease/def row locks.
             $def = DiseaseFieldDef::query()->findOrFail($this->editingFieldId);
+            $blocked = false;
 
-            if ($this->fieldEditWouldInvalidateStoredValues($def, $payload)) {
+            DB::transaction(function () use ($def, $payload, &$blocked): void {
+                Disease::query()->whereKey($def->disease_id)->lockForUpdate()->firstOrFail();
+                $lockedDef = DiseaseFieldDef::query()->whereKey($def->id)->lockForUpdate()->firstOrFail();
+
+                if ($this->fieldEditWouldInvalidateStoredValues($lockedDef, $payload)) {
+                    $blocked = true;
+
+                    return;
+                }
+
+                // field_key and is_active are deliberately absent.
+                $lockedDef->update($payload);
+            });
+
+            if ($blocked) {
                 $this->error(
                     'این فیلد برای بعضی کیس‌ها مقدار ثبت‌شده دارد که با تعریف جدید سازگار نیست؛ تغییر نوع، گزینه‌ها یا الزامی بودن ممکن نیست.',
                     position: 'toast-bottom'
@@ -358,17 +381,20 @@ return new class extends Component
 
                 return;
             }
-
-            // field_key and is_active are deliberately absent.
-            $def->update($payload);
         } else {
-            DiseaseFieldDef::query()->create([
-                'disease_id' => $this->selectedDiseaseId,
-                'field_key' => $this->fieldKey,
-                // New definitions are visible on new forms (decision «الف»).
-                'is_active' => true,
-                ...$payload,
-            ]);
+            $diseaseId = $this->selectedDiseaseId;
+
+            DB::transaction(function () use ($diseaseId, $payload): void {
+                Disease::query()->whereKey($diseaseId)->lockForUpdate()->firstOrFail();
+
+                DiseaseFieldDef::query()->create([
+                    'disease_id' => $diseaseId,
+                    'field_key' => $this->fieldKey,
+                    // New definitions are visible on new forms (decision «الف»).
+                    'is_active' => true,
+                    ...$payload,
+                ]);
+            });
         }
 
         $this->success("«{$this->labelFa}» ذخیره شد", 'با موفقیت', position: 'toast-bottom');
@@ -433,22 +459,35 @@ return new class extends Component
     {
         $this->authorize('manage_diseases');
 
+        // Read once only to discover the parent disease id; the key-absence
+        // check and delete run under the shared disease row lock.
         $def = DiseaseFieldDef::query()->findOrFail($id);
 
-        // The gate correction: `jsonb_exists` does not exist on this
-        // PostgreSQL 16, and `fields ? ?` collides with PDO placeholders.
-        $hasData = DiseaseCase::query()
-            ->where('disease_id', $def->disease_id)
-            ->whereRaw('jsonb_exists_any(fields, ARRAY[?])', [$def->field_key])
-            ->exists();
+        $deleted = DB::transaction(function () use ($def): bool {
+            Disease::query()->whereKey($def->disease_id)->lockForUpdate()->firstOrFail();
+            $lockedDef = DiseaseFieldDef::query()->whereKey($def->id)->lockForUpdate()->firstOrFail();
 
-        if ($hasData) {
+            // The gate correction: `jsonb_exists` does not exist on this
+            // PostgreSQL 16, and `fields ? ?` collides with PDO placeholders.
+            $hasData = DiseaseCase::query()
+                ->where('disease_id', $lockedDef->disease_id)
+                ->whereRaw('jsonb_exists_any(fields, ARRAY[?])', [$lockedDef->field_key])
+                ->exists();
+
+            if ($hasData) {
+                return false;
+            }
+
+            $lockedDef->delete();
+
+            return true;
+        });
+
+        if (! $deleted) {
             $this->error('این فیلد برای بعضی کیس‌ها مقدار ثبت‌شده دارد؛ حذف نمی‌شود.', position: 'toast-bottom');
 
             return;
         }
-
-        $def->delete();
 
         if ($this->editingFieldId === $id) {
             $this->resetFieldForm();

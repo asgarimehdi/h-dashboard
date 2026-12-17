@@ -1106,6 +1106,56 @@ test('the orphan merge fires updated so the disease map cache is invalidated', f
         ->and(end($payloads))->toHaveKey('legacy');
 });
 
+test('a failing orphan merge rolls back the whole edit with orphans intact', function () {
+    $disease = dc_disease('orphan-rollback');
+    dc_required_defs($disease);
+
+    $case = dc_case($this->actorUnit, [
+        'disease_id' => $disease->id,
+        'fields' => ['sys' => 120, 'dia' => 80, 'legacy' => 'kept'],
+    ]);
+    $beforeLogs = ActivityLog::query()
+        ->where('type', 'updated')
+        ->where('subject_type', DiseaseCase::class)
+        ->where('subject_id', $case->id)
+        ->count();
+
+    $failMergeWrite = true;
+
+    DiseaseCase::updating(function (DiseaseCase $model) use (&$failMergeWrite, $case): void {
+        if ($failMergeWrite
+            && $model->id === $case->id
+            && array_key_exists('legacy', $model->fields ?? [])) {
+            throw new RuntimeException('merge-write failure');
+        }
+    });
+
+    $thrown = null;
+
+    try {
+        Livewire::test('disease.index')
+            ->call('edit', $case->id)
+            ->set('fields.sys', 125)
+            ->call('saveEdit');
+    } catch (RuntimeException $e) {
+        $thrown = $e;
+    } finally {
+        $failMergeWrite = false;
+    }
+
+    expect($thrown)->toBeInstanceOf(RuntimeException::class)
+        ->and($thrown?->getMessage())->toBe('merge-write failure');
+
+    $case->refresh();
+
+    expect($case->fields)->toMatchArray(['sys' => 120, 'dia' => 80, 'legacy' => 'kept'])
+        ->and(ActivityLog::query()
+            ->where('type', 'updated')
+            ->where('subject_type', DiseaseCase::class)
+            ->where('subject_id', $case->id)
+            ->count())->toBe($beforeLogs);
+});
+
 test('a deactivated definition keeps its stored value against a client write', function () {
     $disease = dc_disease('orphan-inactive-def');
     dc_required_defs($disease);

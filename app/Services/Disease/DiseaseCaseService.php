@@ -6,6 +6,8 @@ use App\Models\Disease;
 use App\Models\DiseaseCase;
 use App\Models\Patient;
 use App\Services\ActivityLogService;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -30,48 +32,54 @@ final class DiseaseCaseService
      */
     public function create(array $data, int $recorderUnitId, array $accessibleUnitIds): DiseaseCase
     {
-        $subjectUnitId = $this->accessibleSubjectUnit($data['subject_unit_id'] ?? null, $accessibleUnitIds);
-        $patientId = $this->existingPatientId($data['patient_id'] ?? null, $accessibleUnitIds);
-        $disease = $this->activeDisease($data['disease_id'] ?? null);
-
-        $diagnosedAt = $this->dateValue($data['diagnosed_at'] ?? null, 'diagnosed_at', true);
-        $recordedAt = $this->dateValue($data['recorded_at'] ?? null, 'recorded_at', false)
-            ?? now()->format('Y-m-d');
-
-        $this->assertRecordedOnOrAfterDiagnosed($diagnosedAt, $recordedAt);
-
-        $fields = $this->validatedFields($disease, $data['fields'] ?? []);
-
-        $case = new DiseaseCase;
-        $case->fill([
-            'patient_id' => $patientId,
-            'disease_id' => $disease->id,
-            'unit_id' => $recorderUnitId,
-            'subject_unit_id' => $subjectUnitId,
-            'diagnosed_at' => $diagnosedAt,
-            'recorded_at' => $recordedAt,
-            'fields' => $fields,
-        ]);
-
-        $payload = [
-            'patient_id' => $patientId,
-            'disease_id' => $disease->id,
-            'unit_id' => $recorderUnitId,
-            'subject_unit_id' => $subjectUnitId,
-            'diagnosed_at' => $diagnosedAt,
-            'recorded_at' => $recordedAt,
-        ];
-
         try {
-            DB::transaction(function () use ($case, $payload): void {
+            return DB::transaction(function () use ($data, $recorderUnitId, $accessibleUnitIds): DiseaseCase {
+                $subjectUnitId = $this->accessibleSubjectUnit($data['subject_unit_id'] ?? null, $accessibleUnitIds);
+
+                // Lock order: patient, then disease. The patient row serializes
+                // concurrent writers for the same patient, so the registry
+                // visibility check below runs against the latest committed row
+                // (ADR 0003). The disease row serializes against disease/field
+                // definition edits.
+                $patientId = $this->existingPatientId($data['patient_id'] ?? null, $accessibleUnitIds);
+                $disease = $this->activeDisease($data['disease_id'] ?? null);
+
+                $diagnosedAt = $this->dateValue($data['diagnosed_at'] ?? null, 'diagnosed_at', true);
+                $recordedAt = $this->dateValue($data['recorded_at'] ?? null, 'recorded_at', false)
+                    ?? now()->format('Y-m-d');
+
+                $this->assertRecordedOnOrAfterDiagnosed($diagnosedAt, $recordedAt);
+
+                $fields = $this->validatedFields($disease, $data['fields'] ?? []);
+
+                $case = new DiseaseCase;
+                $case->fill([
+                    'patient_id' => $patientId,
+                    'disease_id' => $disease->id,
+                    'unit_id' => $recorderUnitId,
+                    'subject_unit_id' => $subjectUnitId,
+                    'diagnosed_at' => $diagnosedAt,
+                    'recorded_at' => $recordedAt,
+                    'fields' => $fields,
+                ]);
+
+                $payload = [
+                    'patient_id' => $patientId,
+                    'disease_id' => $disease->id,
+                    'unit_id' => $recorderUnitId,
+                    'subject_unit_id' => $subjectUnitId,
+                    'diagnosed_at' => $diagnosedAt,
+                    'recorded_at' => $recordedAt,
+                ];
+
                 $case->save();
                 ActivityLogService::log('created', $case, 'ثبت کیس بیماری', null, $payload);
+
+                return $case;
             });
         } catch (QueryException $e) {
             $this->translateDuplicate($e);
         }
-
-        return $case;
     }
 
     /**
@@ -85,56 +93,81 @@ final class DiseaseCaseService
      */
     public function update(int $caseId, array $data, array $accessibleUnitIds): DiseaseCase
     {
-        $case = DiseaseCase::visibleTo($accessibleUnitIds)->findOrFail($caseId);
-
-        $subjectUnitId = $this->accessibleSubjectUnit($data['subject_unit_id'] ?? null, $accessibleUnitIds);
-        $patientId = $this->existingPatientId($data['patient_id'] ?? null, $accessibleUnitIds);
-
-        $newDiseaseId = $this->submittedDiseaseId($data, $case);
-        $diseaseIsChanging = $newDiseaseId !== (int) $case->disease_id;
-        $disease = $this->activeDisease($newDiseaseId, $diseaseIsChanging);
-
-        $diagnosedAt = $this->dateValue($data['diagnosed_at'] ?? null, 'diagnosed_at', true);
-        $recordedAt = $this->dateValue($data['recorded_at'] ?? null, 'recorded_at', false)
-            ?? $case->recorded_at->format('Y-m-d');
-
-        $this->assertRecordedOnOrAfterDiagnosed($diagnosedAt, $recordedAt);
-
-        $fields = $this->validatedFields($disease, $data['fields'] ?? []);
-
-        $oldPayload = $this->auditPayload($case);
-
-        // `unit_id` (the recorder) is deliberately not filled: it is server state.
-        $case->fill([
-            'patient_id' => $patientId,
-            'disease_id' => $disease->id,
-            'subject_unit_id' => $subjectUnitId,
-            'diagnosed_at' => $diagnosedAt,
-            'recorded_at' => $recordedAt,
-            'fields' => $fields,
-        ]);
-
-        $newPayload = $this->auditPayload($case);
-
         try {
-            DB::transaction(function () use ($case, $oldPayload, $newPayload): void {
+            return DB::transaction(function () use ($caseId, $data, $accessibleUnitIds): DiseaseCase {
+                // Lock the case first; the visibility predicate is re-evaluated
+                // on the locked row, so a concurrent delete or a move out of
+                // scope leaves no row and fails with ModelNotFoundException.
+                $case = DiseaseCase::visibleTo($accessibleUnitIds)
+                    ->whereKey($caseId)
+                    ->lockForUpdate()
+                    ->firstOrFail();
+
+                $oldPatientId = (int) $case->patient_id;
+                $submittedPatientId = $this->numericId($data['patient_id'] ?? null);
+                $this->lockPatientRows([$oldPatientId, $submittedPatientId]);
+                $patientId = $this->existingPatientId($data['patient_id'] ?? null, $accessibleUnitIds);
+
+                $oldDiseaseId = (int) $case->disease_id;
+                $newDiseaseId = $this->submittedDiseaseId($data, $case);
+                $this->lockDiseaseRows([$oldDiseaseId, $newDiseaseId]);
+                $diseaseIsChanging = $newDiseaseId !== $oldDiseaseId;
+                $disease = $this->activeDisease($newDiseaseId, $diseaseIsChanging);
+
+                $subjectUnitId = $this->accessibleSubjectUnit($data['subject_unit_id'] ?? null, $accessibleUnitIds);
+
+                $diagnosedAt = $this->dateValue($data['diagnosed_at'] ?? null, 'diagnosed_at', true);
+                $recordedAt = $this->dateValue($data['recorded_at'] ?? null, 'recorded_at', false)
+                    ?? $case->recorded_at->format('Y-m-d');
+
+                $this->assertRecordedOnOrAfterDiagnosed($diagnosedAt, $recordedAt);
+
+                $validatedFields = $this->validatedFields($disease, $data['fields'] ?? []);
+
+                // #1242/#2329: stored keys with no active definition are
+                // historical read-only values. Derive them from the LOCKED row
+                // and fold the merge into this same transaction/write so a
+                // second save cannot fail after the edit already committed.
+                $storedFields = $case->fields ?? [];
+                $activeKeys = $disease->fieldDefs->pluck('field_key')->all();
+                $orphanFields = array_diff_key($storedFields, array_flip($activeKeys));
+                $fields = $orphanFields + $validatedFields;
+
+                $oldPayload = $this->auditPayload($case);
+
+                // `unit_id` (the recorder) is deliberately not filled: it is server state.
+                $case->fill([
+                    'patient_id' => $patientId,
+                    'disease_id' => $disease->id,
+                    'subject_unit_id' => $subjectUnitId,
+                    'diagnosed_at' => $diagnosedAt,
+                    'recorded_at' => $recordedAt,
+                    'fields' => $fields,
+                ]);
+
+                $newPayload = $this->auditPayload($case);
+
                 $case->save();
                 ActivityLogService::log('updated', $case, 'ویرایش کیس بیماری', $oldPayload, $newPayload);
+
+                return $case;
             });
         } catch (QueryException $e) {
             $this->translateDuplicate($e);
         }
-
-        return $case;
     }
 
     /** @param array<int> $accessibleUnitIds */
     public function delete(int $caseId, array $accessibleUnitIds): void
     {
-        $case = DiseaseCase::visibleTo($accessibleUnitIds)->findOrFail($caseId);
-        $payload = $this->auditPayload($case);
+        DB::transaction(function () use ($caseId, $accessibleUnitIds): void {
+            $case = DiseaseCase::visibleTo($accessibleUnitIds)
+                ->whereKey($caseId)
+                ->lockForUpdate()
+                ->firstOrFail();
 
-        DB::transaction(function () use ($case, $payload): void {
+            $payload = $this->auditPayload($case);
+
             $case->delete();
             ActivityLogService::log('deleted', $case, 'حذف کیس بیماری', $payload, null);
         });
@@ -163,19 +196,75 @@ final class DiseaseCaseService
      * units is rejected exactly like a missing one — no existence oracle, and
      * no promotion of a patient into a unit that cannot see them.
      *
+     * The patient row is locked FOR UPDATE before the scope check: every case
+     * writer serializes on it, so a caseless patient cannot receive two first
+     * cases from units whose scopes do not overlap.
+     *
      * @param  array<int>  $accessibleUnitIds
      */
     private function existingPatientId(mixed $patientId, array $accessibleUnitIds): int
     {
-        $id = is_numeric($patientId) ? (int) $patientId : 0;
+        $id = $this->numericId($patientId);
 
-        if ($id === 0 || ! Patient::registryVisibleTo($accessibleUnitIds)->whereKey($id)->exists()) {
+        if ($id === 0) {
+            throw ValidationException::withMessages([
+                'patient_id' => 'بیمار انتخاب‌شده یافت نشد.',
+            ]);
+        }
+
+        $patient = Patient::query()->whereKey($id)->lockForUpdate()->first();
+
+        if (! $patient instanceof Patient
+            || ! Patient::registryVisibleTo($accessibleUnitIds)->whereKey($id)->exists()) {
             throw ValidationException::withMessages([
                 'patient_id' => 'بیمار انتخاب‌شده یافت نشد.',
             ]);
         }
 
         return $id;
+    }
+
+    private function numericId(mixed $value): int
+    {
+        return is_numeric($value) ? (int) $value : 0;
+    }
+
+    /**
+     * Acquire patient row locks in ascending id order so concurrent writers
+     * touching the same pair can never deadlock.
+     *
+     * @param  array<int>  $ids
+     */
+    private function lockPatientRows(array $ids): void
+    {
+        $this->lockRows(Patient::query(), $ids);
+    }
+
+    /**
+     * @param  array<int>  $ids
+     */
+    private function lockDiseaseRows(array $ids): void
+    {
+        $this->lockRows(Disease::query(), $ids);
+    }
+
+    /**
+     * @template TModel of Model
+     *
+     * @param  Builder<TModel>  $query
+     * @param  array<int>  $ids
+     */
+    private function lockRows(Builder $query, array $ids): void
+    {
+        $ids = array_values(array_unique(array_filter($ids, static fn (int $id): bool => $id > 0)));
+
+        if ($ids === []) {
+            return;
+        }
+
+        sort($ids);
+
+        $query->whereIn('id', $ids)->orderBy('id')->lockForUpdate()->pluck('id');
     }
 
     /**
@@ -203,16 +292,18 @@ final class DiseaseCaseService
 
     private function activeDisease(mixed $diseaseId, bool $mustBeActive = true): Disease
     {
-        $id = is_numeric($diseaseId) ? (int) $diseaseId : 0;
+        $id = $this->numericId($diseaseId);
         // Only active definitions are part of the write contract: the form never
         // renders an inactive one (BuildsDiseaseCaseForm::fieldDefsFor()), so
         // validating against it would make the disease unwritable (#1852). Stored
         // values of inactive keys are history, carried forward by the edit screen
         // (disease/index.blade.php:298-301), never re-validated here.
+        //
+        // The disease row is locked FOR UPDATE before its field defs are read:
+        // definition edits lock the same row, so the defs cannot change between
+        // this validation and the case insert/update.
         $disease = $id > 0
-            ? Disease::query()
-                ->with(['fieldDefs' => fn ($query) => $query->where('is_active', true)])
-                ->find($id)
+            ? Disease::query()->whereKey($id)->lockForUpdate()->first()
             : null;
 
         if (! $disease instanceof Disease) {
@@ -226,6 +317,11 @@ final class DiseaseCaseService
                 'disease_id' => 'ثبت کیس جدید برای بیماری غیرفعال مجاز نیست.',
             ]);
         }
+
+        $disease->setRelation(
+            'fieldDefs',
+            $disease->fieldDefs()->where('is_active', true)->get(),
+        );
 
         return $disease;
     }

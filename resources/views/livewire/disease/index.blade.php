@@ -233,13 +233,6 @@ return new class extends Component
             abort(403);
         }
 
-        // #1870: the orphan set is derived from the stored row on every write,
-        // never from dehydrated client state. `$case` is read before the
-        // service write, so `$case->fields` is still the pre-edit row.
-        // `emptyFieldsFor()` is exactly the active-definition key set, so a key
-        // that still has a definition can never be an orphan.
-        $orphanFields = array_diff_key($case->fields ?? [], $this->emptyFieldsFor($case->disease_id));
-
         $this->fields = $this->nonEmptyFields($this->fields);
 
         $this->validate([
@@ -280,7 +273,7 @@ return new class extends Component
         }
 
         try {
-            $updated = app(DiseaseCaseService::class)->update($case->id, [
+            app(DiseaseCaseService::class)->update($case->id, [
                 'patient_id' => $case->patient_id,
                 'disease_id' => $case->disease_id,
                 'subject_unit_id' => (int) $this->subjectUnitId,
@@ -288,6 +281,8 @@ return new class extends Component
                 'recorded_at' => $recordedAt->toDateString(),
                 'fields' => $this->fieldsForService($this->fields, $case->disease_id),
             ], $accessibleIds);
+        } catch (ModelNotFoundException) {
+            abort(403);
         } catch (ValidationException $e) {
             if (array_key_exists('duplicate', $e->errors())) {
                 $this->duplicateWarning();
@@ -298,18 +293,6 @@ return new class extends Component
             $this->mapServiceValidationErrors($e);
 
             return;
-        }
-
-        // #1242: the validator only accepts known keys, so the stored
-        // historical keys are merged back outside the write path. Both
-        // operands are server-derived: `$orphanFields` cannot hold an active
-        // definition's key (see above), so it can never shadow a validated
-        // value; for a key whose definition was deactivated the stored value
-        // wins, which is the "read-only history, never destroyed" contract.
-        // `save()` — not `saveQuietly()` — fires `updated` so #1245 also
-        // invalidates `disease_maps` for this second write.
-        if ($orphanFields !== []) {
-            $updated->forceFill(['fields' => $orphanFields + ($updated->fields ?? [])])->save();
         }
 
         $this->success('کیس بیماری ویرایش شد.', position: 'toast-bottom');
