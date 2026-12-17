@@ -156,7 +156,9 @@ class HardwareController extends Controller
         // side; a negative `per_page` reaches `limit(-1)`, which the query builder
         // drops, so the SQL loses its LIMIT clause. 422 is the contract; the
         // `min()` stays as defence in depth.
-        $request->validate(['per_page' => ['sometimes', new PerPage(100)]]);
+        // #2293: `StrictInteger` rejects booleans/floats/decimal/exponent strings
+        // and arrays, matching the T4 contract on every `per_page` endpoint.
+        $request->validate(['per_page' => ['sometimes', new StrictInteger, new PerPage(100)]]);
         $perPage = min((int) $request->get('per_page', 10), 100);
 
         $paginator = $query->paginate($perPage);

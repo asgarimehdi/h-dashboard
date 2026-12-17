@@ -3,6 +3,7 @@
 namespace App\Http\Requests;
 
 use App\Rules\PerPage;
+use App\Rules\StrictInteger;
 use Carbon\Carbon;
 use Dedoc\Scramble\Attributes\QueryParameter;
 use Illuminate\Validation\Validator;
@@ -43,7 +44,7 @@ class TodoIndexRequest extends UnitScopedRequest
             'year' => ['sometimes', 'nullable', 'numeric', 'between:1,9999'],
             'from' => ['sometimes', 'nullable', 'date', 'date_format:Y-m-d'],
             'to' => ['sometimes', 'nullable', 'date', 'date_format:Y-m-d'],
-            'per_page' => ['sometimes', new PerPage(100)],
+            'per_page' => ['sometimes', new StrictInteger, new PerPage(100)],
         ];
     }
 
