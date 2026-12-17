@@ -270,6 +270,13 @@ abstract class AbstractImportPipeline
         // landing between the read and the flush, the fresh re-read stops a
         // row that landed before the lock from hiding behind the preview-time
         // index.
+        //
+        // #2331: the row locks the flush will need are taken BEFORE the
+        // matching-table lock, so the importer takes locks in the same order
+        // as single-row writers (row lock -> DML/table lock) and cannot
+        // deadlock against one holding a row lock while waiting for
+        // ROW EXCLUSIVE.
+        $this->lockFlushRowsBeforeMatchingTables($candidates);
         $this->lockMatchingTables();
         $this->refreshExistingRecords($dataByRow);
 
@@ -365,6 +372,27 @@ abstract class AbstractImportPipeline
     {
         return "رکورد سطر {$rowNumber} از زمان پیش‌نمایش تغییر کرده است؛ هیچ ردیفی اعمال نشد. لطفاً پیش‌نمایش را دوباره بگیرید.";
     }
+
+    /**
+     * #2331: acquire the row locks the confirm's flush will need BEFORE
+     * {@see lockMatchingTables()}.
+     *
+     * Single-row writers lock the row first (a person for hardware creates,
+     * the hardware row then persons for hardware updates, the unit row for a
+     * unit delete) and only then run DML against `hardwares`/`units`, which
+     * needs a `ROW EXCLUSIVE` table lock. If the confirm took its
+     * `SHARE ROW EXCLUSIVE` table lock first and only later waited for one of
+     * those rows, the two sessions would deadlock (40P01) and the whole sheet
+     * or the single write would abort. Taking the same row locks first keeps
+     * the global order row lock -> table lock/DML on both sides.
+     *
+     * Default no-op: subclasses whose confirm takes no matching-table lock,
+     * or whose lock order already matches single-row writers, keep their
+     * existing path.
+     *
+     * @param  array<int, array{data: array<string, mixed>, invalid: array<string, string>}>  $candidates
+     */
+    protected function lockFlushRowsBeforeMatchingTables(array $candidates): void {}
 
     /**
      * #2311: serialize the matching keys of this confirm.

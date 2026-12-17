@@ -814,6 +814,48 @@ class HardwareImport extends AbstractImportPipeline implements ToCollection, Wit
     }
 
     /**
+     * #2331: lock the hardware rows and person rows the flush will need
+     * BEFORE the `hardwares` table lock.
+     *
+     * `HardwareWriteService::create()` locks the person row and then INSERTs
+     * into `hardwares`; `update()` locks the hardware row, then the person
+     * rows, then UPDATEs. Taking the same row locks first — hardware rows
+     * (ascending id) then persons (sorted n_code) — means a concurrent single
+     * writer waits on a row lock instead of holding one while waiting for the
+     * `ROW EXCLUSIVE` table lock that our `SHARE ROW EXCLUSIVE` blocks.
+     *
+     * `lockPersonRows()` only pre-locks existing persons; the scope/existence
+     * validation stays in beforeFlushWrites() under the same locks, so a
+     * missing person still fails at the same point with the same error.
+     *
+     * @param  array<int, array{data: array<string, mixed>, invalid: array<string, string>}>  $candidates
+     */
+    protected function lockFlushRowsBeforeMatchingTables(array $candidates): void
+    {
+        $writeService = app(HardwareWriteService::class);
+        $snapshot = $this->optimisticSnapshots;
+        $snapshotRows = is_array($snapshot['rows'] ?? null) ? $snapshot['rows'] : [];
+        $hardwareIds = [];
+        $nCodes = [];
+
+        foreach ($candidates as $rowNumber => $mapped) {
+            $previewId = $snapshotRows[$rowNumber] ?? $snapshotRows[(string) $rowNumber] ?? null;
+
+            if ($previewId !== null) {
+                $hardwareIds[] = (int) $previewId;
+            }
+
+            $nCode = $mapped['data']['n_code'] ?? null;
+            if (is_string($nCode) && $nCode !== '') {
+                $nCodes[] = $nCode;
+            }
+        }
+
+        $writeService->lockHardwareRows($hardwareIds);
+        $writeService->lockPersonRows($nCodes);
+    }
+
+    /**
      * #2274: bulk writes bypass models and previously wrote `hardwares.n_code`
      * with no row lock, leaving the whole queued job open to a TOCTOU with
      * PersonService::delete(). Lock every touched existing hardware row first

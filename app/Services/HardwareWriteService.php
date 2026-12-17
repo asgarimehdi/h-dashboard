@@ -113,6 +113,33 @@ final class HardwareWriteService
     }
 
     /**
+     * #2331: pre-lock the existing person rows referenced by a bulk write
+     * WITHOUT re-checking existence/scope.
+     *
+     * Used before the importer's matching-table lock so the global lock order
+     * matches `create()`/`update()` (row lock first, then DML/table lock).
+     * `lockAccessiblePersons()` still runs before the flush and re-validates
+     * existence and scope under these same locks, so its error path is
+     * unchanged.
+     *
+     * @param  list<string>  $nCodes
+     */
+    public function lockPersonRows(array $nCodes): void
+    {
+        $nCodes = $this->normalizeNCodes($nCodes);
+
+        if ($nCodes === []) {
+            return;
+        }
+
+        Person::query()
+            ->whereIn('n_code', $nCodes)
+            ->orderBy('n_code')
+            ->lockForUpdate()
+            ->get(['id']);
+    }
+
+    /**
      * Lock a batch of person rows in deterministic (sorted n_code) order and
      * re-check every one exists and is in scope. Must be called inside a
      * transaction. Used by the bulk importer, which writes many hardware rows
@@ -123,11 +150,7 @@ final class HardwareWriteService
      */
     public function lockAccessiblePersons(array $nCodes, array $accessibleUnitIds): void
     {
-        $nCodes = array_values(array_unique(array_filter(
-            array_map('strval', $nCodes),
-            static fn (string $nCode): bool => $nCode !== '',
-        )));
-        sort($nCodes);
+        $nCodes = $this->normalizeNCodes($nCodes);
 
         if ($nCodes === []) {
             return;
@@ -153,6 +176,21 @@ final class HardwareWriteService
                 throw HardwareWriteException::personOutOfScope();
             }
         }
+    }
+
+    /**
+     * @param  list<string>  $nCodes
+     * @return list<string>
+     */
+    private function normalizeNCodes(array $nCodes): array
+    {
+        $nCodes = array_values(array_unique(array_filter(
+            array_map('strval', $nCodes),
+            static fn (string $nCode): bool => $nCode !== '',
+        )));
+        sort($nCodes);
+
+        return $nCodes;
     }
 
     /**
