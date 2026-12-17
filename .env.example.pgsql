@@ -142,8 +142,8 @@ SENTRY_LARAVEL_DSN=
 SENTRY_TRACES_SAMPLE_RATE=0.2
 SENTRY_PROFILES_SAMPLE_RATE=0.1
 
-# ── Monitoring alert thresholds (#2276) ──
-# Consumed by the external alert runner; see docs/operations/monitoring.md.
+# ── Monitoring alert thresholds (#2276/#2333) ──
+# Evaluated by the scheduled `php artisan ops:check`; see docs/operations/monitoring.md.
 MONITORING_FAILED_JOBS_ENABLED=true
 MONITORING_FAILED_JOBS_THRESHOLD=1
 MONITORING_FAILED_JOBS_WINDOW_MINUTES=15
@@ -156,6 +156,10 @@ MONITORING_CERT_HOST=
 MONITORING_CERT_PORT=443
 MONITORING_CERT_WARN_DAYS=21
 MONITORING_CERT_CRITICAL_DAYS=7
+MONITORING_BACKUP_ENABLED=true
+MONITORING_BACKUP_MAX_AGE_HOURS=26
+MONITORING_SCHEDULER_ENABLED=true
+MONITORING_SCHEDULER_STALE_MINUTES=15
 
 # Off-host backup copy (issue #2270). Set BACKUP_OFFHOST_DISK to a configured
 # filesystem disk name (for example `s3`, or a custom disk in

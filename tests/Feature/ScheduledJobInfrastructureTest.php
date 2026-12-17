@@ -67,6 +67,7 @@ class ScheduledJobInfrastructureTest extends TestCase
         $this->assertContains('sanctum:prune-expired', $commands);
         $this->assertContains('reports:generate-daily', $commands);
         $this->assertContains('activity:prune-null-actor', $commands);
+        $this->assertContains('ops:check', $commands);
 
         // #2056: the daily backup creation time is part of the contract —
         // 02:00 keeps it clear of the 04:00/04:30 weekly jobs and 05:00 sweep.
@@ -93,6 +94,13 @@ class ScheduledJobInfrastructureTest extends TestCase
         // bypass the 12-month `data:archive` policy. Only the NULL-only sweep
         // command is scheduled.
         $this->assertNotContains(ArchiveActivityLogsJob::class, $descriptions);
+
+        // #2333: alert evaluation + scheduler heartbeat every five minutes.
+        $opsCheck = collect($events)->first(
+            fn ($event) => is_string($event->command) && str_contains($event->command, 'ops:check')
+        );
+        $this->assertNotNull($opsCheck, 'ops:check must be scheduled');
+        $this->assertSame('*/5 * * * *', $opsCheck->expression);
     }
 
     /**
@@ -107,9 +115,9 @@ class ScheduledJobInfrastructureTest extends TestCase
         $events = $this->app->make(Schedule::class)->events();
 
         $this->assertCount(
-            10,
+            11,
             $events,
-            'the schedule must keep exactly the ten registered items — zero means the wiring was dropped'
+            'the schedule must keep exactly the eleven registered items — zero means the wiring was dropped'
         );
     }
 
@@ -130,6 +138,7 @@ class ScheduledJobInfrastructureTest extends TestCase
             'activity:prune-null-actor' => 120,
             'sanctum:prune-expired' => 60,
             'backup:create' => 120,
+            'ops:check' => 5,
         ];
 
         foreach ($expected as $command => $minutes) {

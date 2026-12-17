@@ -516,8 +516,14 @@ Scheduler cron (`crontab -e` as the app user) — runs recurring todos, due
 maintenance, archives, daily reports, Zabbix sync:
 
 ```cron
-* * * * * cd /home/dashboard/h-dashboard && php artisan schedule:run >> /dev/null 2>&1
+* * * * * cd /home/dashboard/h-dashboard && php artisan schedule:run >> storage/logs/scheduler.log 2>&1
 ```
+
+The scheduler now also runs `php artisan ops:check` every five minutes
+(issue #2333): it evaluates the `MONITORING_*` thresholds, writes alerts to the
+Laravel log and admin bell notifications, and updates the `scheduler_heartbeats`
+row (`task = ops:check`). Check that heartbeat after §12/§14 to confirm the
+scheduler is alive.
 
 ---
 
@@ -730,7 +736,14 @@ configured in `config/monitoring.php` and its `MONITORING_*` env keys (for
 example `MONITORING_FAILED_JOBS_THRESHOLD`, `MONITORING_DISK_WARN_PERCENT`,
 `MONITORING_CERT_WARN_DAYS`). The env template ships safe defaults; set
 `MONITORING_CERT_ENABLED=true` and `MONITORING_CERT_HOST` after TLS is in place.
-The full alert queries, cron guidance and `send_default_pii` notes are in
+The scheduler runs `php artisan ops:check` every five minutes. It evaluates
+those thresholds in-repo, logs each alert, records a `monitoring_alert` bell
+notification for admins, and writes the `scheduler_heartbeats` row
+(`task = ops:check`, `last_run_at`). Integration with an external paging
+service is intentionally left to the operator; log + notification record is the
+default delivery channel. Run `php artisan ops:check` manually to test it and
+confirm `scheduler_heartbeats.last_run_at` advances. The full alert queries,
+systemd timer example and `send_default_pii` notes are in
 [docs/operations/monitoring.md](docs/operations/monitoring.md).
 
 Sentry is installed but off by default (`SENTRY_LARAVEL_DSN` empty, so no

@@ -114,6 +114,13 @@ return Application::configure(basePath: dirname(__DIR__))
         $schedule->job(new SyncZabbixJob)
             ->everyFiveMinutes()
             ->withoutOverlapping();
+
+        // Issue #2333: evaluate config/monitoring.php thresholds and write the
+        // scheduler heartbeat row. Every five minutes keeps the stale-heartbeat
+        // alert (default 15 minutes) able to fire after two missed runs.
+        $schedule->command('ops:check')
+            ->everyFiveMinutes()
+            ->withoutOverlapping(5);
     })
     ->withMiddleware(function (Middleware $middleware) {
         $middleware->statefulApi();
