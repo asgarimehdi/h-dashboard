@@ -13,6 +13,7 @@ use App\Models\User;
 use App\Rules\PerPage;
 use App\Rules\StrictInteger;
 use App\Services\NotificationService;
+use App\Services\TicketTransitionService;
 use App\Support\ActorLabel;
 use Dedoc\Scramble\Attributes\QueryParameter;
 use Illuminate\Http\JsonResponse;
@@ -147,6 +148,21 @@ class TicketCommentController extends Controller
 
         /** @var array{status: int, message: string}|TicketComment $result */
         $result = DB::transaction(function () use ($ticket, $validated, $bodyHtml, $mentions, $parentId, $user): array|TicketComment {
+            // #2284: the closed-ticket lock every ticket/attachment write
+            // carries (#929/#1633/#2140) applies to comments too. The guard,
+            // the insert and its notifications share one transaction on the
+            // locked ticket row, so a concurrent complete() or reject() cannot
+            // slip between the check and the write.
+            $failure = $this->lockedClosedTicketFailure($ticket);
+            if ($failure !== null) {
+                return [
+                    'status' => 422,
+                    'message' => $failure === 'missing'
+                        ? 'Ticket no longer exists.'
+                        : 'Closed tickets cannot be edited.',
+                ];
+            }
+
             $parent = null;
 
             if ($parentId !== null) {
@@ -239,6 +255,19 @@ class TicketCommentController extends Controller
 
         /** @var array{status: int, message: string}|TicketComment $result */
         $result = DB::transaction(function () use ($request, $ticket, $comment, $accessibleIds): array|TicketComment {
+            // #2284: closed tickets reject comment edits before the author
+            // window is even considered — the guard, the row lock and the
+            // write are one transaction.
+            $failure = $this->lockedClosedTicketFailure($ticket);
+            if ($failure !== null) {
+                return [
+                    'status' => 422,
+                    'message' => $failure === 'missing'
+                        ? 'Ticket no longer exists.'
+                        : 'Closed tickets cannot be edited.',
+                ];
+            }
+
             // #2305: re-read under the row lock; a concurrent soft-delete
             // committed while we waited makes the row disappear instead of
             // letting the update land on a trashed comment.
@@ -270,6 +299,10 @@ class TicketCommentController extends Controller
                 return response()->json(['message' => $result['message']], 404);
             }
 
+            if ($result['status'] === 422) {
+                return response()->json(['message' => $result['message']], 422);
+            }
+
             return response()->json(['message' => $result['message']], 403);
         }
 
@@ -293,11 +326,40 @@ class TicketCommentController extends Controller
             return response()->json(['message' => 'Comment not accessible.'], 403);
         }
 
-        if (! $comment->canBeDeletedBy($request->user())) {
-            return response()->json(['message' => 'Cannot delete this comment.'], 403);
-        }
+        // #2284: deleting a comment (and its subtree) is a write on the ticket
+        // and must honour the same locked closed-ticket guard (#929/#1633).
+        $failure = null;
+        $forbidden = false;
 
-        $comment->deleteWithReplies();
+        $deleted = DB::transaction(function () use ($ticket, $comment, $request, &$failure, &$forbidden): bool {
+            $failure = $this->lockedClosedTicketFailure($ticket);
+
+            if ($failure !== null) {
+                return false;
+            }
+
+            if (! $comment->canBeDeletedBy($request->user())) {
+                $forbidden = true;
+
+                return false;
+            }
+
+            $comment->deleteWithReplies();
+
+            return true;
+        });
+
+        if (! $deleted) {
+            if ($forbidden) {
+                return response()->json(['message' => 'Cannot delete this comment.'], 403);
+            }
+
+            return response()->json([
+                'message' => $failure === 'missing'
+                    ? 'Ticket no longer exists.'
+                    : 'Closed tickets cannot be edited.',
+            ], 422);
+        }
 
         return response()->json(['success' => true]);
     }
@@ -321,15 +383,23 @@ class TicketCommentController extends Controller
 
         $user = $request->user();
 
-        $failure = null;
+        /** @var array{status: int, message: string}|TicketCommentReaction $result */
+        $result = DB::transaction(function () use ($ticket, $comment, $accessibleIds, $validated, $user): array|TicketCommentReaction {
+            // #2284: a reaction is a write on the ticket — same locked closed guard.
+            $failure = $this->lockedClosedTicketFailure($ticket);
+            if ($failure !== null) {
+                return [
+                    'status' => 422,
+                    'message' => $failure === 'missing'
+                        ? 'Ticket no longer exists.'
+                        : 'Closed tickets cannot be edited.',
+                ];
+            }
 
-        $result = DB::transaction(function () use ($ticket, $comment, $accessibleIds, $validated, $user, &$failure): ?TicketCommentReaction {
             $locked = TicketComment::lockActive((int) $comment->id);
 
             if (! $locked || $locked->ticket_id !== $ticket->id || ! in_array($ticket->unit_id, $accessibleIds)) {
-                $failure = 'Comment not accessible.';
-
-                return null;
+                return ['status' => 404, 'message' => 'Comment not accessible.'];
             }
 
             $reaction = TicketCommentReaction::firstOrCreate([
@@ -345,8 +415,12 @@ class TicketCommentController extends Controller
             return $reaction;
         });
 
-        if (! $result instanceof TicketCommentReaction) {
-            return response()->json(['message' => $failure ?? 'Comment not accessible.'], 404);
+        if (is_array($result)) {
+            if ($result['status'] === 404) {
+                return response()->json(['message' => $result['message']], 404);
+            }
+
+            return response()->json(['message' => $result['message']], 422);
         }
 
         return response()->json([
@@ -374,6 +448,17 @@ class TicketCommentController extends Controller
 
         /** @var array{status: int, message: string}|bool $result */
         $result = DB::transaction(function () use ($ticket, $comment, $accessibleIds, $validated, $user): array|bool {
+            // #2284: removing a reaction is likewise blocked once the ticket closes.
+            $failure = $this->lockedClosedTicketFailure($ticket);
+            if ($failure !== null) {
+                return [
+                    'status' => 422,
+                    'message' => $failure === 'missing'
+                        ? 'Ticket no longer exists.'
+                        : 'Closed tickets cannot be edited.',
+                ];
+            }
+
             $locked = TicketComment::lockActive((int) $comment->id);
 
             if (! $locked || $locked->ticket_id !== $ticket->id || ! in_array($ticket->unit_id, $accessibleIds)) {
@@ -390,7 +475,11 @@ class TicketCommentController extends Controller
         });
 
         if (is_array($result)) {
-            return response()->json(['message' => $result['message']], 404);
+            if ($result['status'] === 404) {
+                return response()->json(['message' => $result['message']], 404);
+            }
+
+            return response()->json(['message' => $result['message']], 422);
         }
 
         return response()->json(['success' => true]);
@@ -450,6 +539,29 @@ class TicketCommentController extends Controller
         );
 
         return (int) ($depth->max_depth ?? 0);
+    }
+
+    /**
+     * #2284: the locked closed-ticket guard shared by every comment/reaction
+     * write. Must be called inside a transaction; the same `FOR UPDATE` row
+     * lock and `TicketTransitionService::isClosed()` definition every ticket
+     * and attachment write uses (#929/#1633/#2140).
+     *
+     * @return 'missing'|'closed'|null
+     */
+    private function lockedClosedTicketFailure(Ticket $ticket): ?string
+    {
+        $row = TicketTransitionService::lockTicket($ticket->id);
+
+        if ($row === null) {
+            return 'missing';
+        }
+
+        if (TicketTransitionService::isClosed($row)) {
+            return 'closed';
+        }
+
+        return null;
     }
 
     /**

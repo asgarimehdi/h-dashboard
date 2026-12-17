@@ -641,7 +641,17 @@ class OpenApiSpecTest extends TestCase
             $this->assertSame('#/components/responses/NotFound', $responses['404']['$ref'] ?? null, "{$label} must document 404.");
 
             if (isset($responses['422'])) {
-                $this->assertSame('#/components/responses/ValidationError', $responses['422']['$ref'] ?? null, "{$label} must document 422.");
+                if ($method === 'delete' && $path === '/tickets/{ticket}/comments/{comment}') {
+                    // #2284: deleting a comment on a closed ticket is a domain
+                    // 422 (`{message}` enum), not a field validation error.
+                    $this->assertSame(
+                        ['Ticket no longer exists.', 'Closed tickets cannot be edited.'],
+                        $responses['422']['content']['application/json']['schema']['properties']['message']['enum'] ?? null,
+                        "{$label} must document the closed-ticket 422 messages.",
+                    );
+                } else {
+                    $this->assertSame('#/components/responses/ValidationError', $responses['422']['$ref'] ?? null, "{$label} must document 422.");
+                }
             }
         }
 
