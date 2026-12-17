@@ -287,7 +287,7 @@ class TicketCommentController extends Controller
             $locked = TicketComment::lockActive((int) $comment->id);
 
             if (! $locked || $locked->ticket_id !== $ticket->id || ! in_array($ticket->unit_id, $accessibleIds)) {
-                return ['status' => 404, 'message' => 'Comment not accessible.'];
+                return ['status' => 404, 'message' => ApiError::NOT_FOUND_MESSAGE];
             }
 
             $user = $request->user();
@@ -309,7 +309,7 @@ class TicketCommentController extends Controller
 
         if (is_array($result)) {
             if ($result['status'] === 404) {
-                return response()->json(['message' => $result['message']], 404);
+                return ApiError::notFound();
             }
 
             if ($result['status'] === 422) {
@@ -412,7 +412,7 @@ class TicketCommentController extends Controller
             $locked = TicketComment::lockActive((int) $comment->id);
 
             if (! $locked || $locked->ticket_id !== $ticket->id || ! in_array($ticket->unit_id, $accessibleIds)) {
-                return ['status' => 404, 'message' => 'Comment not accessible.'];
+                return ['status' => 404, 'message' => ApiError::NOT_FOUND_MESSAGE];
             }
 
             $reaction = TicketCommentReaction::firstOrCreate([
@@ -430,7 +430,7 @@ class TicketCommentController extends Controller
 
         if (is_array($result)) {
             if ($result['status'] === 404) {
-                return response()->json(['message' => $result['message']], 404);
+                return ApiError::notFound();
             }
 
             return response()->json(['message' => $result['message']], 422);
@@ -475,7 +475,7 @@ class TicketCommentController extends Controller
             $locked = TicketComment::lockActive((int) $comment->id);
 
             if (! $locked || $locked->ticket_id !== $ticket->id || ! in_array($ticket->unit_id, $accessibleIds)) {
-                return ['status' => 404, 'message' => 'Comment not accessible.'];
+                return ['status' => 404, 'message' => ApiError::NOT_FOUND_MESSAGE];
             }
 
             TicketCommentReaction::where([
@@ -489,7 +489,7 @@ class TicketCommentController extends Controller
 
         if (is_array($result)) {
             if ($result['status'] === 404) {
-                return response()->json(['message' => $result['message']], 404);
+                return ApiError::notFound();
             }
 
             return response()->json(['message' => $result['message']], 422);

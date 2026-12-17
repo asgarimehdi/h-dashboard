@@ -21,6 +21,7 @@ use App\Models\Unit;
 use App\Models\User;
 use Database\Seeders\PermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Session;
 use Illuminate\Testing\TestResponse;
 use Tests\Support\Concerns\InteractsWithApiTokens;
@@ -257,6 +258,141 @@ class ApiNotFoundOracleTest extends TestCase
             $this->apiGet("/api/hr/personnel/{$foreignPerson->n_code}", $token),
             $this->apiGet('/api/hr/personnel/9999999999', $token),
         );
+    }
+
+    /**
+     * #2287 follow-up: write-path race branches that re-check the row under a
+     * lock must answer the same generic 404 as a missing record. Simulate the
+     * race deterministically by removing the bound row right after the route
+     * model binding SELECT, before the controller's locked re-read.
+     */
+    public function test_comment_update_locked_missing_branch_answers_generic_404(): void
+    {
+        $this->assertCommentWriteRaceAnswersGeneric404(
+            method: 'PUT',
+            pathSuffix: '',
+            payload: ['body' => 'Edited after delete'],
+            deleteRow: static function (TicketComment $comment): void {
+                DB::table('ticket_comments')->where('id', $comment->id)->update(['deleted_at' => now()]);
+            },
+        );
+    }
+
+    public function test_comment_react_locked_missing_branch_answers_generic_404(): void
+    {
+        $this->assertCommentWriteRaceAnswersGeneric404(
+            method: 'POST',
+            pathSuffix: '/react',
+            payload: ['reaction' => 'heart'],
+            deleteRow: static function (TicketComment $comment): void {
+                DB::table('ticket_comments')->where('id', $comment->id)->update(['deleted_at' => now()]);
+            },
+        );
+    }
+
+    public function test_comment_unreact_locked_missing_branch_answers_generic_404(): void
+    {
+        $this->assertCommentWriteRaceAnswersGeneric404(
+            method: 'DELETE',
+            pathSuffix: '/react',
+            payload: ['reaction' => 'heart'],
+            deleteRow: static function (TicketComment $comment): void {
+                DB::table('ticket_comments')->where('id', $comment->id)->update(['deleted_at' => now()]);
+            },
+        );
+    }
+
+    public function test_hardware_update_missing_after_lock_answers_generic_404(): void
+    {
+        ['user' => $user, 'unit' => $ownUnit] = $this->createUserWithUnit(['manage_hardware']);
+        $token = $this->createApiToken($user, ['hardware:read', 'hardware:write']);
+        $person = Person::factory()->create(['u_id' => $ownUnit->id]);
+        $hardware = Hardware::create([
+            'n_code' => $person->n_code,
+            'pc_name' => 'RACE-GONE',
+        ]);
+
+        $deleted = false;
+        DB::listen(function ($query) use (&$deleted, $hardware): void {
+            if ($deleted) {
+                return;
+            }
+
+            $sql = strtolower(ltrim($query->sql));
+            if (! str_starts_with($sql, 'select') || ! str_contains($sql, 'from "hardwares"')) {
+                return;
+            }
+
+            $deleted = true;
+            DB::table('hardwares')->where('id', $hardware->id)->delete();
+        });
+
+        $this->apiPut("/api/hardware/{$hardware->id}", ['pc_name' => 'SHOULD-NOT-SAVE'], $token)
+            ->assertNotFound()
+            ->assertExactJson(['message' => 'Not Found']);
+
+        $this->assertTrue($deleted);
+        $this->assertDatabaseMissing('hardwares', ['id' => $hardware->id]);
+    }
+
+    private function assertCommentWriteRaceAnswersGeneric404(
+        string $method,
+        string $pathSuffix,
+        array $payload,
+        \Closure $deleteRow,
+    ): void {
+        ['user' => $user, 'unit' => $ownUnit] = $this->createUserWithUnit([
+            'create_ticket',
+            'manage_unit_tickets',
+            'view_all_tickets',
+        ]);
+        $token = $this->createApiToken($user, ['tickets:read', 'tickets:write']);
+
+        $ticket = $this->ticketIn($ownUnit->id, $user->id);
+        $comment = TicketComment::create([
+            'ticket_id' => $ticket->id,
+            'user_id' => $user->id,
+            'body' => 'Before race',
+        ]);
+
+        $deleted = false;
+        DB::listen(function ($query) use (&$deleted, $comment, $deleteRow): void {
+            if ($deleted) {
+                return;
+            }
+
+            $sql = strtolower(ltrim($query->sql));
+            if (! str_starts_with($sql, 'select') || ! str_contains($sql, 'from "ticket_comments"')) {
+                return;
+            }
+
+            $deleted = true;
+            $deleteRow($comment);
+        });
+
+        $url = "/api/tickets/{$ticket->id}/comments/{$comment->id}{$pathSuffix}";
+
+        $this->forgetGuards();
+
+        $response = match ($method) {
+            'PUT' => $this->apiPut($url, $payload, $token),
+            'POST' => $this->apiPost($url, $payload, $token),
+            'DELETE' => $this->withHeaders([
+                'Authorization' => 'Bearer '.$token,
+                'Accept' => 'application/json',
+                'Content-Type' => 'application/json',
+            ])->deleteJson($url, $payload),
+            default => $this->fail("Unsupported method {$method}."),
+        };
+
+        $response->assertNotFound()
+            ->assertExactJson(['message' => 'Not Found']);
+
+        $this->assertTrue($deleted);
+        $this->assertDatabaseHas('ticket_comments', [
+            'id' => $comment->id,
+            'body' => 'Before race',
+        ]);
     }
 
     /**
