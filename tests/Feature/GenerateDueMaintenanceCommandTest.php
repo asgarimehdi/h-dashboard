@@ -189,6 +189,12 @@ class GenerateDueMaintenanceCommandTest extends TestCase
      * and skips. Without it run 2 never waits on the guard: it writes its own
      * ticket, and the schedule ends up with two tickets for one occurrence.
      *
+     * Issue #2328: the holder also advances `next_due_at` like the real run
+     * does before committing. Run 2 must therefore re-check due-ness under
+     * the lock and leave the already-advanced schedule alone — otherwise the
+     * "open ticket exists" branch advances it a second time and silently
+     * skips a whole occurrence.
+     *
      * Holding the row lock is what proves the pair atomic: the lock is the
      * only thing between run 2's guard and its insert, so a run 2 that cannot
      * pass the lock cannot insert before run 1 commits.
@@ -207,6 +213,7 @@ class GenerateDueMaintenanceCommandTest extends TestCase
         $holder = null;
         $unitId = null;
         $scheduleId = null;
+        $advancedDue = now()->addMonthNoOverflow()->startOfSecond();
 
         $holderCode = <<<'PHP'
 $pdo = new PDO(
@@ -217,8 +224,10 @@ $pdo = new PDO(
 );
 $pdo->beginTransaction();
 $pdo->prepare('select id from maintenance_schedules where id = ? for update')->execute([$argv[6]]);
-$pdo->prepare('insert into tickets (ticket_code, subject, content, status, priority, unit_id, created_at, updated_at) values (?, ?, ?, ?, ?, ?, now(), now())')
-    ->execute([$argv[7], 'Race inspection', 'Generated from maintenance schedule #'.$argv[6], 'created', 'normal', $argv[8]]);
+$pdo->prepare('update maintenance_schedules set next_due_at = ?, last_generated_at = now() where id = ?')
+    ->execute([$argv[9], $argv[6]]);
+$pdo->prepare('insert into tickets (ticket_code, subject, content, status, priority, unit_id, schedule_id, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, now(), now())')
+    ->execute([$argv[7], 'Race inspection', 'Generated from maintenance schedule #'.$argv[6], 'created', 'normal', $argv[8], $argv[6]]);
 echo "locked\n";
 flush();
 usleep(2_000_000);
@@ -251,6 +260,7 @@ PHP;
                 (string) $scheduleId,
                 'T-'.strtoupper(bin2hex(random_bytes(4))),
                 (string) $unitId,
+                $advancedDue->toDateTimeString(),
             ], base_path());
             $holder->setTimeout(30);
             $holder->start();
@@ -281,6 +291,13 @@ PHP;
                 Ticket::where('unit_id', $unitId)->where('subject', 'Race inspection')->count(),
                 'Two overlapping runs wrote two maintenance tickets for one schedule (issue #1610).',
             );
+
+            $scheduleRow = DB::table('maintenance_schedules')->where('id', $scheduleId)->first();
+            $this->assertSame(
+                $advancedDue->toDateTimeString(),
+                Carbon::parse($scheduleRow->next_due_at)->toDateTimeString(),
+                'The second run advanced an already-advanced schedule again and skipped an occurrence (issue #2328).',
+            );
         } finally {
             $holder?->stop(1);
 
@@ -297,6 +314,115 @@ PHP;
 
             if ($unitId !== null) {
                 $side->table('tickets')->where('unit_id', $unitId)->delete();
+            }
+
+            if ($unitId !== null) {
+                $side->table('units')->where('id', $unitId)->delete();
+            }
+
+            DB::purge('pgsql_race');
+        }
+    }
+
+    /**
+     * Issue #2328: a schedule whose `unit_id` is nulled after the unlocked due
+     * read (e.g. the unit is deleted while an overlapping run waits on the row
+     * lock) must be skipped under the lock, not reach `Ticket::create()` with a
+     * null unit and fail the run.
+     */
+    public function test_overlapping_run_skips_schedule_whose_unit_was_nulled_after_due_read(): void
+    {
+        config(['database.connections.pgsql_race' => config('database.connections.pgsql')]);
+        DB::purge('pgsql_race');
+        $side = DB::connection('pgsql_race');
+
+        $holder = null;
+        $unitId = null;
+        $scheduleId = null;
+        $dueAt = now()->subDay()->startOfSecond();
+
+        $holderCode = <<<'PHP'
+$pdo = new PDO(
+    sprintf('pgsql:host=%s;port=%s;dbname=%s', $argv[1], $argv[2], $argv[3]),
+    $argv[4],
+    $argv[5],
+    [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION],
+);
+$pdo->beginTransaction();
+$pdo->prepare('select id from maintenance_schedules where id = ? for update')->execute([$argv[6]]);
+$pdo->prepare('update maintenance_schedules set unit_id = null where id = ?')->execute([$argv[6]]);
+echo "locked\n";
+flush();
+usleep(2_000_000);
+$pdo->commit();
+PHP;
+
+        try {
+            $unitId = $side->table('units')->insertGetId(['name' => 'Vanishing Ward']);
+            $scheduleId = $side->table('maintenance_schedules')->insertGetId([
+                'unit_id' => $unitId,
+                'title' => 'Orphaned race inspection',
+                'frequency' => 'monthly',
+                'recurrence_interval' => 1,
+                'next_due_at' => $dueAt,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+            $connection = config('database.connections.pgsql');
+
+            $holder = new Process([
+                PHP_BINARY,
+                '-r',
+                $holderCode,
+                (string) $connection['host'],
+                (string) $connection['port'],
+                (string) $connection['database'],
+                (string) $connection['username'],
+                (string) $connection['password'],
+                (string) $scheduleId,
+            ], base_path());
+            $holder->setTimeout(30);
+            $holder->start();
+
+            $deadline = microtime(true) + 10;
+            while (microtime(true) < $deadline && ! str_contains($holder->getOutput(), 'locked')) {
+                if (! $holder->isRunning()) {
+                    break;
+                }
+                usleep(20_000);
+            }
+
+            $this->assertStringContainsString(
+                'locked',
+                $holder->getOutput(),
+                'The first run never took the schedule row lock: '.$holder->getErrorOutput(),
+            );
+
+            $this->artisan('maintenance:generate-due')
+                ->expectsOutputToContain('Created 0 maintenance ticket(s)')
+                ->assertExitCode(0);
+
+            $holderExitCode = $holder->wait();
+            $this->assertSame(0, $holderExitCode, 'The first run failed: '.$holder->getErrorOutput());
+
+            $this->assertDatabaseCount('tickets', 0);
+
+            $scheduleRow = DB::table('maintenance_schedules')->where('id', $scheduleId)->first();
+            $this->assertNull($scheduleRow->last_generated_at);
+            $this->assertSame(
+                $dueAt->toDateTimeString(),
+                Carbon::parse($scheduleRow->next_due_at)->toDateTimeString(),
+            );
+        } finally {
+            $holder?->stop(1);
+
+            while (DB::transactionLevel() > 0) {
+                DB::rollBack();
+            }
+
+            if ($scheduleId !== null) {
+                $side->table('maintenance_schedules')->where('id', $scheduleId)->delete();
             }
 
             if ($unitId !== null) {
