@@ -33,11 +33,26 @@ the same PR that changes an endpoint.
   names (`api.*`).
 - **`App\OpenApi\Transformers\ApiContractTransformer`:** the error contract and
   document-level metadata Scramble cannot infer:
-  - `ErrorResponse` (`message`, optional `errors`) and `ValidationError`
-    (`message` + required `errors`) schemas;
-  - `Unauthorized` (401), `Forbidden` (403), `NotFound` (404) and
-    `ValidationError` (422) response components, wired onto every operation that
-    can produce them;
+  - `ErrorResponse` (`message`, optional `errors`), `ValidationError`
+    (`message` + required `errors`) and `DomainError` (`message` only, no
+    `errors`) schemas;
+  - `Unauthorized` (401), `Forbidden` (403), `NotFound` (404) and the two 422
+    variants: `ValidationError` for field validation, `DomainError` for a
+    state-conflict refusal, and `UnprocessableContent` (`anyOf` both) on
+    operations that can answer either (mixed body/query validation + domain
+    state conflict). Domain-capable operations are wired explicitly in
+    `DOMAIN_422_OPERATIONS`, not guessed from input presence;
+  - projected response schemas matching the controllers' allowlists instead of
+    raw Eloquent models: `DiseaseSummary` (`GET /gis/diseases` selects
+    `id,name_fa,slug`), `PersonProfile` (`PersonController::PERSON_COLUMNS`,
+    no `*_folded`, `u_id` nullable, optional relations), `PersonSummary`
+    (`HrStatsController` summary columns + optional PII `phone/birth_date/hire_date`
+    and relations) and `UnitSummary` (`UnitController::UNIT_COLUMNS`, no
+    `geom`/`name_folded`, optional relations, store-safe optional DB defaults);
+  - `POST /hardware/bulk-mark` / `bulk-delete` request bodies (`ids: integer[]`
+    1..500; `mark: boolean` required on bulk-mark), the two ticket creates
+    promoted to 201 (`POST /tickets`, `POST /tickets/{ticket}/attachments`), and
+    `POST /login` `expires_at` as a nullable `date-time` string;
   - `ServiceUnavailable` (503) — the same `message` envelope — wired onto the
     two Zabbix availability endpoints (`/zabbix/traffic`,
     `/zabbix/multi-latest`) that map an upstream failure to 503;
@@ -83,7 +98,10 @@ text are unchanged; clients that read the old `error` key must switch to
 ```
 
 `errors` is present only on 422. Clients must branch on the status code and
-`errors` keys, never on the `message` text.
+`errors` keys, never on the `message` text. On a 422, check for `errors`
+before reading it: a domain state conflict (closed ticket, stale audit,
+missing relation, …) returns `{message}` only (`DomainError`), while field
+validation returns `message` plus `errors` (`ValidationError`).
 
 ## Pagination and response envelopes (T4, #2211)
 
@@ -176,9 +194,12 @@ exposes only the JSON document route (`/docs/api.json`, local env or the
 - OpenAPI 3.1.2, relative server, no example values;
 - every `/api/*` route (all methods) has an operation — the 13 route groups are
   checked explicitly;
-- `ErrorResponse` / `ValidationError` / `ServiceUnavailable` components and
-  401/403/404/422 wiring on every applicable operation, plus 503 on exactly the
-  two Zabbix availability endpoints;
+- `ErrorResponse` / `ValidationError` / `DomainError` /
+  `UnprocessableContent` / `ServiceUnavailable` components and 401/403/404/422
+  wiring on every applicable operation, plus 503 on exactly the two Zabbix
+  availability endpoints; explicit domain-422 operation enumeration; projected
+  schemas checked against the controller allowlists; 201-and-no-200 on all
+  seven creates; bulk request bodies and login `expires_at` shape;
 - bearer security scheme, unique route-derived operationIds, and the
   `x-required-*` access metadata for representative routes;
 - binary download responses.
