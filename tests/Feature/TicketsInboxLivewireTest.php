@@ -1258,6 +1258,47 @@ class TicketsInboxLivewireTest extends TestCase
         $this->assertSame('created', $ticket->status);
     }
 
+    /**
+     * #2344 F9: the bulk candidate query locks multiple ticket rows with
+     * FOR UPDATE and had no ORDER BY, unlike every other multi-row lock in the
+     * codebase. Two overlapping bulks could acquire the same rows in opposite
+     * planner order and deadlock.
+     */
+    public function test_bulk_action_locks_ticket_candidates_in_id_order(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['view_assigned_tickets', 'manage_unit_tickets']);
+        $this->actingAs($user);
+
+        $ticket = $this->createTicket([
+            'status' => 'accepted',
+            'current_assignee_id' => $user->id,
+        ]);
+
+        /** @var list<string> $queries */
+        $queries = [];
+        DB::listen(function ($query) use (&$queries): void {
+            $queries[] = strtolower($query->sql);
+        });
+
+        Livewire::test('tickets.inbox')
+            ->set('selectedTickets', [$ticket->id])
+            ->set('bulkAction', 'complete')
+            ->call('executeBulkAction');
+
+        $lock = collect($queries)->first(
+            fn (string $sql): bool => str_starts_with(ltrim($sql), 'select')
+                && str_contains($sql, 'from "tickets"')
+                && str_contains($sql, 'for update')
+        );
+
+        $this->assertNotNull($lock, 'the bulk action must lock ticket candidates FOR UPDATE');
+        $this->assertStringContainsString(
+            'order by "id"',
+            $lock,
+            'the bulk ticket lock must order rows by id to avoid planner-order deadlocks: '.$lock
+        );
+    }
+
     public function test_bulk_complete_without_permission_is_forbidden(): void
     {
         ['user' => $user] = $this->createUserWithUnit(['view_assigned_tickets']);

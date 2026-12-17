@@ -31,6 +31,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 class TicketController extends Controller
 {
@@ -366,6 +367,18 @@ class TicketController extends Controller
             }
 
             $ticket = DB::transaction(function () use ($validated, $request, $storedFiles): Ticket {
+                // #2344 (F10): re-check destination eligibility on the locked
+                // row inside the create transaction, mirroring #2307 forward.
+                $targetUnit = TicketTransitionService::lockTargetUnit((int) $validated['unit_id']);
+
+                if ($targetUnit === null) {
+                    throw ValidationException::withMessages(['unit_id' => TicketTargetUnit::MISSING_REFUSAL]);
+                }
+
+                if (! TicketTargetUnit::isEligible($targetUnit)) {
+                    throw ValidationException::withMessages(['unit_id' => TicketTargetUnit::INELIGIBLE_REFUSAL]);
+                }
+
                 $ticket = Ticket::create([
                     ...$validated,
                     'ticket_code' => 'T-'.strtoupper(Str::random(8)),
