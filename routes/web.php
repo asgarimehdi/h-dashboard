@@ -82,6 +82,11 @@ Route::post('/logout', function () {
 Route::middleware('auth')->group(function () {
     Route::livewire('/select-context', 'select-context');
 
+    // #2343: self-service password change is account-scoped, not unit-scoped.
+    // A zero-unit account (memberships revoked or pre-assignment) can never
+    // satisfy `unit_context`/`/select-context`, so keep this inside `auth` only.
+    Route::livewire('/users/changepassword', 'auth.changepassword');
+
     Route::middleware('unit_context')->group(function () {
         Route::redirect('/', '/dashboard');
         Route::livewire('/dashboard', 'dashboard');
@@ -89,7 +94,6 @@ Route::middleware('auth')->group(function () {
         Route::middleware('role_or_permission:manage_users')->group(function () {
             Route::livewire('/users', 'users.index');
         });
-        Route::livewire('/users/changepassword', 'auth.changepassword');
 
         Route::middleware('role_or_permission:organization')->group(function () {
             Route::livewire('/units', 'units.index');
@@ -104,7 +108,10 @@ Route::middleware('auth')->group(function () {
                 ->middleware('can:import-units')
                 ->name('units.import');
             Route::livewire('/units/chart', 'units.chart');
-            Route::livewire('/units/{id}/map', 'units.map');
+            // #2343: numeric-only path segment -> non-numeric/overflow ids 404
+            // at route matching instead of reaching `mount(int $id)` and 500ing.
+            Route::livewire('/units/{id}/map', 'units.map')
+                ->where('id', '[0-9]{1,18}');
         });
 
         // ... more
@@ -210,6 +217,8 @@ Route::middleware('auth')->group(function () {
             // only way to read one is this authenticated, unit-scoped route.
             // `auth` + `unit_context` are inherited from the enclosing groups.
             Route::get('/{ticket}/attachments/{attachment}', [TicketAttachmentController::class, 'show'])
+                ->where('ticket', '[0-9]{1,18}')
+                ->where('attachment', '[0-9]{1,18}')
                 ->middleware('role_or_permission:view_assigned_tickets|view_all_tickets')
                 ->name('attachments.download');
         });

@@ -2,6 +2,7 @@
 
 use App\Services\AccessService;
 use App\Services\UnitTreeService;
+use Livewire\Attributes\Locked;
 use Livewire\Component;
 
 /**
@@ -44,6 +45,7 @@ return new class extends Component
     private const INITIAL_EXPAND_LEVELS = 3;
 
     /** Blade view rendered per node; receives $unit + $badgeData. */
+    #[Locked]
     public ?string $badgeView = null;
 
     /**
@@ -53,9 +55,11 @@ return new class extends Component
      *
      * @var array<int, mixed>
      */
+    #[Locked]
     public array $badgeData = [];
 
     /** Search input placeholder. */
+    #[Locked]
     public string $searchPlaceholder = 'جستجوی واحد...';
 
     /**

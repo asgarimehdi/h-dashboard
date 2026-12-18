@@ -185,6 +185,65 @@ class LoginLivewireTest extends TestCase
         $this->assertStringNotContainsString('secret123', json_encode($component->snapshot));
     }
 
+    // #2343: an outdated/weaker stored hash is transparently upgraded after
+    // successful authentication, before the session captures the hash.
+    public function test_successful_login_upgrades_an_outdated_password_hash(): void
+    {
+        $user = $this->makeUser('1234567890', 'secret123');
+        $weakHash = Hash::make('secret123', ['rounds' => 4]);
+        $user->forceFill(['password' => $weakHash])->save();
+
+        $this->assertTrue(Hash::needsRehash($weakHash));
+
+        Livewire::test('auth.login')
+            ->set('n_code', '1234567890')
+            ->set('password', 'secret123')
+            ->call('login')
+            ->assertHasNoErrors()
+            ->assertRedirect('/');
+
+        $user->refresh();
+        $this->assertNotSame($weakHash, $user->password);
+        $this->assertTrue(Hash::check('secret123', $user->password));
+        $this->assertFalse(Hash::needsRehash($user->password));
+        $this->assertTrue(Auth::check());
+    }
+
+    public function test_successful_login_does_not_rewrite_a_current_password_hash(): void
+    {
+        $user = $this->makeUser('1234567890', 'secret123');
+        $originalHash = $user->password;
+
+        $this->assertFalse(Hash::needsRehash($originalHash));
+
+        Livewire::test('auth.login')
+            ->set('n_code', '1234567890')
+            ->set('password', 'secret123')
+            ->call('login')
+            ->assertHasNoErrors()
+            ->assertRedirect('/');
+
+        $user->refresh();
+        $this->assertSame($originalHash, $user->password);
+    }
+
+    public function test_failed_login_does_not_upgrade_an_outdated_password_hash(): void
+    {
+        $user = $this->makeUser('1234567890', 'secret123');
+        $weakHash = Hash::make('secret123', ['rounds' => 4]);
+        $user->forceFill(['password' => $weakHash])->save();
+
+        Livewire::test('auth.login')
+            ->set('n_code', '1234567890')
+            ->set('password', 'wrong-password')
+            ->call('login')
+            ->assertHasErrors('n_code');
+
+        $this->assertFalse(Auth::check());
+        $user->refresh();
+        $this->assertSame($weakHash, $user->password);
+    }
+
     public function test_rate_limited_login_clears_password_from_state_and_snapshot(): void
     {
         $this->makeUser('1234567890', 'secret123');
@@ -212,6 +271,53 @@ class LoginLivewireTest extends TestCase
             ->assertHasErrors('n_code');
 
         $this->assertFalse(Auth::check());
+    }
+
+    // #2343: unknown accounts must still pay one password-hash check so login
+    // latency cannot be used as an account-existence oracle.
+    public function test_unknown_account_runs_a_dummy_hash_check(): void
+    {
+        Hash::shouldReceive('make')->zeroOrMoreTimes()->andReturn('dummy-hash');
+        Hash::shouldReceive('check')
+            ->once()
+            ->withArgs(fn ($plain, $hash) => $plain === 'whatever' && is_string($hash) && $hash !== '')
+            ->andReturn(false);
+
+        $component = Livewire::test('auth.login')
+            ->set('n_code', '0000000000')
+            ->set('password', 'whatever')
+            ->call('login')
+            ->assertHasErrors('n_code');
+
+        $this->assertSame('نام کاربری یا رمز عبور اشتباه است', (string) $component->errors()->first('n_code'));
+        $this->assertFalse(Auth::check());
+        $this->assertSame(1, RateLimiter::attempts($this->ipKey('0000000000')));
+        $this->assertSame(1, RateLimiter::attempts($this->accountKey('0000000000')));
+    }
+
+    // #2343: a soft-deleted account is absent for authentication purposes and
+    // must take the same dummy-hash path as an unknown n_code.
+    public function test_trashed_account_runs_a_dummy_hash_check(): void
+    {
+        $user = $this->makeUser('1234567890', 'secret123');
+        $realHash = $user->password;
+        $user->delete();
+
+        Hash::shouldReceive('make')->zeroOrMoreTimes()->andReturn('dummy-hash');
+        Hash::shouldReceive('check')
+            ->once()
+            ->withArgs(fn ($plain, $hash) => $plain === 'secret123' && is_string($hash) && $hash !== $realHash)
+            ->andReturn(false);
+
+        $component = Livewire::test('auth.login')
+            ->set('n_code', '1234567890')
+            ->set('password', 'secret123')
+            ->call('login')
+            ->assertHasErrors('n_code');
+
+        $this->assertSame('نام کاربری یا رمز عبور اشتباه است', (string) $component->errors()->first('n_code'));
+        $this->assertFalse(Auth::check());
+        $this->assertSame(1, RateLimiter::attempts($this->accountKey()));
     }
 
     public function test_missing_fields_fails_validation(): void
