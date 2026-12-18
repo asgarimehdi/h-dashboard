@@ -133,7 +133,9 @@ class AccessServiceMemoizationTest extends TestCase
 
     public function test_one_dashboard_render_resolves_the_access_array_once(): void
     {
-        $result = $this->createUserWithUnit(['map', 'calendar', 'organization']);
+        // #2339: the activity feed is manage_users-gated; grant it so this
+        // render exercises every dashboard accessor, including the feed.
+        $result = $this->createUserWithUnit(['map', 'calendar', 'organization', 'manage_users']);
         $this->actingAs($result['user']);
 
         $this->recordCacheReads();

@@ -315,6 +315,14 @@ return new class extends Component
     // آخرین فعالیت‌ها — TTL 2 دقیقه
     public function getRecentActivitiesProperty(): \Illuminate\Database\Eloquent\Collection
     {
+        // #2339: /activity-log requires `manage_users`, so the dashboard feed
+        // is gated the same way. Return an empty collection for non-holders
+        // so computed data never ships in the payload (same doctrine as
+        // `totalRoles` above).
+        if (! auth()->user()?->can('manage_users')) {
+            return new \Illuminate\Database\Eloquent\Collection;
+        }
+
         $scopeKey = \App\Support\ScopeCacheKey::hash(app(AccessService::class)->accessibleUnitIds());
 
         return app(\App\Services\CacheInvalidationServiceInterface::class)->remember('dashboard', $scopeKey, function () {
@@ -632,7 +640,8 @@ return new class extends Component
         </div>
     </x-card>
 
-    {{-- آخرین فعالیت‌ها --}}
+    {{-- آخرین فعالیت‌ها — #2339: هم‌گیت با صفحه‌ی activity-log (manage_users) --}}
+    @can('manage_users')
     <x-card shadow>
         <h3 class="font-bold text-sm mb-4 flex items-center gap-2">
             <x-icon name="o-clock" class="w-5 h-5 text-primary" />
@@ -667,6 +676,7 @@ return new class extends Component
             @endforelse
         </div>
     </x-card>
+    @endcan
 
     @assets
     <script src="{{ asset('js/chart/highcharts.js') }}"></script>
