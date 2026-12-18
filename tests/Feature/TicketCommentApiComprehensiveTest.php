@@ -631,6 +631,20 @@ class TicketCommentApiComprehensiveTest extends TestCase
 
     // ─── Show ────────────────────────────────────────────────────────────
 
+    public function test_comment_serializes_null_system_event_and_integer_user_id(): void
+    {
+        $this->authAsUserA();
+        $comment = $this->makeComment(['body' => 'سیستمی']);
+
+        $response = $this->apiGet("/api/tickets/{$this->ticket->id}/comments/{$comment->id}", $this->authToken);
+        $response->assertStatus(200);
+
+        $this->assertArrayHasKey('system_event', $response->json('data'));
+        $this->assertNull($response->json('data.system_event'));
+        $this->assertIsInt($response->json('data.user_id'));
+        $this->assertSame($this->user->id, $response->json('data.user_id'));
+    }
+
     public function test_show_returns_comment(): void
     {
         $this->authAsUserA();

@@ -18,7 +18,7 @@ use Illuminate\Support\Facades\DB;
  * @property string $body
  * @property string $body_html
  * @property bool $is_system
- * @property string $system_event
+ * @property string|null $system_event
  * @property Carbon|null $deleted_at
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at

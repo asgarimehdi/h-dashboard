@@ -19,7 +19,7 @@ use Illuminate\Http\Resources\Json\JsonResource;
  * @property-read int $id
  * @property-read int $ticket_id
  * @property-read int|null $parent_id
- * @property-read int|null $user_id
+ * @property-read int $user_id
  */
 class TicketCommentResource extends JsonResource
 {

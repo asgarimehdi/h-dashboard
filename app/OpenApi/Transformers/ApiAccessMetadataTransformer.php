@@ -7,7 +7,7 @@ use Dedoc\Scramble\Support\RouteInfo;
 use Illuminate\Support\Str;
 
 /**
- * Documents the gate every `/api` route already enforces (#2142).
+ * Documents the gate every `/api` route already enforces (#2142, #2335).
  *
  * Scramble infers the request/response shapes, but Spatie's `ability`,
  * `abilities`, `role_or_permission` and `permission` middleware are invisible
@@ -16,36 +16,45 @@ use Illuminate\Support\Str;
  * own middleware into `x-required-abilities` / `x-required-permissions` and a
  * short access line in the operation description.
  *
- * The values are the raw middleware parameters — `ability:a,b` is ANY of the
- * listed abilities, `abilities:a,b` is ALL of them. `role_or_permission`
- * accepts `role|permission` with `|` meaning ANY; see `docs/agents/api-auth.md`.
+ * The extension values are **ordered lists of per-middleware groups**:
+ *
+ *   [{"any": ["map", "bw"]}, {"any": ["manage_hardware"]}]
+ *
+ * Each middleware keeps its own ANY/ALL semantics — `ability:` is Sanctum ANY,
+ * `abilities:` is Sanctum ALL, and Spatie's `permission:` /
+ * `role_or_permission:` are ANY (`|` splits the alternatives). Groups are
+ * AND-combined: every group must pass, never flattened into one OR list. See
+ * `docs/agents/api-auth.md`.
  */
 final class ApiAccessMetadataTransformer
 {
     /**
-     * @var list<string>
+     * Middleware prefix => [extension bucket, group mode].
+     *
+     * @var array<string, array{0: 'abilities'|'permissions', 1: 'any'|'all'}>
      */
-    private const ABILITY_PREFIXES = ['ability:', 'abilities:'];
-
-    /**
-     * @var list<string>
-     */
-    private const PERMISSION_PREFIXES = ['permission:', 'role_or_permission:'];
+    private const MIDDLEWARE_PREFIXES = [
+        'ability:' => ['abilities', 'any'],
+        'abilities:' => ['abilities', 'all'],
+        'permission:' => ['permissions', 'any'],
+        'role_or_permission:' => ['permissions', 'any'],
+    ];
 
     public function __invoke(Operation $operation, RouteInfo $routeInfo): void
     {
-        $abilities = [];
-        $permissions = [];
+        /** @var array{abilities: list<array<string, list<string>>>, permissions: list<array<string, list<string>>>} $groups */
+        $groups = [
+            'abilities' => [],
+            'permissions' => [],
+        ];
 
         foreach ($routeInfo->route->gatherMiddleware() as $middleware) {
             if (! is_string($middleware)) {
                 continue;
             }
 
-            foreach ([self::ABILITY_PREFIXES, self::PERMISSION_PREFIXES] as $index => $prefixes) {
-                $prefix = $this->matchedPrefix($middleware, $prefixes);
-
-                if ($prefix === null) {
+            foreach (self::MIDDLEWARE_PREFIXES as $prefix => [$bucket, $mode]) {
+                if (! Str::startsWith($middleware, $prefix)) {
                     continue;
                 }
 
@@ -54,31 +63,34 @@ final class ApiAccessMetadataTransformer
                     fn (string $value): bool => $value !== '',
                 ));
 
-                if ($index === 0) {
-                    $abilities = [...$abilities, ...$values];
-                } else {
-                    $permissions = [...$permissions, ...$values];
+                // Duplicate values inside one middleware are meaningless; keep
+                // first-seen order so the spec matches the route declaration.
+                $values = array_values(array_unique($values));
+
+                if ($values !== []) {
+                    $groups[$bucket][] = [$mode => $values];
                 }
+
+                break;
             }
         }
 
-        $abilities = array_values(array_unique($abilities));
-        $permissions = array_values(array_unique($permissions));
-
-        if ($abilities !== []) {
-            $operation->setExtensionProperty('required-abilities', $abilities);
+        if ($groups['abilities'] !== []) {
+            $operation->setExtensionProperty('required-abilities', $groups['abilities']);
         }
 
-        if ($permissions !== []) {
-            $operation->setExtensionProperty('required-permissions', $permissions);
+        if ($groups['permissions'] !== []) {
+            $operation->setExtensionProperty('required-permissions', $groups['permissions']);
         }
 
         $lines = [];
-        if ($abilities !== []) {
-            $lines[] = 'Token abilit'.(count($abilities) === 1 ? 'y' : 'ies').': `'.implode('`, `', $abilities).'`.';
+        if ($groups['abilities'] !== []) {
+            $lines[] = 'Token abilit'.(count($groups['abilities']) === 1 ? 'y' : 'ies').': '
+                .$this->describeGroups($groups['abilities']).'.';
         }
-        if ($permissions !== []) {
-            $lines[] = 'Required permission'.(count($permissions) === 1 ? '' : 's').': `'.implode('`, `', $permissions).'`.';
+        if ($groups['permissions'] !== []) {
+            $lines[] = 'Required permission'.(count($groups['permissions']) === 1 ? '' : 's').': '
+                .$this->describeGroups($groups['permissions']).'.';
         }
 
         if ($lines !== []) {
@@ -87,16 +99,15 @@ final class ApiAccessMetadataTransformer
     }
 
     /**
-     * @param  list<string>  $prefixes
+     * @param  list<array<string, list<string>>>  $groups
      */
-    private function matchedPrefix(string $middleware, array $prefixes): ?string
+    private function describeGroups(array $groups): string
     {
-        foreach ($prefixes as $prefix) {
-            if (Str::startsWith($middleware, $prefix)) {
-                return $prefix;
-            }
-        }
+        return implode(', ', array_map(function (array $group): string {
+            $mode = array_key_first($group);
+            $values = $group[$mode];
 
-        return null;
+            return strtoupper((string) $mode).'(`'.implode('`, `', $values).'`)';
+        }, $groups));
     }
 }
