@@ -175,6 +175,14 @@ trait ImportWizardFlow
         ?array $optimisticSnapshots = null,
     ): void;
 
+    public function boot(): void
+    {
+        // #2342: read-only preview/status accessors are server-side data too.
+        // Authorize on every request (mount + every Livewire update) so a
+        // permission revoked mid-session cannot paginate or poll a preview.
+        $this->authorize($this->wizardConfig()['permission']);
+    }
+
     public function mount(): void
     {
         $this->compareKey = $this->wizardConfig()['compareKey'];
