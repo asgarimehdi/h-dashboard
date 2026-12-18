@@ -328,6 +328,7 @@ return new class extends Component
             'alert mb-4',
             'alert-info' => $latestBackupRun === null,
             'alert-success' => $latestBackupRun?->status === 'success',
+            'alert-warning' => $latestBackupRun?->status === 'warning',
             'alert-error' => $latestBackupRun?->status === 'failure',
         ]) role="status">
             <div>
@@ -338,15 +339,15 @@ return new class extends Component
                 @else
                     <p class="text-sm">
                         زمان: {{ $latestBackupRun->created_at?->format('Y-m-d H:i') }} —
-                        نتیجه: {{ $latestBackupRun->status === 'success' ? 'موفق' : 'ناموفق' }}
+                        نتیجه: {{ $latestBackupRun->status === 'success' ? 'موفق' : ($latestBackupRun->status === 'warning' ? 'هشدار' : 'ناموفق') }}
                     </p>
 
-                    @if($latestBackupRun->status === 'success' && $latestBackupRun->archive)
+                    @if(in_array($latestBackupRun->status, ['success', 'warning'], true) && $latestBackupRun->archive)
                         <p class="text-sm font-mono text-xs opacity-70">{{ $latestBackupRun->archive }}</p>
                     @endif
 
-                    @if($latestBackupRun->status === 'failure' && $latestBackupRun->message)
-                        <p class="text-sm">خطا: {{ $latestBackupRun->message }}</p>
+                    @if(in_array($latestBackupRun->status, ['failure', 'warning'], true) && $latestBackupRun->message)
+                        <p class="text-sm">{{ $latestBackupRun->status === 'failure' ? 'خطا: ' : 'هشدار: ' }}{{ $latestBackupRun->message }}</p>
                     @endif
                 @endif
 

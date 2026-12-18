@@ -323,6 +323,18 @@ test('the dedupe key stays fixed throughout a long failure streak', function () 
     expect(DB::table('notifications')->count())->toBe(1);
 });
 
+test('a warning run starts a new failure streak boundary like a success', function () {
+    BackupRun::create(['status' => BackupRun::STATUS_FAILURE, 'message' => 'first']);
+    $firstStreakStart = BackupRun::failureStreakStartId();
+
+    BackupRun::create(['status' => BackupRun::STATUS_WARNING, 'message' => 'skipped attachment payload']);
+    $newFailure = BackupRun::create(['status' => BackupRun::STATUS_FAILURE, 'message' => 'after warning']);
+
+    expect(BackupRun::consecutiveFailureCount())->toBe(1);
+    expect(BackupRun::failureStreakStartId())->toBe($newFailure->id);
+    expect(BackupRun::failureStreakStartId())->not->toBe($firstStreakStart);
+});
+
 test('a success starts a new streak with a new dedupe key', function () {
     $scheduled = blockScheduledBackupDirectory();
 

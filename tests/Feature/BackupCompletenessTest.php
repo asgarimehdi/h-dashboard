@@ -3,6 +3,7 @@
 use App\Console\Commands\PruneStaleCache;
 use App\Exceptions\BackupValidationException;
 use App\Models\Attachment;
+use App\Models\BackupRun;
 use App\Models\Person;
 use App\Models\Ticket;
 use App\Models\Unit;
@@ -21,6 +22,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Spatie\Permission\PermissionRegistrar;
@@ -489,7 +491,7 @@ test('a legacy attachment path spelling round-trips through export and restore',
         ->toBe($legacyStoredPath);
 });
 
-test('export skips missing and escaping attachment paths instead of failing', function () {
+test('export skips missing and escaping attachment paths and records the count', function () {
     [, , $user, $ticket, $attachment] = seedBackupCompletenessGraph();
 
     Attachment::create([
@@ -508,14 +510,84 @@ test('export skips missing and escaping attachment paths instead of failing', fu
         'file_size' => 7,
     ]);
 
+    Log::spy();
+
     $archive = app(BackupService::class)->exportAll();
     $entries = $this->backupZipEntries($archive->path);
+    $manifest = $this->backupZipJson($archive->path, 'manifest.json');
 
     expect($entries)->toHaveKey(ArchiveAttachments::entryName($attachment->file_path));
     expect(array_keys($entries))->not->toContain('files/attachments/missing-file.pdf');
     foreach (array_keys($entries) as $entry) {
         expect(str_contains($entry, '..'))->toBeFalse("Archive entry «{$entry}» must not carry a traversal segment.");
     }
+
+    expect($manifest['skipped_attachments'])->toBe(2);
+    expect($archive->skippedAttachments)->toBe(2);
+
+    Log::shouldHaveReceived('warning')
+        ->once()
+        ->withArgs(function (string $message, array $context): bool {
+            return str_contains($message, 'attachment')
+                && ($context['skipped_attachments'] ?? null) === 2
+                && is_array($context['attachment_ids'] ?? null);
+        });
+});
+
+test('a scheduled backup with a missing attachment payload is flagged in backup_runs and the manifest', function () {
+    [, , $user, $ticket, $attachment] = seedBackupCompletenessGraph();
+
+    $missing = Attachment::create([
+        'ticket_id' => $ticket->id,
+        'user_id' => $user->id,
+        'file_path' => 'attachments/missing-'.Str::lower(Str::random(8)).'.pdf',
+        'file_name' => 'missing.pdf',
+        'file_size' => 5,
+    ]);
+
+    Log::spy();
+
+    $this->artisan('backup:create')->assertExitCode(0);
+
+    $run = BackupRun::query()->latest('id')->firstOrFail();
+
+    expect($run->status)->toBe(BackupRun::STATUS_WARNING);
+    expect($run->archive)->toBeString();
+    expect($run->message)->toContain('1')->toContain('پیوست');
+
+    $archivePath = storage_path('app/private/backup/scheduled').'/'.$run->archive;
+    expect(file_exists($archivePath))->toBeTrue();
+
+    $manifest = $this->backupZipJson($archivePath, 'manifest.json');
+    expect($manifest['skipped_attachments'])->toBe(1);
+
+    $entries = $this->backupZipEntries($archivePath);
+    expect($entries)->toHaveKey(ArchiveAttachments::entryName($attachment->file_path));
+    expect($entries)->not->toHaveKey(ArchiveAttachments::entryName($missing->file_path));
+
+    Log::shouldHaveReceived('warning')
+        ->withArgs(fn (string $message, array $context): bool => ($context['skipped_attachments'] ?? null) === 1);
+});
+
+test('a per-table attachments export records its skipped payload count', function () {
+    [, , $user, $ticket] = seedBackupCompletenessGraph();
+
+    Attachment::create([
+        'ticket_id' => $ticket->id,
+        'user_id' => $user->id,
+        'file_path' => 'attachments/missing-table-'.Str::lower(Str::random(8)).'.pdf',
+        'file_name' => 'missing.pdf',
+        'file_size' => 5,
+    ]);
+
+    Log::spy();
+
+    $archive = app(BackupService::class)->exportTable('attachments');
+
+    expect($archive->skippedAttachments)->toBe(1);
+    Log::shouldHaveReceived('warning')
+        ->once()
+        ->withArgs(fn (string $message, array $context): bool => ($context['skipped_attachments'] ?? null) === 1);
 });
 
 test('per-table composite-key spatie tables restore exactly', function (string $table) {

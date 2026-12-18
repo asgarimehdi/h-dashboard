@@ -149,8 +149,9 @@ test('the manifest matches the pinned schema', function () {
 
     $manifest = $this->backupZipJson(app(BackupService::class)->exportAll()->path, 'manifest.json');
 
-    expect($manifest)->toHaveKeys(['version', 'exported_at', 'app_version', 'tables']);
+    expect($manifest)->toHaveKeys(['version', 'exported_at', 'app_version', 'tables', 'skipped_attachments']);
     expect($manifest['version'])->toBe(1);
+    expect($manifest['skipped_attachments'])->toBe(0);
     expect($manifest['exported_at'])->toBeString();
     expect($manifest['app_version'])->toBeString()->toMatch('/^[0-9a-f]{40}$/');
     expect($manifest['tables'])->toHaveCount(37);

@@ -236,7 +236,10 @@ class RestoreService
         }
 
         if ($archive['full']) {
-            return $this->restoreFull($source);
+            return $this->restoreFull(
+                $source,
+                $archive['rowCounts'] === [] ? null : $archive['rowCounts'],
+            );
         }
 
         return $this->restoreTable($archive['tables'][0], $source);
@@ -338,10 +341,11 @@ class RestoreService
      * constraint is ever violated — with the foreign keys switched on.
      *
      * @param  BackupSource|array<string, list<array<string, mixed>>>  $tables
+     * @param  array<string, int>|null  $expectedRowCounts  Manifest counts from the archive, if it carries one.
      *
      * @throws BackupValidationException
      */
-    public function restoreFull(BackupSource|array $tables): RestoreResult
+    public function restoreFull(BackupSource|array $tables, ?array $expectedRowCounts = null): RestoreResult
     {
         $source = $tables instanceof BackupSource ? $tables : new ArrayBackupSource($tables);
         $order = $this->registry->topologicalOrder();
@@ -363,11 +367,11 @@ class RestoreService
             $this->requireRevocableSessionStore();
         }
 
-        return DB::transaction(function () use ($source, $order): RestoreResult {
+        return DB::transaction(function () use ($source, $order, $expectedRowCounts): RestoreResult {
             $this->lockRestore();
 
             $this->requireEveryRegisteredTable($source->tables());
-            $this->validator->validateFullBackup($source);
+            $this->validator->validateFullBackup($source, $expectedRowCounts);
 
             $available = array_flip($source->tables());
 

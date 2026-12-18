@@ -141,6 +141,51 @@ test('a failed off-host copy fails backup:create and records the failure', funct
     expect($run->message)->toContain('off-host');
 });
 
+test('an off-host copy whose size does not match the local archive fails the scheduled run', function () {
+    $disk = Mockery::mock(FilesystemAdapter::class);
+    $disk->shouldReceive('put')->once()->andReturn(true);
+    $disk->shouldReceive('size')->once()->andReturn(1);
+
+    Storage::set('offhost_size_mismatch', $disk);
+
+    config([
+        'backup.offhost.disk' => 'offhost_size_mismatch',
+        'backup.offhost.path' => 'backups',
+    ]);
+
+    $this->artisan('backup:create')->assertExitCode(1);
+
+    $run = BackupRun::query()->latest('id')->firstOrFail();
+
+    expect($run->status)->toBe(BackupRun::STATUS_FAILURE);
+    expect($run->message)->toContain('off-host');
+});
+
+test('an off-host copy whose checksum does not match the local archive fails the scheduled run', function () {
+    $disk = Mockery::mock(FilesystemAdapter::class);
+    $disk->shouldReceive('put')->once()->andReturn(true);
+    $disk->shouldReceive('size')->once()->andReturnUsing(function (): int {
+        $archives = glob(storage_path('app/private/backup/scheduled').'/backup-full-*.zip') ?: [];
+
+        return (int) filesize($archives[0]);
+    });
+    $disk->shouldReceive('checksum')->once()->andReturn(str_repeat('0', 64));
+
+    Storage::set('offhost_checksum_mismatch', $disk);
+
+    config([
+        'backup.offhost.disk' => 'offhost_checksum_mismatch',
+        'backup.offhost.path' => 'backups',
+    ]);
+
+    $this->artisan('backup:create')->assertExitCode(1);
+
+    $run = BackupRun::query()->latest('id')->firstOrFail();
+
+    expect($run->status)->toBe(BackupRun::STATUS_FAILURE);
+    expect($run->message)->toContain('off-host');
+});
+
 test('a manual backup download still serves the local archive and logs when the off-host copy fails', function (string $route, array $parameters) {
     $this->seed(PermissionSeeder::class);
     $admin = User::factory()->create();

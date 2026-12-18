@@ -9,8 +9,10 @@ use Illuminate\Support\Carbon;
  * One `backup:create` attempt (issue #2056).
  *
  * The newest row is what the backup page shows; `consecutiveFailureCount()`
- * counts the leading `failure` rows (newest first) and is reset by a `success`
- * row, which is what gates the "two consecutive failures" notification.
+ * counts the leading `failure` rows (newest first) and is reset by any
+ * non-failure row — `success`, or `warning` for an archive that skipped
+ * attachment payloads (#2332) — which is what gates the "two consecutive
+ * failures" notification anyway.
  *
  * @property int $id
  * @property string $status
@@ -24,6 +26,13 @@ class BackupRun extends Model
     public const STATUS_SUCCESS = 'success';
 
     public const STATUS_FAILURE = 'failure';
+
+    /**
+     * The archive was written but is incomplete (issue #2332): at least one
+     * `attachments` row references a missing or unsafe payload the archive
+     * could not carry.
+     */
+    public const STATUS_WARNING = 'warning';
 
     /**
      * The number of recent rows `consecutiveFailureCount()` inspects. A longer
@@ -90,8 +99,9 @@ class BackupRun extends Model
      */
     public static function failureStreakStartId(): ?int
     {
+        // A warning run produced an archive and resets the failure streak too.
         $lastSuccessId = static::query()
-            ->where('status', self::STATUS_SUCCESS)
+            ->where('status', '!=', self::STATUS_FAILURE)
             ->max('id');
 
         $query = static::query()->where('status', self::STATUS_FAILURE);

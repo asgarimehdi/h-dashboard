@@ -100,17 +100,25 @@ class CreateBackup extends Command
     }
 
     /**
-     * Record the successful attempt, isolated like `recordFailure()`.
+     * Record the attempt for a written archive, isolated like
+     * `recordFailure()`.
      *
      * The archive exists, so losing the bookkeeping row must not turn the run
-     * into a failure: log it loudly and let the command report success.
+     * into a failure: log it loudly and let the command report success. A
+     * backup whose export skipped attachment payloads is recorded as a
+     * WARNING with the count in `message` (issue #2332), never as green.
      */
     private function recordSuccess(BackupArchive $archive): void
     {
         try {
+            $skipped = $archive->skippedAttachments;
+
             BackupRun::create([
-                'status' => BackupRun::STATUS_SUCCESS,
+                'status' => $skipped > 0 ? BackupRun::STATUS_WARNING : BackupRun::STATUS_SUCCESS,
                 'archive' => $archive->filename,
+                'message' => $skipped > 0
+                    ? sprintf('%d فایل پیوست گمشده یا نامعتبر در بک‌آپ رد شد؛ آرشیو ناقص است.', $skipped)
+                    : null,
             ]);
         } catch (Throwable $recordError) {
             // #2110: the log line alone is invisible for a scheduled run, so

@@ -286,6 +286,63 @@ test('a full restore inserts a table larger than one chunk', function () {
         ->count())->toBe(1);
 });
 
+test('a full restore refuses an archive whose table rows do not match the manifest count', function () {
+    seedBackupGraph();
+
+    $archive = app(BackupService::class)->exportAll();
+    $entries = $this->backupZipEntries($archive->path);
+    $users = json_decode($entries['users.json'], true, 512, JSON_THROW_ON_ERROR);
+
+    expect($users)->not->toBeEmpty();
+    array_pop($users);
+    $entries['users.json'] = json_encode($users, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+
+    $tampered = $this->backupMakeZip(
+        storage_path('app/private/backup/tampered-row-count-'.Str::random(8).'.zip'),
+        $entries
+    );
+
+    $before = DB::table('users')->count();
+    $caught = null;
+
+    try {
+        app(RestoreService::class)->restoreArchive($tampered);
+    } catch (BackupValidationException $e) {
+        $caught = $e;
+    }
+
+    expect($caught)->toBeInstanceOf(BackupValidationException::class);
+    expect($caught->getMessage())->toContain('users');
+    expect(DB::table('users')->count())->toBe($before);
+});
+
+test('a full restore accepts an older manifest without per-table row counts', function () {
+    seedBackupGraph();
+
+    $archive = app(BackupService::class)->exportAll();
+    $entries = $this->backupZipEntries($archive->path);
+    $manifest = $this->backupZipJson($archive->path, 'manifest.json');
+
+    // Pre-count manifests listed table names only; no row-count metadata.
+    $entries['manifest.json'] = json_encode([
+        'version' => 1,
+        'exported_at' => $manifest['exported_at'],
+        'app_version' => $manifest['app_version'],
+        'tables' => array_column($manifest['tables'], 'table'),
+    ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+
+    $legacy = $this->backupMakeZip(
+        storage_path('app/private/backup/legacy-manifest-'.Str::random(8).'.zip'),
+        $entries
+    );
+
+    $result = app(RestoreService::class)->restoreArchive($legacy);
+
+    expect($result->full)->toBeTrue();
+    expect($result->tables)->toHaveCount(37);
+    expect(DB::table('users')->where('id', 1001)->count())->toBe(1);
+});
+
 test('a full backup accepts a parent in a later chunk and rejects a missing one', function () {
     for ($index = 1; $index <= 600; $index++) {
         Person::factory()->create(['n_code' => sprintf('1%09d', $index)]);

@@ -177,16 +177,19 @@ class BackupImportValidator
      * Pass 2 per child table: the reference checks against those sets.
      *
      * @param  BackupSource|array<string, list<array<string, mixed>>>  $tables
+     * @param  array<string, int>|null  $expectedRowCounts  Manifest counts to verify while streaming (issue #2332).
      *
      * @throws BackupValidationException
      */
-    public function validateFullBackup(BackupSource|array $tables): void
+    public function validateFullBackup(BackupSource|array $tables, ?array $expectedRowCounts = null): void
     {
         $source = $tables instanceof BackupSource ? $tables : new ArrayBackupSource($tables);
 
         $problems = new ValidationProblems;
         $available = $source->tables();
         $availableSet = array_flip($available);
+        /** @var array<string, int> $actualRowCounts */
+        $actualRowCounts = [];
 
         /** @var array<string, array<string, true>> $parentColumns table => (column => true) */
         $parentColumns = [];
@@ -205,6 +208,7 @@ class BackupImportValidator
             $seen[$table] = [];
 
             foreach ($source->rows($table) as $row) {
+                $actualRowCounts[$table] = ($actualRowCounts[$table] ?? 0) + 1;
                 $this->columnProblems($table, $row, $problems);
                 $this->accumulateDuplicate($table, $row, $seen[$table], $problems);
 
@@ -259,6 +263,27 @@ class BackupImportValidator
                         relatedTable: $edge->parentTable,
                     ));
                 }
+            }
+        }
+
+        if ($expectedRowCounts !== null) {
+            foreach ($expectedRowCounts as $table => $expected) {
+                $table = (string) $table;
+                $actual = $actualRowCounts[$table] ?? 0;
+
+                if ($actual === $expected) {
+                    continue;
+                }
+
+                $problems->add(new BackupProblem(
+                    kind: BackupProblem::KIND_ROW_COUNT_MISMATCH,
+                    table: $table,
+                    rowId: null,
+                    column: 'rows',
+                    value: $actual,
+                    relatedTable: $table,
+                    expectedRows: $expected,
+                ));
             }
         }
 
