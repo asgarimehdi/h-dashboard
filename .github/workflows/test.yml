@@ -1549,7 +1549,7 @@ jobs:
         # shard owns Services/Console/Jobs/Rules/Exports/Imports).
         # `--min=41` is the measured beta floor (#1502); the `=` on both
         # options is load-bearing.
-        run: ./vendor/bin/pest --mutate --parallel --covered-only --min=41 --ignore='app/Http,app/View,app/Policies,app/Providers,app/Exceptions,app/Observers,app/Models,app/Support,app/Traits,app/Listeners'
+        run: ./vendor/bin/pest --mutate --parallel --processes=6 --profile --covered-only --min=41 --ignore='app/Http,app/View,app/Policies,app/Providers,app/Exceptions,app/Observers,app/Models,app/Support,app/Traits,app/Listeners'
 
   mutation-support:
     name: Mutation Testing (Support)
