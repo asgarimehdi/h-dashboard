@@ -167,6 +167,8 @@ test('dashboard activity feed and link are gated on manage_users', function () {
 
     // #2339: /activity-log requires manage_users, so the dashboard must not
     // surface the same feed or a link into a 403 to non-holders.
+    $this->get('/activity-log')->assertForbidden();
+
     $component = Livewire::test('dashboard')
         ->assertDontSee('فعالیت محرمانه واحد')
         ->assertDontSee('/activity-log')
@@ -174,6 +176,8 @@ test('dashboard activity feed and link are gated on manage_users', function () {
     expect($component->instance()->recentActivities)->toHaveCount(0);
 
     $this->user->givePermissionTo('manage_users');
+
+    $this->get('/activity-log')->assertOk();
 
     $holder = Livewire::test('dashboard')
         ->assertSee('فعالیت محرمانه واحد')
