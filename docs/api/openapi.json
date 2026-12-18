@@ -6251,6 +6251,17 @@
                                             "type": "object",
                                             "properties": {
                                                 "message": {
+                                                    "type": "string"
+                                                }
+                                            },
+                                            "required": [
+                                                "message"
+                                            ]
+                                        },
+                                        {
+                                            "type": "object",
+                                            "properties": {
+                                                "message": {
                                                     "type": "string",
                                                     "const": "No change data in audit to restore from."
                                                 }
