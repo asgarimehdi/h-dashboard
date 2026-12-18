@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Exports\HardwareExport;
 use App\Http\Requests\UnitScopedRequest;
 use App\Models\Hardware;
+use App\Support\DatabaseSnapshot;
 use App\Support\HardwareFilters;
 use Illuminate\Routing\Controller;
 use Maatwebsite\Excel\Facades\Excel;
@@ -39,9 +40,10 @@ class HardwareExportController extends Controller
 
         $filename = 'hardware-'.now()->format('Ymd-His');
 
-        return Excel::download(
+        // #2345: the chunked OFFSET read needs one stable snapshot.
+        return DatabaseSnapshot::read(fn () => Excel::download(
             new HardwareExport($query, $columns),
             "{$filename}.xlsx"
-        );
+        ));
     }
 }

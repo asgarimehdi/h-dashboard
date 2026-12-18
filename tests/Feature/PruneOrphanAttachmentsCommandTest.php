@@ -8,6 +8,7 @@ use App\Models\Unit;
 use App\Models\User;
 use Database\Seeders\PermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use PHPUnit\Framework\Attributes\CoversNothing;
 use Tests\Support\Concerns\InteractsWithTestSetup;
@@ -455,5 +456,43 @@ class PruneOrphanAttachmentsCommandTest extends TestCase
             ->assertExitCode(1);
 
         Storage::disk('local')->assertExists($fresh);
+    }
+
+    /**
+     * #2345: the referenced set was loaded once, so an attachment row inserted
+     * (restore/in-flight upload) after the scan but before the delete chunk
+     * still lost its file. The command re-reads the referenced set before each
+     * delete chunk and keeps anything now referenced.
+     */
+    public function test_a_file_referenced_between_scan_and_delete_is_not_deleted(): void
+    {
+        Storage::fake('local');
+        Storage::fake('public');
+
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['create_ticket']);
+        $ticket = $this->ticketFor($user, $unit, 'raced');
+        $path = $this->orphanFile('restored.pdf');
+
+        $injected = false;
+        DB::listen(function ($query) use (&$injected, $path, $ticket, $user): void {
+            if ($injected) {
+                return;
+            }
+
+            if (! str_contains($query->sql, 'from "attachments"')
+                || ! str_contains($query->sql, '"file_path"')) {
+                return;
+            }
+
+            // Inserted right after the initial scan read the (stale) set.
+            $injected = true;
+            $this->attachmentRow($path, $ticket, $user);
+        });
+
+        $this->artisan('attachments:prune-orphans', ['--grace-minutes' => 0])
+            ->assertExitCode(0);
+
+        expect($injected)->toBeTrue();
+        Storage::disk('local')->assertExists($path);
     }
 }

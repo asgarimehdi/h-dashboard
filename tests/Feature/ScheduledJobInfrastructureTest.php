@@ -156,6 +156,10 @@ class ScheduledJobInfrastructureTest extends TestCase
             'sanctum:prune-expired' => 60,
             'backup:create' => 120,
             'ops:check' => 5,
+            // #2345: reports:generate-daily and the every-5-minute Zabbix job
+            // used the default 1440-minute expiry, so a crashed run held its
+            // lock for 24h (skipping a day of reports / stopping Zabbix sync).
+            'reports:generate-daily' => 120,
         ];
 
         foreach ($expected as $command => $minutes) {
@@ -167,6 +171,14 @@ class ScheduledJobInfrastructureTest extends TestCase
             $this->assertTrue($event->withoutOverlapping, "{$command} must not overlap itself");
             $this->assertSame($minutes, $event->expiresAt, "{$command} must expire after {$minutes} minutes");
         }
+
+        $zabbix = collect($events)->first(
+            fn ($event) => ($event->description ?? null) === SyncZabbixJob::class
+        );
+
+        $this->assertNotNull($zabbix, SyncZabbixJob::class.' must stay in the schedule');
+        $this->assertTrue($zabbix->withoutOverlapping, 'SyncZabbixJob must not overlap itself');
+        $this->assertSame(10, $zabbix->expiresAt, 'SyncZabbixJob must expire after 10 minutes');
     }
 
     /**

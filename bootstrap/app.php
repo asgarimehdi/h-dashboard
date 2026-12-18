@@ -116,12 +116,12 @@ return Application::configure(basePath: dirname(__DIR__))
         // just the default worker would never run it.
         $schedule->command('reports:generate-daily')
             ->dailyAt('06:00')
-            ->withoutOverlapping();
+            ->withoutOverlapping(120);
 
         // Zabbix sync — every 5 minutes (dispatched as queued job)
         $schedule->job(new SyncZabbixJob)
             ->everyFiveMinutes()
-            ->withoutOverlapping();
+            ->withoutOverlapping(10);
 
         // Issue #2333: evaluate config/monitoring.php thresholds and write the
         // scheduler heartbeat row. Every five minutes keeps the stale-heartbeat

@@ -4,6 +4,7 @@ namespace App\Console\Commands;
 
 use App\Models\ActivityLog;
 use App\Models\ActivityLogArchive;
+use Illuminate\Cache\Lock;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -102,26 +103,33 @@ class ArchiveOldRecords extends Command
             // rows already written were left in the archive while the delete never
             // ran — a half-finished archive that the next run then double-counts.
             // One transaction per chunk makes the pair atomic.
-            $query->orderBy('id')->chunkById(1000, function ($logs) use (&$moved) {
+            $query->orderBy('id')->chunkById(1000, function ($logs) use (&$moved, $lock) {
                 DB::transaction(function () use ($logs, &$moved) {
-                    /** @var ActivityLog $log */
-                    foreach ($logs as $log) {
-                        // Write through the model rather than ActivityLogArchive::insert().
-                        // The bulk insert passed the `array` casts straight to PDO —
-                        // Connection::prepareBindings() special-cases only
-                        // DateTimeInterface and bool, so the array reached Postgres
-                        // untouched and the whole chunk died with 22P02 /
-                        // "Array to string conversion". Letting the model's `array`
-                        // cast do the encoding fixes both json columns and any
-                        // future one in the same move.
-                        (new ActivityLogArchive)->forceFill($this->mapArchiveRow($log))->save();
-                    }
+                    // #2345: write through the model so its `array` casts encode
+                    // the json columns (the old bulk insert reached PDO as arrays
+                    // and died with 22P02, #870), then hand the cast attributes
+                    // to insertOrIgnore. The unique `original_id` index turns a
+                    // duplicate insert from a lost/expired lock into a no-op.
+                    $rows = $logs->map(
+                        fn (ActivityLog $log): array => (new ActivityLogArchive)
+                            ->forceFill($this->mapArchiveRow($log))
+                            ->getAttributes()
+                    )->all();
+
+                    ActivityLogArchive::query()->insertOrIgnore($rows);
 
                     $ids = $logs->pluck('id')->all();
-                    ActivityLog::whereIn('id', $ids)->delete();
-
-                    $moved += count($ids);
+                    $moved += ActivityLog::whereIn('id', $ids)->delete();
                 });
+
+                // #2345: keep the lock alive on long runs; a run that lost it
+                // must abort instead of racing a second archiver.
+                if ($lock instanceof Lock
+                    && ! $lock->refresh(self::LOCK_TTL_SECONDS)) {
+                    throw new RuntimeException(
+                        'data:archive lost its lock mid-run; aborting to avoid concurrent archival.'
+                    );
+                }
             });
 
             $this->line("  Archived {$moved} record(s) to activity_log_archives.");
@@ -180,6 +188,7 @@ class ArchiveOldRecords extends Command
     private function mapArchiveRow(ActivityLog $log): array
     {
         return [
+            'original_id' => $log->id,
             'user_id' => $log->user_id,
             'type' => $log->type,
             'subject_type' => $log->subject_type,
@@ -218,10 +227,13 @@ class ArchiveOldRecords extends Command
 
         try {
             DB::transaction(function () use ($firstChunk) {
-                /** @var ActivityLog $log */
-                foreach ($firstChunk as $log) {
-                    (new ActivityLogArchive)->forceFill($this->mapArchiveRow($log))->save();
-                }
+                $rows = $firstChunk->map(
+                    fn (ActivityLog $log): array => (new ActivityLogArchive)
+                        ->forceFill($this->mapArchiveRow($log))
+                        ->getAttributes()
+                )->all();
+
+                ActivityLogArchive::query()->insertOrIgnore($rows);
 
                 // Deliberate: rolls the validation back.
                 throw new RuntimeException('data:archive dry-run rollback');
