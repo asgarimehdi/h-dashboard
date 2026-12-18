@@ -9,6 +9,7 @@ use Database\Seeders\PermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Livewire\Features\SupportLifecycleHooks\DirectlyCallingLifecycleHooksNotAllowedException;
 use Livewire\Livewire;
 use Tests\Support\Concerns\InteractsWithTestSetup;
 use Tests\TestCase;
@@ -62,6 +63,23 @@ test('search page starts with empty state', function () {
         ->assertSet('results.todos', [])
         ->assertSet('results.users', [])
         ->assertSet('results.units', []);
+});
+
+/**
+ * #2048 behavioural ratchet. search.index is read-only at the Livewire surface
+ * (it returns projections and writes no rows/dispatches no events), so the
+ * server-side outcome it owns is `mount()` — the lifecycle hook must not be
+ * callable as a remote action on an open tab. Mirrors maps.map / maps.route.
+ */
+test('search mount cannot be called as a client action', function () {
+    $this->actingAs($this->user);
+
+    $component = Livewire::test('search.index')
+        ->assertSet('query', '');
+
+    $this->expectException(DirectlyCallingLifecycleHooksNotAllowedException::class);
+
+    $component->call('mount');
 });
 
 test('single persian letter does not search, and the public method stays guarded', function () {
