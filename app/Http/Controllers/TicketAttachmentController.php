@@ -65,6 +65,8 @@ class TicketAttachmentController extends Controller
             return $result;
         }
 
+        $accessibleIds = $request->accessibleIds();
+
         $request->validate([
             // Deliberately the web create form's allowlist, not the wider
             // completion list (`docx`/`xlsx` are out of scope for #2140).
@@ -81,11 +83,17 @@ class TicketAttachmentController extends Controller
         $path = $file->store('attachments', 'local');
 
         try {
-            $outcome = DB::transaction(function () use ($ticket, $request, $name, $size, $path): Attachment|string {
+            $outcome = DB::transaction(function () use ($ticket, $request, $name, $size, $path, $accessibleIds): Attachment|string {
                 $row = TicketTransitionService::lockTicket($ticket->id);
 
                 if ($row === null) {
                     return 'missing';
+                }
+
+                // #2378: a concurrent forward can move the ticket out of the
+                // caller's scope before the upload acquires the lock.
+                if (! in_array((int) $row->unit_id, array_map('intval', array_values($accessibleIds)), true)) {
+                    return 'out-of-scope';
                 }
 
                 // #929/#1633: a closed (or archived) ticket is immutable. The
@@ -105,7 +113,7 @@ class TicketAttachmentController extends Controller
                     'user_id' => $request->user()->id,
                     'action' => 'attachment_added',
                     'description' => "پیوست «{$name}» به تیکت اضافه شد.",
-                    'to_unit_id' => $ticket->unit_id,
+                    'to_unit_id' => (int) $row->unit_id,
                     'is_internal' => false,
                 ]);
 
@@ -127,6 +135,7 @@ class TicketAttachmentController extends Controller
 
             return match ($outcome) {
                 'missing' => response()->json(['message' => 'Ticket no longer exists.'], 422),
+                'out-of-scope' => response()->json(['message' => 'Ticket not accessible.'], 403),
                 'closed' => response()->json(['message' => 'Closed tickets cannot be edited.'], 422),
                 default => response()->json([
                     'message' => 'This ticket already has the maximum of '.Attachment::MAX_PER_TICKET.' attachments.',

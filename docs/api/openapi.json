@@ -9668,14 +9668,14 @@
                             }
                         }
                     },
+                    "403": {
+                        "$ref": "#/components/responses/Forbidden"
+                    },
                     "422": {
                         "$ref": "#/components/responses/UnprocessableContent"
                     },
                     "404": {
                         "$ref": "#/components/responses/NotFound"
-                    },
-                    "403": {
-                        "$ref": "#/components/responses/Forbidden"
                     },
                     "429": {
                         "description": "Too many requests",

@@ -238,6 +238,7 @@ class TicketTransitionNotificationTest extends TestCase
         // service returns before registering its afterCommit callback.
         $this->fakeLockedTicketRow((object) [
             'id' => $ticket->id,
+            'unit_id' => $ticket->unit_id,
             'status' => 'accepted',
             'current_assignee_id' => $actor->id,
         ]);

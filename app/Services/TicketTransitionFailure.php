@@ -40,4 +40,10 @@ enum TicketTransitionFailure: string
      * transaction's lock — e.g. a concurrent `toggleTicketCapability`.
      */
     case IneligibleTarget = 'ineligible-target';
+
+    /**
+     * #2378: a concurrent committed forward moved the ticket out of the
+     * caller's accessible-unit set between route-model binding and the lock.
+     */
+    case OutOfScope = 'out-of-scope';
 }
