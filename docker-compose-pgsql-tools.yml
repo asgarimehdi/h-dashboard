@@ -1,0 +1,42 @@
+# Opt-in admin UIs for the Docker database/Redis stack (#2334).
+#
+#   PGADMIN_DEFAULT_PASSWORD=... \
+#     docker compose -f docker-compose-pgsql-.yml \
+#       -f docker-compose-pgsql-tools.yml --profile tools up -d
+#
+# Both ports bind to 127.0.0.1 only. Keep this profile off production hosts
+# unless you really need it, and never commit a PGADMIN_DEFAULT_PASSWORD.
+services:
+
+  # --- pgAdmin (optional admin UI) ---
+  pgadmin:
+    image: dpage/pgadmin4:9.19.0@sha256:3591b3d02910dcd817dec6fcaa681c278ba6966945283dd0ea0042731c330c83
+    container_name: h-dashboard-pgadmin
+    restart: unless-stopped
+    profiles:
+      - tools
+    ports:
+      - "127.0.0.1:8082:80"
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_DEFAULT_EMAIL:-admin@example.com}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_DEFAULT_PASSWORD:?PGADMIN_DEFAULT_PASSWORD must be set to enable the tools profile}
+    # networks:
+    #   - app-network
+    depends_on:
+      - postgis
+
+  # --- phpRedisAdmin (optional admin UI) ---
+  phpredisadmin:
+    image: erikdubbelboer/phpredisadmin:1.28.0@sha256:657301376446eb83b1d74a0ec74b4923a3cba46bdd17b0f4fab59067f7470a97
+    container_name: h-dashboard-phpredisadmin
+    restart: unless-stopped
+    profiles:
+      - tools
+    environment:
+      - REDIS_1_HOST=redis
+      - REDIS_1_PORT=6379
+      - REDIS_1_AUTH=${REDIS_PASSWORD}
+    ports:
+      - "127.0.0.1:8083:80"
+    depends_on:
+      - redis

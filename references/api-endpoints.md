@@ -655,16 +655,19 @@ Blade:
 
 ### Docker (local development)
 
-`docker-compose-pgsql-.yml` runs the full stack:
+`docker-compose-pgsql-.yml` runs PostGIS and Redis (Redis uses AOF plus a
+bounded `256mb` `volatile-lru` policy):
 
 | Service | Image | Port |
 |---|---|---|
 | PostGIS | `postgis/postgis:16-3.4` | 5432 |
 | Redis | `redis:8.12.0` (requirepass `REDIS_PASSWORD`) | 6379 |
-| pgAdmin | `dpage/pgadmin4:9.19.0` | 8082 |
-| phpRedisAdmin | `erikdubbelboer/phpredisadmin:1.28.0` | 8083 |
 
 `docker compose -f docker-compose-pgsql-.yml up -d`
+
+Optional admin UIs (`pgAdmin` 8082, `phpRedisAdmin` 8083) live in
+`docker-compose-pgsql-tools.yml` behind the `tools` profile and require
+`PGADMIN_DEFAULT_PASSWORD` — see `install-guid.md` §5.
 
 > **Note:** Postgres only reads `POSTGRES_PASSWORD` on first init of the `postgis_data` volume. To change a password on an existing volume: `docker exec -it h-dashboard-postgis psql -U <user> -d <db> -c "ALTER USER <user> WITH PASSWORD '<new>';\"`. Recreating without `-v` does NOT apply the change.
 
