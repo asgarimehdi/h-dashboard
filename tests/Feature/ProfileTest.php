@@ -1,12 +1,14 @@
 <?php
 
 use App\Models\Person;
+use App\Models\Ticket;
 use App\Models\Todo;
 use App\Models\Unit;
 use App\Models\User;
 use Database\Seeders\PermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Hash;
+use Livewire\Features\SupportLifecycleHooks\DirectlyCallingLifecycleHooksNotAllowedException;
 use Livewire\Livewire;
 use Tests\Support\Concerns\InteractsWithTestSetup;
 use Tests\TestCase;
@@ -143,4 +145,49 @@ test('todo stats count only the viewer rows of the accessible unit', function ()
     Livewire::test('profile.index')
         ->assertSet('totalTodos', 1)
         ->assertSet('completedTodos', 1);
+});
+
+// Issue #2347 (F-5): pendingTickets used to be `totalTickets - completedTickets`,
+// which counted rejected and archived tickets as active. The canonical definition
+// is Ticket::scopeOpen(): created/forwarded/accepted and not archived.
+test('pending ticket stat counts only open non-archived tickets', function () {
+    $this->actingAs($this->user);
+
+    foreach (['created', 'accepted', 'forwarded', 'completed', 'rejected'] as $status) {
+        Ticket::factory()->create([
+            'user_id' => $this->user->id,
+            'unit_id' => $this->unit->id,
+            'status' => $status,
+        ]);
+    }
+
+    Ticket::factory()->created()->create([
+        'user_id' => $this->user->id,
+        'unit_id' => $this->unit->id,
+        'archived_at' => now(),
+    ]);
+
+    Livewire::test('profile.index')
+        ->assertSet('totalTickets', 6)
+        ->assertSet('completedTickets', 1)
+        ->assertSet('pendingTickets', 3);
+});
+
+/**
+ * #2048 behavioural ratchet. profile.index is a read-only surface: it persists
+ * nothing and dispatches no event, so the server-side outcome it owns is
+ * `mount()` — the entry point that resolves the viewer and aggregates the
+ * ticket/todo stats (#2347 F-5). Livewire refuses lifecycle hooks as remote
+ * actions, so a delegated client action cannot re-run `mount()` to reset that
+ * state. Mirrors the guard on maps.map / maps.route / maps.route2.
+ */
+test('profile mount cannot be called as a client action', function () {
+    $this->actingAs($this->user);
+
+    $page = Livewire::test('profile.index')
+        ->assertSet('totalTodos', 1);
+
+    $this->expectException(DirectlyCallingLifecycleHooksNotAllowedException::class);
+
+    $page->call('mount');
 });

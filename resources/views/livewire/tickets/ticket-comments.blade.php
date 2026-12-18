@@ -590,6 +590,10 @@ return new class extends Component
 <div>
     <x-modal wire:model="showModal" title="کامنت‌ها و گفتگو" separator class="max-w-2xl">
         @if ($this->ticket)
+            @php
+                $ticketIsOpen = ! in_array($this->ticket->status, \App\Models\Ticket::CLOSED_STATUSES, true)
+                    && $this->ticket->archived_at === null;
+            @endphp
             <div class="space-y-4 text-right" dir="rtl">
                 {{-- Ticket header --}}
                 <div class="p-3 bg-base-200/60 rounded-lg">
@@ -600,12 +604,23 @@ return new class extends Component
                     <p class="text-sm mt-1">{{ $this->ticket->subject }}</p>
                 </div>
 
-                {{-- New comment form --}}
-                <div class="flex gap-2 items-start">
-                    <x-input wire:model="body" placeholder="نظر خود را بنویسید..." class="flex-1" />
-                    <x-ui.icon-button name="ارسال کامنت" icon="o-paper-airplane" wire:click="addComment" class="btn-primary btn-sm" spinner />
-                </div>
-                @error('body') <p class="text-error text-xs">{{ $message }}</p> @enderror
+                {{-- Issue #2347 (F-6): show the form only to a holder who can submit on an open ticket. --}}
+                @if (! $ticketIsOpen)
+                    <p class="text-xs text-base-content/60">این تیکت بسته است و امکان ثبت کامنت وجود ندارد.</p>
+                @elseif (! auth()->user()?->can('create_ticket'))
+                    <p class="text-xs text-base-content/60">شما مجوز ثبت کامنت و پاسخ را ندارید.</p>
+                @endif
+
+                @can('create_ticket')
+                    @if ($ticketIsOpen)
+                        {{-- New comment form --}}
+                        <div class="flex gap-2 items-start">
+                            <x-input wire:model="body" placeholder="نظر خود را بنویسید..." class="flex-1" />
+                            <x-ui.icon-button name="ارسال کامنت" icon="o-paper-airplane" wire:click="addComment" class="btn-primary btn-sm" spinner />
+                        </div>
+                        @error('body') <p class="text-error text-xs">{{ $message }}</p> @enderror
+                    @endif
+                @endcan
 
                 {{-- Comments list (roots paginated 20/page, #2072) --}}
                 <div class="space-y-3 max-h-96 overflow-y-auto pr-1">
@@ -616,6 +631,7 @@ return new class extends Component
                             'replyToId' => $this->replyToId,
                             'editing' => $this->editing,
                             'editCommentId' => $this->editCommentId,
+                            'ticketIsOpen' => $ticketIsOpen,
                         ])
                     @empty
                         <p class="text-center text-sm text-base-content/50 py-8">هنوز کامنتی ثبت نشده است.</p>

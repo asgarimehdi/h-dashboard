@@ -23,6 +23,15 @@ return new class extends Component
     use BuildsDiseaseCaseForm;
     use Toast;
 
+    /**
+     * Issue #2347 (F-7): route middleware runs only on the full page load, not
+     * on `/livewire/update`. `boot()` re-authorizes on mount AND hydrate.
+     */
+    public function boot(): void
+    {
+        $this->authorize('manage_diseases');
+    }
+
     // ── step 1: patient ──
     public string $kodMelli = '';
 
