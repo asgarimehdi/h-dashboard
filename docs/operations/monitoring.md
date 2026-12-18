@@ -142,6 +142,14 @@ WHERE failed_at >= now() - interval '15 minutes';
 `php artisan queue:failed --json` (do not paste payloads or exception traces
 into a ticket — they can contain personal data).
 
+Failed jobs are retained for **7 days (168 hours)** and pruned automatically
+by the daily 05:45 `queue:prune-failed --hours=168` schedule entry. Run the same
+bounded prune manually when needed:
+
+```bash
+php artisan queue:prune-failed --hours=168
+```
+
 ### Disk
 
 ```bash
@@ -150,8 +158,9 @@ df -Pk "$MONITORING_DISK_PATH" | awk 'NR==2 {gsub("%","",$5); print $5}'
 
 `ops:check` calculates the same used percentage and emits a warning at
 `MONITORING_DISK_WARN_PERCENT` (85) and a critical alert at
-`MONITORING_DISK_CRITICAL_PERCENT` (95). `storage/logs/laravel.log` and the
-local backup archives under `storage/app/private/backup/` share this volume.
+`MONITORING_DISK_CRITICAL_PERCENT` (95). The daily-rotated
+`storage/logs/laravel-YYYY-MM-DD.log` files and the local backup archives under
+`storage/app/private/backup/` share this volume.
 
 ### Certificate expiry
 

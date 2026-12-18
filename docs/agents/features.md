@@ -263,7 +263,7 @@ The two retention jobs accept a `$unitIds` array; **empty resolves `AccessServic
 
 ## Scheduler & Console Commands
 
-**Nine commands plus one queued job** are scheduled in `bootstrap/app.php` via `->withSchedule(...)` — the Laravel 11+ skeleton style (#864, landed by PR #896). The previous home, `app/Console/Kernel.php`, was never bound (`withKernels()` binds the framework's base console kernel), so the schedule silently never ran; that file is deleted — do not recreate it. All app-owned commands take `--dry-run` (plus `--unit` for reports), except `cache:prune-stale` — since #981 it is an audit-only report and takes no options; `sanctum:prune-expired` is Sanctum's command and takes `--hours` (default 24):
+**Eleven commands plus one queued job** are scheduled in `bootstrap/app.php` via `->withSchedule(...)` — the Laravel 11+ skeleton style (#864, landed by PR #896). The previous home, `app/Console/Kernel.php`, was never bound (`withKernels()` binds the framework's base console kernel), so the schedule silently never ran; that file is deleted — do not recreate it. All app-owned commands take `--dry-run` (plus `--unit` for reports), except `cache:prune-stale` — since #981 it is an audit-only report and takes no options — and `ops:check` (#2333); `sanctum:prune-expired` is Sanctum's command and takes `--hours` (default 24), and `queue:prune-failed` is Laravel's command scheduled with `--hours=168` (7-day retention, #2348):
 
 | Scheduled item | Schedule |
 |---|---|
@@ -275,8 +275,10 @@ The two retention jobs accept a `$unitIds` array; **empty resolves `AccessServic
 | `backup:create` | daily 02:00, `->withoutOverlapping(120)` + in-command lock |
 | `imports:prune-sheets` | daily 05:15, `->withoutOverlapping(60)` |
 | `sanctum:prune-expired` | daily 05:30, `->withoutOverlapping(60)` |
+| `queue:prune-failed --hours=168` | daily 05:45, `->withoutOverlapping(60)` (#2348) |
 | `reports:generate-daily` | daily 06:00, `->withoutOverlapping()` |
 | `SyncZabbixJob` (queued, **not** the `zabbix:sync` command) | `everyFiveMinutes()`, `->withoutOverlapping()` |
+| `ops:check` | every 5 min, `->withoutOverlapping(5)` (#2333) |
 
 **`activity:prune-null-actor` (#1809) deletes only `user_id IS NULL` rows older than 90 days** — the rows queue/scheduler paths, `logAs(null, …)` on restore and `ON DELETE SET NULL` write. `whereIn('user_id', …)` can never match NULL, so the archive job's window skipped them; scheduling that job org-wide instead would also delete user-owned logs older than 90 days and bypass the policy below. User-owned rows and `data:archive` are untouched, and null-actor rows past 90 days therefore no longer reach `activity_log_archives`. The delete is chunked and idempotent, so the command holds no in-command lock of its own; `withoutOverlapping(120)` is the execution guard.
 

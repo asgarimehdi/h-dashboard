@@ -131,4 +131,43 @@ class EnvTemplateConsistencyTest extends TestCase
             );
         }
     }
+
+    /**
+     * Issue #2348 — the generic template and the production pgsql template
+     * drifted on database username, timezone and Sanctum keys. Both are shipped
+     * starting points, so a key present in one must not be absent from the other.
+     */
+    public function test_generic_and_production_templates_share_timezone_database_user_and_sanctum_contract(): void
+    {
+        foreach (['.env.example', '.env.example.pgsql'] as $template) {
+            $contents = (string) file_get_contents(base_path($template));
+
+            foreach ([
+                'APP_TIMEZONE=Asia/Tehran',
+                'DB_USERNAME=h_dashboard',
+                'SANCTUM_TOKEN_EXPIRATION=1440',
+                'SANCTUM_MAX_TOKENS_PER_USER=10',
+            ] as $line) {
+                $this->assertSame(
+                    1,
+                    preg_match_all('/^'.preg_quote($line, '/').'$/m', $contents),
+                    "{$template} must set {$line} exactly once"
+                );
+            }
+
+            $this->assertSame(
+                1,
+                preg_match_all('/^SANCTUM_STATEFUL_DOMAINS=/m', $contents),
+                "{$template} must expose SANCTUM_STATEFUL_DOMAINS exactly once"
+            );
+        }
+
+        $pgsql = (string) file_get_contents(base_path('.env.example.pgsql'));
+
+        $this->assertMatchesRegularExpression(
+            '/^SANCTUM_STATEFUL_DOMAINS=$/m',
+            $pgsql,
+            '.env.example.pgsql must leave SANCTUM_STATEFUL_DOMAINS empty: only extra origins belong there'
+        );
+    }
 }
