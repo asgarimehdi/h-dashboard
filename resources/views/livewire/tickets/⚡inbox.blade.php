@@ -22,13 +22,13 @@ use Livewire\WithPagination;
 new class extends Component
 {
     use \App\Traits\TicketsInboxFlow;
+
     // Fully qualified: a top-of-file import would shift the anonymous class's
     // identity line and break every line-keyed PHPStan-baseline entry for it.
     // The top `JalaliDateRange` import is now unused (this trait owns the date
     // parse) but stays in place so the identity line keeps its beta position.
     use \App\Traits\TicketsQueryScopes;
     use PersianNormalizer;
-
     use WithFileUploads;
     use WithPagination;
 
@@ -69,6 +69,14 @@ new class extends Component
     #[Url]
     public string $statusFilter = 'pending';
 
+    /**
+     * #2337: global search links a ticket result with `?highlight={id}`. The
+     * mount opens that ticket's detail modal when it is in the viewer's unit
+     * scope; `showTicket()` remains the access gate.
+     */
+    #[Url]
+    public ?int $highlight = null;
+
     // Bulk Actions
     public array $selectedTickets = [];
 
@@ -99,6 +107,14 @@ new class extends Component
     public function mount(): void
     {
         $this->loadData();
+
+        if ($this->highlight) {
+            $this->showTicket($this->highlight);
+
+            if ($this->showModal) {
+                $this->statusFilter = 'all';
+            }
+        }
     }
 
     public function loadData(): void
