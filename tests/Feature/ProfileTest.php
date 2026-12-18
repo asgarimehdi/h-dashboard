@@ -8,6 +8,7 @@ use App\Models\User;
 use Database\Seeders\PermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Hash;
+use Livewire\Features\SupportLifecycleHooks\DirectlyCallingLifecycleHooksNotAllowedException;
 use Livewire\Livewire;
 use Tests\Support\Concerns\InteractsWithTestSetup;
 use Tests\TestCase;
@@ -170,4 +171,23 @@ test('pending ticket stat counts only open non-archived tickets', function () {
         ->assertSet('totalTickets', 6)
         ->assertSet('completedTickets', 1)
         ->assertSet('pendingTickets', 3);
+});
+
+/**
+ * #2048 behavioural ratchet. profile.index is a read-only surface: it persists
+ * nothing and dispatches no event, so the server-side outcome it owns is
+ * `mount()` — the entry point that resolves the viewer and aggregates the
+ * ticket/todo stats (#2347 F-5). Livewire refuses lifecycle hooks as remote
+ * actions, so a delegated client action cannot re-run `mount()` to reset that
+ * state. Mirrors the guard on maps.map / maps.route / maps.route2.
+ */
+test('profile mount cannot be called as a client action', function () {
+    $this->actingAs($this->user);
+
+    $page = Livewire::test('profile.index')
+        ->assertSet('totalTodos', 1);
+
+    $this->expectException(DirectlyCallingLifecycleHooksNotAllowedException::class);
+
+    $page->call('mount');
 });
