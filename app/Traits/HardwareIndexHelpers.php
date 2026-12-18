@@ -10,7 +10,6 @@ use App\Observers\HardwareAuditObserver;
 use App\Services\CacheInvalidationServiceInterface;
 use App\Services\HardwareAuditScope;
 use App\Services\HardwareWriteService;
-use App\Support\ExcelCell;
 use App\Support\HardwareAuditChange;
 use App\Support\ScopeCacheKey;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -285,8 +284,11 @@ trait HardwareIndexHelpers
                 }
 
                 if ($guardApplies
-                    && HardwareAuditChange::storedForm($locked->getAttribute($field))
-                        !== HardwareAuditChange::storedForm($fieldChange['new'] ?? HardwareAuditChange::NO_VALUE)) {
+                    && ! HardwareAuditChange::storedValueMatches(
+                        $locked->getAttribute($field),
+                        $fieldChange['new'] ?? HardwareAuditChange::NO_VALUE,
+                        $field
+                    )) {
                     return 'stale';
                 }
 
@@ -385,32 +387,13 @@ trait HardwareIndexHelpers
 
     /**
      * Parse a stored display value back for restore.
+     *
+     * Field-aware parsing is shared with the API via HardwareAuditChange
+     * (#2380); valueRoundTrips() stays as the second-line cast defence.
      */
     private function restoreAuditValue(string|bool $displayValue, string $field): mixed
     {
-        // #1984: bulk-mark writers store the raw boolean in `changes`, while the
-        // observer/import writers store escaped display strings. Take the bool
-        // before the string path coerces `false` to '' (which no branch matches
-        // and no boolean column accepts).
-        if (is_bool($displayValue)) {
-            return $displayValue;
-        }
-
-        // #1748: stored audit values are ExcelCell::escape()'d; invert that
-        // before the sentinel checks so the column gets the stored value back.
-        $displayValue = ExcelCell::unescape($displayValue);
-
-        if ($displayValue === '—') {
-            return null;
-        }
-        if ($displayValue === 'بله') {
-            return true;
-        }
-        if ($displayValue === 'خیر') {
-            return false;
-        }
-
-        return $displayValue;
+        return HardwareAuditChange::parseStoredValue($displayValue, $field);
     }
 
     // ── Deleted-hardware restore ─────────────────────────────────────

@@ -16,7 +16,6 @@ use App\Services\HardwareAuditScope;
 use App\Services\HardwareWriteService;
 use App\Support\ApiError;
 use App\Support\DatabaseSnapshot;
-use App\Support\ExcelCell;
 use App\Support\HardwareAuditChange;
 use App\Support\JalaliDateFormatter;
 use Carbon\Carbon;
@@ -160,6 +159,11 @@ class HardwareAuditController extends Controller
 
         // Parse the old value back to its original type
         $restoredValue = $this->parseValueForRestore($oldValue, $request->field);
+        if (! HardwareAuditChange::valueFitsField($request->field, $restoredValue)) {
+            return response()->json([
+                'message' => "The stored value for field '{$request->field}' cannot be restored.",
+            ], 422);
+        }
         $accessibleIds = $request->accessibleIds();
 
         // Verify target unit is accessible when restoring n_code
@@ -192,8 +196,11 @@ class HardwareAuditController extends Controller
                 }
 
                 if ($guardApplies
-                    && HardwareAuditChange::storedForm($locked->getAttribute($request->field))
-                        !== HardwareAuditChange::storedForm($newValue)) {
+                    && ! HardwareAuditChange::storedValueMatches(
+                        $locked->getAttribute($request->field),
+                        $newValue,
+                        $request->field
+                    )) {
                     return 'stale';
                 }
 
@@ -275,6 +282,11 @@ class HardwareAuditController extends Controller
                 $change['new'],
                 $change['field']
             );
+            if (! HardwareAuditChange::valueFitsField($change['field'], $restoreData[$change['field']])) {
+                return response()->json([
+                    'message' => "The stored value for field '{$change['field']}' cannot be restored.",
+                ], 422);
+            }
         }
 
         if (empty($restoreData)) {
@@ -547,48 +559,13 @@ class HardwareAuditController extends Controller
 
     /**
      * Parse value for restore (reverse of formatValueForDisplay).
+     *
+     * Kept as the API's named entry point; the field-aware implementation is
+     * shared with the Livewire mirror via HardwareAuditChange (#2380).
      */
     protected function parseValueForRestore(string|bool $displayValue, string $field): mixed
     {
-        // #2181: bulk-mark writers store the raw boolean in `changes`, while the
-        // observer/import writers store escaped display strings. Take the bool
-        // before the string path coerces `false` to '' (which no branch matches
-        // and no boolean column accepts) — mirroring the web restoreAuditValue().
-        if (is_bool($displayValue)) {
-            return $displayValue;
-        }
-
-        // #1748: the audit trail stores ExcelCell::escape()'d strings; undo
-        // that before type parsing so the column gets the value that was
-        // stored, not the export-safe form. Must stay ahead of the JSON branch
-        // — a stored "=[...]" value is a plain string, not an array.
-        $displayValue = ExcelCell::unescape($displayValue);
-
-        if ($displayValue === '—') {
-            return null;
-        }
-        if ($displayValue === 'بله') {
-            return true;
-        }
-        if ($displayValue === 'خیر') {
-            return false;
-        }
-
-        // Try to parse as JSON for arrays
-        if (str_starts_with($displayValue, '[') || str_starts_with($displayValue, '{')) {
-            $decoded = json_decode($displayValue, true);
-            if (json_last_error() === JSON_ERROR_NONE) {
-                return $decoded;
-            }
-        }
-
-        // Handle numeric fields
-        $numericFields = ['ram', 'vlan', 'port'];
-        if (in_array($field, $numericFields, true) && is_numeric($displayValue)) {
-            return (int) $displayValue;
-        }
-
-        return $displayValue;
+        return HardwareAuditChange::parseStoredValue($displayValue, $field);
     }
 
     /**
