@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use Illuminate\Support\Facades\File;
 use Tests\TestCase;
 
 require_once __DIR__.'/../../scripts/livewire-coverage.php';
@@ -183,15 +184,30 @@ PHP;
 
     public function test_the_guard_fails_a_changed_component_with_no_behavioural_test(): void
     {
-        exec(
-            'php '.escapeshellarg(base_path('scripts/livewire-test-guard.php'))
-            .' --files=resources/views/livewire/dashboard.blade.php 2>&1',
-            $output,
-            $exit
+        // Self-contained fixture root: the assertion must not depend on which
+        // real components in the tree happen to have no behavioural test yet.
+        $root = sys_get_temp_dir().'/livewire-guard-'.bin2hex(random_bytes(6));
+        File::ensureDirectoryExists($root.'/resources/views/livewire');
+        File::put(
+            $root.'/resources/views/livewire/smoke.blade.php',
+            "<?php\n\nnew class extends Component\n{\n    public function render(): mixed\n    {\n        return null;\n    }\n};\n?>",
         );
 
-        $this->assertSame(1, $exit, "a smoke-only component must fail the ratchet:\n".implode("\n", $output));
-        $this->assertStringContainsString('no behavioural test', implode("\n", $output));
+        try {
+            exec(
+                'php '.escapeshellarg(base_path('scripts/livewire-test-guard.php'))
+                .' --root='.escapeshellarg($root)
+                .' --files=resources/views/livewire/smoke.blade.php 2>&1',
+                $output,
+                $exit
+            );
+
+            $this->assertSame(1, $exit, "a smoke-only component must fail the ratchet:\n".implode("\n", $output));
+            $this->assertStringContainsString('no behavioural test', implode("\n", $output));
+            $this->assertStringContainsString('smoke', implode("\n", $output));
+        } finally {
+            File::deleteDirectory($root);
+        }
     }
 
     public function test_the_guard_passes_a_changed_component_with_a_behavioural_test_and_ignores_partials(): void
