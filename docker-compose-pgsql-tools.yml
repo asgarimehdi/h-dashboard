@@ -11,7 +11,6 @@ services:
   # --- pgAdmin (optional admin UI) ---
   pgadmin:
     image: dpage/pgadmin4:9.19.0@sha256:3591b3d02910dcd817dec6fcaa681c278ba6966945283dd0ea0042731c330c83
-    pull_policy: never
     container_name: h-dashboard-pgadmin
     restart: unless-stopped
     profiles:
@@ -29,7 +28,6 @@ services:
   # --- phpRedisAdmin (optional admin UI) ---
   phpredisadmin:
     image: erikdubbelboer/phpredisadmin:1.28.0@sha256:657301376446eb83b1d74a0ec74b4923a3cba46bdd17b0f4fab59067f7470a97
-    pull_policy: never
     container_name: h-dashboard-phpredisadmin
     restart: unless-stopped
     profiles:

@@ -47,7 +47,7 @@ class ProductionComposeHardeningTest extends TestCase
         $start = $match[0][1] + strlen($match[0][0]);
         $rest = substr($yaml, $start);
 
-        if (preg_match('/^(?:  \S|\S)/m', $rest, $next, PREG_OFFSET_CAPTURE)) {
+        if (preg_match('/^(?:  \S|(?![#\s])\S)/m', $rest, $next, PREG_OFFSET_CAPTURE)) {
             return substr($rest, 0, $next[0][1]);
         }
 
@@ -95,6 +95,145 @@ class ProductionComposeHardeningTest extends TestCase
         foreach (['pgadmin', 'phpredisadmin'] as $service) {
             $this->assertArrayHasKey($service, $definitions, "admin UI service '{$service}' must remain available behind the opt-in tools profile");
         }
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function serviceNames(string $yaml): array
+    {
+        if (! preg_match('/^services:\s*\n(.*?)(?=^[^\s#]|\z)/ms', $yaml, $section)) {
+            return [];
+        }
+
+        preg_match_all('/^  ([A-Za-z0-9_.-]+):\s*$/m', $section[1], $matches);
+
+        return $matches[1];
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function portMappings(string $block): array
+    {
+        if (! preg_match('/^    ports:\s*\n((?:\s+-\s*.+\n?)+)/m', $block, $section)) {
+            return [];
+        }
+
+        preg_match_all('/^\s+-\s*["\']?([^"\'\s]+)["\']?\s*$/m', $section[1], $ports);
+
+        return array_values($ports[1]);
+    }
+
+    public function test_admin_ui_services_only_exist_in_the_optional_tools_override(): void
+    {
+        foreach ($this->composeFiles() as $file) {
+            if (basename($file) === 'docker-compose-pgsql-tools.yml') {
+                continue;
+            }
+
+            $yaml = $this->compose($file);
+
+            foreach (['pgadmin', 'phpredisadmin'] as $service) {
+                $this->assertNull(
+                    $this->serviceBlock($yaml, $service),
+                    "{$file}: admin UI service '{$service}' must only live in docker-compose-pgsql-tools.yml"
+                );
+            }
+        }
+    }
+
+    public function test_tools_admin_images_are_digest_pinned_and_pullable(): void
+    {
+        $yaml = $this->compose('docker-compose-pgsql-tools.yml');
+
+        foreach (['pgadmin', 'phpredisadmin'] as $service) {
+            $block = $this->serviceBlock($yaml, $service);
+            $this->assertNotNull($block, "docker-compose-pgsql-tools.yml must define '{$service}'");
+            assert($block !== null);
+
+            $this->assertTrue(
+                $this->isToolsProfileGated($block),
+                "docker-compose-pgsql-tools.yml: admin UI service '{$service}' must stay behind the opt-in tools profile"
+            );
+            $this->assertMatchesRegularExpression(
+                '/^    image:\s*\S+@sha256:[0-9a-f]{64}\s*$/m',
+                $block,
+                "docker-compose-pgsql-tools.yml: admin UI service '{$service}' must keep a tagged, digest-pinned image"
+            );
+            $this->assertDoesNotMatchRegularExpression(
+                '/^\s+pull_policy:\s*["\']?never["\']?\s*$/m',
+                $block,
+                "docker-compose-pgsql-tools.yml: admin UI service '{$service}' must remain pullable on a clean host"
+            );
+        }
+    }
+
+    public function test_digest_pinned_services_never_forbid_pulling(): void
+    {
+        $checked = 0;
+
+        foreach ($this->composeFiles() as $file) {
+            $yaml = $this->compose($file);
+
+            foreach ($this->serviceNames($yaml) as $service) {
+                $block = $this->serviceBlock($yaml, $service);
+                $this->assertNotNull($block, "{$file}: could not read service '{$service}'");
+                assert($block !== null);
+
+                $image = null;
+                if (preg_match('/^    image:\s*["\']?(\S+?)["\']?\s*$/m', $block, $match)) {
+                    $image = $match[1];
+                }
+
+                if ($image === null || ! str_contains($image, '@sha256:')) {
+                    continue;
+                }
+
+                $checked++;
+                $this->assertDoesNotMatchRegularExpression(
+                    '/^\s+pull_policy:\s*["\']?never["\']?\s*$/m',
+                    $block,
+                    "{$file}: digest-pinned service '{$service}' must not set pull_policy: never"
+                );
+            }
+        }
+
+        $this->assertGreaterThanOrEqual(4, $checked, 'expected both Redis services and both admin UIs to be digest-pinned');
+    }
+
+    public function test_compose_ports_are_localhost_only(): void
+    {
+        $checked = 0;
+
+        foreach ($this->composeFiles() as $file) {
+            $yaml = $this->compose($file);
+
+            foreach ($this->serviceNames($yaml) as $service) {
+                $block = $this->serviceBlock($yaml, $service);
+                $this->assertNotNull($block, "{$file}: could not read service '{$service}'");
+                assert($block !== null);
+
+                foreach ($this->portMappings($block) as $mapping) {
+                    $checked++;
+                    $this->assertStringStartsWith(
+                        '127.0.0.1:',
+                        $mapping,
+                        "{$file}: service '{$service}' port '{$mapping}' must bind to 127.0.0.1 only"
+                    );
+                }
+
+                if ($service === 'pgadmin') {
+                    $this->assertSame(['127.0.0.1:8082:80'], $this->portMappings($block));
+                }
+
+                if ($service === 'phpredisadmin') {
+                    $this->assertSame(['127.0.0.1:8083:80'], $this->portMappings($block));
+                }
+            }
+        }
+
+        $this->assertGreaterThanOrEqual(6, $checked, 'expected localhost ports on PostGIS, Redis and both admin UIs');
     }
 
     public function test_redis_hardens_persistence_and_memory_policy_in_shipped_composes(): void
