@@ -53,6 +53,8 @@ class TicketController extends Controller
 
     private const TRANSITION_MISSING = 'missing';
 
+    private const TRANSITION_OUT_OF_SCOPE = 'out-of-scope';
+
     /**
      * #1751: explicit column list for the ticket LIST payload. `content` is a
      * TEXT column (up to 20000 chars on write) that `TicketResource` never
@@ -466,7 +468,17 @@ class TicketController extends Controller
         // #1633: a closed ticket is immutable. Same locked-row guard as assign()
         // (#1608) — a pre-check on the bound model would leave the same
         // check-then-act window a concurrent complete()/reject() can slip through.
-        $transition = $this->atomicTransition($ticket, [], $validated, rejectClosed: true);
+        $transition = $this->atomicTransition(
+            $ticket,
+            [],
+            $validated,
+            rejectClosed: true,
+            accessibleUnitIds: $request->accessibleIds(),
+        );
+
+        if ($transition === self::TRANSITION_OUT_OF_SCOPE) {
+            return response()->json(['message' => 'Unit not accessible.'], 403);
+        }
 
         if ($transition === self::TRANSITION_MISSING) {
             return response()->json(['message' => 'Ticket no longer exists.'], 422);
@@ -501,7 +513,11 @@ class TicketController extends Controller
         // delete share ONE transaction on the locked row; a pre-check followed
         // by a delete outside the lock would reopen the check-then-act window a
         // concurrent complete()/reject()/archive can slip through.
-        $outcome = $this->atomicDelete($ticket);
+        $outcome = $this->atomicDelete($ticket, $request->accessibleIds());
+
+        if ($outcome === self::TRANSITION_OUT_OF_SCOPE) {
+            return response()->json(['message' => 'Unit not accessible.'], 403);
+        }
 
         if ($outcome === self::TRANSITION_MISSING) {
             return response()->json(['message' => 'Ticket no longer exists.'], 422);
@@ -567,7 +583,12 @@ class TicketController extends Controller
             [],
             ['current_assignee_id' => $validated['assignee_id'], 'status' => 'forwarded'],
             rejectClosed: true,
+            accessibleUnitIds: $request->accessibleIds(),
         );
+
+        if ($transition === self::TRANSITION_OUT_OF_SCOPE) {
+            return response()->json(['message' => 'Unit not accessible.'], 403);
+        }
 
         if ($transition === self::TRANSITION_MISSING) {
             return response()->json(['message' => 'Ticket no longer exists.'], 422);
@@ -615,9 +636,18 @@ class TicketController extends Controller
         // #1699: the guards, the locked-row re-check and the TaskActivity
         // fan-out live in TicketTransitionService. This adapter only decides
         // which existing 403/422 the Flutter app receives.
-        $transition = app(TicketTransitionService::class)->accept($ticket, (int) $request->user()->id);
+        $transition = app(TicketTransitionService::class)->accept(
+            $ticket,
+            (int) $request->user()->id,
+            accessibleUnitIds: $request->accessibleIds(),
+        );
 
         if (! $transition->ok) {
+            // #2378: the concurrent forward race moved the ticket out of scope.
+            if ($transition->has(TicketTransitionFailure::OutOfScope)) {
+                return response()->json(['message' => 'Unit not accessible.'], 403);
+            }
+
             // Issue #529: only the assigned user can accept the ticket. The
             // assignee verdict wins over the status one (#1608 ordering).
             if ($transition->has(TicketTransitionFailure::AssigneeMismatch, TicketTransitionFailure::AssigneeRaced)) {
@@ -648,9 +678,17 @@ class TicketController extends Controller
             return $result;
         }
 
-        $transition = app(TicketTransitionService::class)->complete($ticket, (int) $request->user()->id);
+        $transition = app(TicketTransitionService::class)->complete(
+            $ticket,
+            (int) $request->user()->id,
+            accessibleUnitIds: $request->accessibleIds(),
+        );
 
         if (! $transition->ok) {
+            if ($transition->has(TicketTransitionFailure::OutOfScope)) {
+                return response()->json(['message' => 'Unit not accessible.'], 403);
+            }
+
             // Issue #530: only the assigned user can complete the ticket.
             if ($transition->has(TicketTransitionFailure::AssigneeMismatch, TicketTransitionFailure::AssigneeRaced)) {
                 return response()->json(['message' => 'Only the assigned user can complete this ticket.'], 403);
@@ -689,9 +727,14 @@ class TicketController extends Controller
             $ticket,
             (int) $request->user()->id,
             $validated['reason'] ?? null,
+            $request->accessibleIds(),
         );
 
         if (! $transition->ok) {
+            if ($transition->has(TicketTransitionFailure::OutOfScope)) {
+                return response()->json(['message' => 'Unit not accessible.'], 403);
+            }
+
             if ($transition->has(TicketTransitionFailure::Missing)) {
                 return response()->json(['message' => 'Ticket no longer exists.'], 422);
             }
@@ -740,9 +783,14 @@ class TicketController extends Controller
             (int) $request->user()->id,
             (int) $validated['unit_id'],
             $validated['note'] ?? null,
+            accessibleUnitIds: $request->accessibleIds(),
         );
 
         if (! $transition->ok) {
+            if ($transition->has(TicketTransitionFailure::OutOfScope)) {
+                return response()->json(['message' => 'Unit not accessible.'], 403);
+            }
+
             if ($transition->has(TicketTransitionFailure::Missing)) {
                 return response()->json(['message' => 'Ticket no longer exists.'], 422);
             }
@@ -781,11 +829,17 @@ class TicketController extends Controller
      *
      * @param  array{status?: string, current_assignee_id?: int}  $expected
      * @param  array<string, mixed>  $attributes
+     * @param  array<int|string>|null  $accessibleUnitIds
      * @return string one of the TRANSITION_* constants
      */
-    private function atomicTransition(Ticket $ticket, array $expected, array $attributes, bool $rejectClosed = false): string
-    {
-        return DB::transaction(function () use ($ticket, $expected, $attributes, $rejectClosed): string {
+    private function atomicTransition(
+        Ticket $ticket,
+        array $expected,
+        array $attributes,
+        bool $rejectClosed = false,
+        ?array $accessibleUnitIds = null,
+    ): string {
+        return DB::transaction(function () use ($ticket, $expected, $attributes, $rejectClosed, $accessibleUnitIds): string {
             // #2140: the raw `SELECT ... FOR UPDATE` lives in one shared helper
             // (TicketTransitionService::lockTicket) so the attachment upload
             // path does not copy a third spelling of it.
@@ -794,6 +848,12 @@ class TicketController extends Controller
             // The row was DELETEd between route-model binding and the lock.
             if ($row === null) {
                 return self::TRANSITION_MISSING;
+            }
+
+            // #2378: a concurrent forward can move the ticket out of the
+            // caller's scope before we acquire the lock.
+            if ($accessibleUnitIds !== null && ! $this->rowUnitInScope($row, $accessibleUnitIds)) {
+                return self::TRANSITION_OUT_OF_SCOPE;
             }
 
             if (array_key_exists('current_assignee_id', $expected)
@@ -826,15 +886,22 @@ class TicketController extends Controller
      * (TicketApiTest::fakeLockedTicketRow) only intercepts that spelling, and the
      * delete MUST happen inside the same transaction as the guard.
      *
+     * @param  array<int|string>|null  $accessibleUnitIds
      * @return string one of the TRANSITION_* constants
      */
-    private function atomicDelete(Ticket $ticket): string
+    private function atomicDelete(Ticket $ticket, ?array $accessibleUnitIds = null): string
     {
-        return DB::transaction(function () use ($ticket): string {
+        return DB::transaction(function () use ($ticket, $accessibleUnitIds): string {
             $row = TicketTransitionService::lockTicket($ticket->id);
 
             if ($row === null) {
                 return self::TRANSITION_MISSING;
+            }
+
+            // #2378: the ticket may have been forwarded to a unit outside the
+            // caller's scope before this lock was acquired.
+            if ($accessibleUnitIds !== null && ! $this->rowUnitInScope($row, $accessibleUnitIds)) {
+                return self::TRANSITION_OUT_OF_SCOPE;
             }
 
             if ($this->isClosedRow($row)) {
@@ -845,18 +912,34 @@ class TicketController extends Controller
 
             // activity_logs has no FK to subject_id, so this row outlives the
             // ticket and its cascaded comments/attachments/task_activities.
-            // Same order as DiseaseCaseService::delete(). The unit comes from
-            // the bound model: the shared lock deliberately does not select it.
+            // Same order as DiseaseCaseService::delete(). The locked row now
+            // carries unit_id, so the audit records the current unit.
             ActivityLogService::log(
                 'deleted',
                 $ticket,
                 "حذف تیکت {$ticket->ticket_code}",
-                ['status' => $row->status, 'unit_id' => $ticket->unit_id],
+                ['status' => $row->status, 'unit_id' => (int) $row->unit_id],
                 null,
             );
 
             return self::TRANSITION_OK;
         });
+    }
+
+    /**
+     * #2378: strict int membership test against the caller's accessible set.
+     * Null is treated as unrestricted by callers, who pass the set from the
+     * request; this helper expects the non-null array.
+     *
+     * @param  array<int|string>  $accessibleUnitIds
+     */
+    private function rowUnitInScope(object $row, array $accessibleUnitIds): bool
+    {
+        return in_array(
+            (int) $row->unit_id,
+            array_map('intval', array_values($accessibleUnitIds)),
+            true,
+        );
     }
 
     /**

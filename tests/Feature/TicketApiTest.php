@@ -1288,6 +1288,7 @@ class TicketApiTest extends TestCase
 
         $this->fakeLockedTicketRow((object) [
             'id' => $ticket->id,
+            'unit_id' => $ticket->unit_id,
             'status' => 'completed',
             'current_assignee_id' => $user->id,
             'archived_at' => null,
@@ -2144,6 +2145,7 @@ class TicketApiTest extends TestCase
 
         $this->fakeLockedTicketRow((object) [
             'id' => $ticket->id,
+            'unit_id' => $ticket->unit_id,
             'status' => 'accepted',
             'current_assignee_id' => $user->id,
             'archived_at' => null,
@@ -2171,6 +2173,7 @@ class TicketApiTest extends TestCase
 
         $this->fakeLockedTicketRow((object) [
             'id' => $ticket->id,
+            'unit_id' => $ticket->unit_id,
             'status' => 'forwarded',
             'current_assignee_id' => $teammate->id,
             'archived_at' => null,
@@ -2215,6 +2218,7 @@ class TicketApiTest extends TestCase
 
         $this->fakeLockedTicketRow((object) [
             'id' => $ticket->id,
+            'unit_id' => $ticket->unit_id,
             'status' => 'forwarded',
             'current_assignee_id' => $user->id,
             'archived_at' => null,
@@ -2239,6 +2243,7 @@ class TicketApiTest extends TestCase
 
         $this->fakeLockedTicketRow((object) [
             'id' => $ticket->id,
+            'unit_id' => $ticket->unit_id,
             'status' => 'accepted',
             'current_assignee_id' => $teammate->id,
             'archived_at' => null,
@@ -2331,6 +2336,7 @@ class TicketApiTest extends TestCase
 
         $this->fakeLockedTicketRow((object) [
             'id' => $ticket->id,
+            'unit_id' => $ticket->unit_id,
             'status' => 'completed',
             'current_assignee_id' => $user->id,
             'archived_at' => null,

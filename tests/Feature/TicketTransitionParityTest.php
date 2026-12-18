@@ -302,6 +302,7 @@ class TicketTransitionParityTest extends TestCase
         // The row moved on between the adapter's read and the service's lock.
         $this->fakeLockedTicketRow((object) [
             'id' => $apiTicket->id,
+            'unit_id' => $apiTicket->unit_id,
             'status' => 'accepted',
             'current_assignee_id' => $actor->id,
             'archived_at' => null,
@@ -335,6 +336,7 @@ class TicketTransitionParityTest extends TestCase
         // Same status, different assignee: the seizure #529 exists to prevent.
         $this->fakeLockedTicketRow((object) [
             'id' => $apiTicket->id,
+            'unit_id' => $apiTicket->unit_id,
             'status' => 'forwarded',
             'current_assignee_id' => $teammate->id,
             'archived_at' => null,

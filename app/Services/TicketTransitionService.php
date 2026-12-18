@@ -24,8 +24,11 @@ use Illuminate\Support\Facades\DB;
  *  - The lock is the SAME raw spelling both test harnesses intercept:
  *    `SELECT ... FOR UPDATE` inside `DB::transaction`. Eloquent
  *    `lockForUpdate()` is NOT equivalent to `fakeLockedTicketRow()`.
- *  - `unit_id` is never read from the locked row: the API test's fake row does
- *    not carry it, and the web path must use the model's own column.
+ *  - `unit_id` IS read from the locked row (#2378): callers pass the
+ *    caller's accessible-unit set as `$accessibleUnitIds` (nullable for
+ *    internal callers), and the service re-checks membership against the
+ *    locked unit before writing. The API/web fake rows carry `unit_id` so the
+ *    locked scope check can run under the lock, not only on the bound model.
  *  - `archived_at` is only read as `$row->archived_at ?? null`: the web accept
  *    fake row omits the column.
  *  - Lock order: one ticket lock per transition, plus at most one ordered
@@ -62,13 +65,14 @@ final class TicketTransitionService
      * Accept a ticket on behalf of its current assignee.
      *
      * @param  bool  $audit  web path only: also write an `activity_logs` row (D4)
+     * @param  array<int|string>|null  $accessibleUnitIds
      */
-    public function accept(Ticket $ticket, int $actorId, bool $audit = false): TicketTransitionResult
+    public function accept(Ticket $ticket, int $actorId, bool $audit = false, ?array $accessibleUnitIds = null): TicketTransitionResult
     {
-        return DB::transaction(function () use ($ticket, $actorId, $audit): TicketTransitionResult {
+        return DB::transaction(function () use ($ticket, $actorId, $audit, $accessibleUnitIds): TicketTransitionResult {
             $row = self::lockTicket($ticket->id);
 
-            $failures = $this->acceptFailures($ticket, $row, $actorId);
+            $failures = $this->acceptFailures($ticket, $row, $actorId, $accessibleUnitIds);
 
             if ($failures !== []) {
                 return TicketTransitionResult::failed($failures);
@@ -107,13 +111,14 @@ final class TicketTransitionService
      * Complete an accepted ticket on behalf of its current assignee.
      *
      * @param  list<array{path: string, file_name: string, file_size: int}>  $attachments  files already on disk (the adapter stores them before this call)
+     * @param  array<int|string>|null  $accessibleUnitIds
      */
-    public function complete(Ticket $ticket, int $actorId, string $note = '', array $attachments = []): TicketTransitionResult
+    public function complete(Ticket $ticket, int $actorId, string $note = '', array $attachments = [], ?array $accessibleUnitIds = null): TicketTransitionResult
     {
-        return DB::transaction(function () use ($ticket, $actorId, $note, $attachments): TicketTransitionResult {
+        return DB::transaction(function () use ($ticket, $actorId, $note, $attachments, $accessibleUnitIds): TicketTransitionResult {
             $row = self::lockTicket($ticket->id);
 
-            $failures = $this->completeFailures($ticket, $row, $actorId);
+            $failures = $this->completeFailures($ticket, $row, $actorId, $accessibleUnitIds);
 
             if ($failures !== []) {
                 return TicketTransitionResult::failed($failures);
@@ -182,13 +187,15 @@ final class TicketTransitionService
      * the description stays byte-identical to the pre-service text. No creator
      * notification and no `ActivityLog` — exactly the web behaviour this
      * replaces.
+     *
+     * @param  array<int|string>|null  $accessibleUnitIds
      */
-    public function reject(Ticket $ticket, int $actorId, ?string $reason = null): TicketTransitionResult
+    public function reject(Ticket $ticket, int $actorId, ?string $reason = null, ?array $accessibleUnitIds = null): TicketTransitionResult
     {
-        return DB::transaction(function () use ($ticket, $actorId, $reason): TicketTransitionResult {
+        return DB::transaction(function () use ($ticket, $actorId, $reason, $accessibleUnitIds): TicketTransitionResult {
             $row = self::lockTicket($ticket->id);
 
-            $failures = $this->rejectFailures($row);
+            $failures = $this->rejectFailures($row, $accessibleUnitIds);
 
             if ($failures !== []) {
                 return TicketTransitionResult::failed($failures);
@@ -257,6 +264,7 @@ final class TicketTransitionService
      * creator notification.
      *
      * @param  list<array{path: string, file_name: string, file_size: int}>  $attachments
+     * @param  array<int|string>|null  $accessibleUnitIds
      */
     public function forward(
         Ticket $ticket,
@@ -264,12 +272,17 @@ final class TicketTransitionService
         int $targetUnitId,
         ?string $note = null,
         array $attachments = [],
+        ?array $accessibleUnitIds = null,
     ): TicketTransitionResult {
-        return DB::transaction(function () use ($ticket, $actorId, $targetUnitId, $note, $attachments): TicketTransitionResult {
+        return DB::transaction(function () use ($ticket, $actorId, $targetUnitId, $note, $attachments, $accessibleUnitIds): TicketTransitionResult {
             $row = self::lockTicket($ticket->id);
 
             if ($row === null) {
                 return TicketTransitionResult::failed([TicketTransitionFailure::Missing]);
+            }
+
+            if (! self::lockRowInScope($row, $accessibleUnitIds)) {
+                return TicketTransitionResult::failed([TicketTransitionFailure::OutOfScope]);
             }
 
             if (self::isClosed($row)) {
@@ -458,21 +471,40 @@ final class TicketTransitionService
     /**
      * The raw lock both harnesses (`TicketApiTest::fakeLockedTicketRow`,
      * `TicketsInboxLivewireTest::fakeLockedTicketRow`) intercept. Keep the
-     * column list to what the predicates read, and never add `unit_id`.
+     * column list to what the predicates read, including `unit_id` (#2378:
+     * the scope check runs against the locked row's current unit).
      *
      * #2140: public and static so the attachment upload path shares the exact
      * same lock instead of copying a third `SELECT ... FOR UPDATE`. Callers
-     * MUST already be inside a transaction, and must call `isClosed()` on the
-     * returned row.
+     * MUST already be inside a transaction, and must call `isClosed()` and the
+     * scope predicate on the returned row.
      */
     public static function lockTicket(int $ticketId): ?object
     {
         $locked = DB::select(
-            'SELECT id, status, current_assignee_id, archived_at FROM tickets WHERE id = ? FOR UPDATE',
+            'SELECT id, status, current_assignee_id, archived_at, unit_id FROM tickets WHERE id = ? FOR UPDATE',
             [$ticketId]
         );
 
         return $locked[0] ?? null;
+    }
+
+    /**
+     * #2378: membership in the caller's accessible-unit set, compared as ints.
+     * `null` means the caller (web/API adapter) did not supply a scope — an
+     * internal direct call keeps its previous behaviour. Membership (not
+     * equality with the bound model's unit) is the criterion: a forward inside
+     * the caller's subtree stays legitimate.
+     *
+     * @param  array<int|string>|null  $accessibleUnitIds
+     */
+    private static function lockRowInScope(object $row, ?array $accessibleUnitIds): bool
+    {
+        if ($accessibleUnitIds === null) {
+            return true;
+        }
+
+        return in_array((int) $row->unit_id, array_map('intval', array_values($accessibleUnitIds)), true);
     }
 
     /**
@@ -497,15 +529,20 @@ final class TicketTransitionService
     }
 
     /**
+     * @param  array<int|string>|null  $accessibleUnitIds
      * @return list<TicketTransitionFailure>
      */
-    private function acceptFailures(Ticket $ticket, ?object $row, int $actorId): array
+    private function acceptFailures(Ticket $ticket, ?object $row, int $actorId, ?array $accessibleUnitIds = null): array
     {
         if ($row === null) {
             return [TicketTransitionFailure::Missing];
         }
 
         $failures = [];
+
+        if (! self::lockRowInScope($row, $accessibleUnitIds)) {
+            $failures[] = TicketTransitionFailure::OutOfScope;
+        }
 
         $readStatus = (string) $ticket->status;
 
@@ -530,15 +567,20 @@ final class TicketTransitionService
     }
 
     /**
+     * @param  array<int|string>|null  $accessibleUnitIds
      * @return list<TicketTransitionFailure>
      */
-    private function completeFailures(Ticket $ticket, ?object $row, int $actorId): array
+    private function completeFailures(Ticket $ticket, ?object $row, int $actorId, ?array $accessibleUnitIds = null): array
     {
         if ($row === null) {
             return [TicketTransitionFailure::Missing];
         }
 
         $failures = [];
+
+        if (! self::lockRowInScope($row, $accessibleUnitIds)) {
+            $failures[] = TicketTransitionFailure::OutOfScope;
+        }
 
         if (self::isClosed($row)) {
             $failures[] = TicketTransitionFailure::Closed;
@@ -563,15 +605,20 @@ final class TicketTransitionService
      * The reject status rule (#1609): closed wins as its own failure, and a
      * locked status outside `Ticket::OPEN_STATUSES` is a status mismatch.
      *
+     * @param  array<int|string>|null  $accessibleUnitIds
      * @return list<TicketTransitionFailure>
      */
-    private function rejectFailures(?object $row): array
+    private function rejectFailures(?object $row, ?array $accessibleUnitIds = null): array
     {
         if ($row === null) {
             return [TicketTransitionFailure::Missing];
         }
 
         $failures = [];
+
+        if (! self::lockRowInScope($row, $accessibleUnitIds)) {
+            $failures[] = TicketTransitionFailure::OutOfScope;
+        }
 
         if (self::isClosed($row)) {
             $failures[] = TicketTransitionFailure::Closed;

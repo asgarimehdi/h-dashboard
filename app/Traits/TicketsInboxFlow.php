@@ -331,6 +331,7 @@ trait TicketsInboxFlow
                 (int) Auth::id(),
                 (int) $this->targetUnitId,
                 $this->forwardNote,
+                accessibleUnitIds: $accessibleIds,
             );
         } catch (\Exception $e) {
             // #1980: a failed forward used to vanish — no report, no log. The
@@ -350,6 +351,14 @@ trait TicketsInboxFlow
         }
 
         if (! $transition->ok) {
+            // #2378: a concurrent forward moved the ticket out of this
+            // caller's scope before the lock was acquired.
+            if ($transition->has(TicketTransitionFailure::OutOfScope)) {
+                $this->dispatch('swal', ['title' => 'شما مجاز به ارجاع این تیکت نیستید.', 'icon' => 'error']);
+
+                return;
+            }
+
             if ($transition->has(TicketTransitionFailure::Missing)) {
                 $this->dispatch('swal', ['title' => 'تیکت یافت نشد.', 'icon' => 'error']);
 
@@ -415,9 +424,20 @@ trait TicketsInboxFlow
         // this path's message order (#1029 / #529): an assignee failure is an
         // error, every other loss (status moved, row gone, archived) is the
         // "already accepted" warning.
-        $transition = app(TicketTransitionService::class)->accept($ticket, (int) Auth::id(), audit: true);
+        $transition = app(TicketTransitionService::class)->accept(
+            $ticket,
+            (int) Auth::id(),
+            audit: true,
+            accessibleUnitIds: $accessibleIds,
+        );
 
         if (! $transition->ok) {
+            // #2378: out-of-scope under the lock matches the pre-lock scoped
+            // lookup's silent return.
+            if ($transition->has(TicketTransitionFailure::OutOfScope)) {
+                return;
+            }
+
             if ($transition->has(TicketTransitionFailure::AssigneeMismatch)) {
                 $this->dispatch('swal', [
                     'title' => 'فقط کارشناس ارجاع‌شده می‌تواند این تیکت را بپذیرد.',
@@ -458,11 +478,21 @@ trait TicketsInboxFlow
         // #2143: the lock, the terminal-state guard, the #1990 parent-task
         // decision and the TaskActivity all live in TicketTransitionService.
         // The web path sends no reason (that parameter is API-only).
-        $transition = app(TicketTransitionService::class)->reject($ticket, (int) Auth::id());
+        $transition = app(TicketTransitionService::class)->reject(
+            $ticket,
+            (int) Auth::id(),
+            accessibleUnitIds: $accessibleIds,
+        );
 
         // A lost transition keeps the existing single warning: the pre-service
         // path did not distinguish a vanished row from a closed one either.
         if (! $transition->ok) {
+            if ($transition->has(TicketTransitionFailure::OutOfScope)) {
+                $this->dispatch('swal', ['title' => 'تیکت یافت نشد.', 'icon' => 'error']);
+
+                return;
+            }
+
             $this->dispatch('swal', [
                 'title' => 'تیکت قابل رد شدن نیست',
                 'icon' => 'warning',
@@ -578,10 +608,13 @@ trait TicketsInboxFlow
                     (int) Auth::id(),
                     $this->completionNote,
                     $storedFiles,
+                    $accessibleIds,
                 );
 
                 if (! $transition->ok) {
-                    if ($transition->has(TicketTransitionFailure::Closed, TicketTransitionFailure::Missing)) {
+                    if ($transition->has(TicketTransitionFailure::OutOfScope)) {
+                        $this->addError('completionNote', 'تیکت یافت نشد.');
+                    } elseif ($transition->has(TicketTransitionFailure::Closed, TicketTransitionFailure::Missing)) {
                         $this->addError('completionNote', 'تیکت بسته را نمی‌توان مجدداً ارجاع داد یا مختومه کرد.');
                     } elseif ($transition->has(TicketTransitionFailure::StatusMismatch)) {
                         $this->addError('completionNote', 'تیکت تایید نشده را نمی‌توان مختومه کرد. ابتدا ارجاع دهید یا تایید کنید.');
@@ -630,10 +663,13 @@ trait TicketsInboxFlow
                 (int) $this->targetUnitId,
                 $this->completionNote,
                 $storedFiles,
+                $accessibleIds,
             );
 
             if (! $transition->ok) {
-                if ($transition->has(TicketTransitionFailure::Missing)) {
+                if ($transition->has(TicketTransitionFailure::OutOfScope)) {
+                    $this->addError('completionNote', 'تیکت یافت نشد.');
+                } elseif ($transition->has(TicketTransitionFailure::Missing)) {
                     $this->addError('completionNote', 'تیکت یافت نشد.');
                 } elseif ($transition->has(TicketTransitionFailure::MissingTargetUnit)) {
                     // #2307: destination changed between validation and the
