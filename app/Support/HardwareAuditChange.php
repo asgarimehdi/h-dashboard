@@ -3,6 +3,7 @@
 namespace App\Support;
 
 use App\Models\Hardware;
+use Carbon\Carbon;
 
 /**
  * The `hardware_audits.changes` contract (#927).
@@ -211,6 +212,170 @@ final class HardwareAuditChange
     public static function storedForm(mixed $value): string
     {
         return (string) ExcelCell::escape(self::formatValueForDisplay($value));
+    }
+
+    /**
+     * Field-aware inverse of {@see self::formatValueForDisplay()} for
+     * restore/rollback (#2380).
+     *
+     * The old parser ignored the destination field, so it mapped the display
+     * sentinels for every field: `'—'` → null (500 on NOT NULL `pc_name`),
+     * `'بله'`/`'خیر'` → bool wrong for string columns, JSON-looking strings
+     * → array, and `(int)` on `ram`/`vlan`/`port` silently rewrote `'016'`
+     * and `'1e3'`. Only the model's actual casts can disambiguate a stored
+     * display value from a literal string with the same spelling.
+     */
+    public static function parseStoredValue(mixed $displayValue, string $field): mixed
+    {
+        // #2181: bulk-mark writers store the raw boolean in `changes`, while
+        // the observer/import writers store escaped display strings. Take the
+        // bool before the string path coerces `false` to ''.
+        if (is_bool($displayValue)) {
+            return $displayValue;
+        }
+        if ($displayValue === null) {
+            return null;
+        }
+        if (! is_string($displayValue)) {
+            return is_scalar($displayValue) ? (string) $displayValue : $displayValue;
+        }
+
+        // #1748: undo ExcelCell::escape() before any interpretation so the
+        // column gets the value that was stored, not the export-safe form.
+        $value = ExcelCell::unescape($displayValue);
+        $cast = self::fieldCast($field);
+
+        if ($cast === 'boolean' || $cast === 'bool') {
+            return match ($value) {
+                'بله' => true,
+                'خیر' => false,
+                default => $value,
+            };
+        }
+
+        // Legacy nullable-field behaviour: the observer writes '—' for null,
+        // and a nullable string/date field has no way to distinguish that
+        // from the literal string '—'. Keep interpreting it as null for
+        // nullable fields only; required fields (`pc_name`, `n_code`) keep
+        // the literal value. A non-nullable cast stays verbatim as well.
+        if ($value === self::NO_VALUE && self::fieldIsNullable($field)) {
+            return null;
+        }
+
+        // Strings and date strings stay verbatim; the model cast parses dates.
+        return $value;
+    }
+
+    /**
+     * Does a parsed restore value fit the field's column cast?
+     *
+     * Mirrors the web trait's second-line `valueRoundTrips()` defence so an
+     * unparseable date is refused with a 422 instead of failing in the query.
+     */
+    public static function valueFitsField(string $field, mixed $value): bool
+    {
+        if ($value === null) {
+            return true;
+        }
+
+        $cast = self::fieldCast($field);
+
+        if ($cast === 'boolean' || $cast === 'bool') {
+            return is_bool($value) || is_numeric($value);
+        }
+
+        if (self::isDateCast($cast)) {
+            if (! is_string($value) && ! is_numeric($value)) {
+                return false;
+            }
+
+            try {
+                Carbon::parse((string) $value);
+
+                return true;
+            } catch (\Throwable) {
+                return false;
+            }
+        }
+
+        return is_scalar($value);
+    }
+
+    /**
+     * Typed currency check (#1669): does the locked column still hold the
+     * value recorded in the audit row's `new`?
+     *
+     * Both sides used to run through `storedForm()`, where null and the
+     * literal '—' (and true vs 'بله') shared one string. Compare the parsed
+     * new value against the current attribute by field type instead: bool to
+     * bool, null to null, string to string, and dates as Y-m-d.
+     */
+    public static function storedValueMatches(mixed $current, mixed $storedNew, string $field): bool
+    {
+        $parsed = self::parseStoredValue($storedNew, $field);
+        $cast = self::fieldCast($field);
+
+        if ($cast === 'boolean' || $cast === 'bool') {
+            if ($current === null || $parsed === null) {
+                return $current === $parsed;
+            }
+
+            $currentBool = is_bool($current) ? $current : (is_numeric($current) ? (bool) $current : null);
+            $parsedBool = is_bool($parsed) ? $parsed : (is_numeric($parsed) ? (bool) $parsed : null);
+
+            return $currentBool !== null && $parsedBool !== null && $currentBool === $parsedBool;
+        }
+
+        if (self::isDateCast($cast)) {
+            if ($parsed === null) {
+                return $current === null;
+            }
+            if ($current === null) {
+                return false;
+            }
+
+            try {
+                return Carbon::parse((string) $current)->format('Y-m-d')
+                    === Carbon::parse((string) $parsed)->format('Y-m-d');
+            } catch (\Throwable) {
+                return false;
+            }
+        }
+
+        if ($current === null || $parsed === null) {
+            return $current === $parsed;
+        }
+
+        return (is_string($current) || is_numeric($current))
+            && (is_string($parsed) || is_numeric($parsed))
+            && (string) $current === (string) $parsed;
+    }
+
+    /**
+     * Resolve a field's Eloquent cast from the model (single source of truth).
+     */
+    private static function fieldCast(string $field): ?string
+    {
+        $cast = (new Hardware)->getCasts()[$field] ?? null;
+
+        return is_string($cast) ? $cast : null;
+    }
+
+    private static function isDateCast(?string $cast): bool
+    {
+        return in_array($cast, ['date', 'datetime', 'immutable_date', 'immutable_datetime'], true);
+    }
+
+    /**
+     * Nullability comes from the shared write rules (the same source the
+     * schema mirrors), so required strings such as pc_name are not treated
+     * as nullable.
+     */
+    private static function fieldIsNullable(string $field): bool
+    {
+        $rule = HardwareRules::webRules([])[$field] ?? null;
+
+        return is_string($rule) && in_array('nullable', explode('|', $rule), true);
     }
 
     /**
