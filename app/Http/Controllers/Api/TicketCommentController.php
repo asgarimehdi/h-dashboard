@@ -229,7 +229,11 @@ class TicketCommentController extends Controller
         });
 
         if (is_array($result)) {
-            return response()->json(['message' => $result['message']], $result['status']);
+            if ($result['status'] === 403) {
+                return response()->json(['message' => $result['message']], 403);
+            }
+
+            return response()->json(['message' => $result['message']], 422);
         }
 
         return response()->json([
@@ -454,7 +458,11 @@ class TicketCommentController extends Controller
                 return ApiError::notFound();
             }
 
-            return response()->json(['message' => $result['message']], $result['status']);
+            if ($result['status'] === 403) {
+                return response()->json(['message' => $result['message']], 403);
+            }
+
+            return response()->json(['message' => $result['message']], 422);
         }
 
         return response()->json([
@@ -517,7 +525,11 @@ class TicketCommentController extends Controller
                 return ApiError::notFound();
             }
 
-            return response()->json(['message' => $result['message']], $result['status']);
+            if ($result['status'] === 422) {
+                return response()->json(['message' => $result['message']], 422);
+            }
+
+            return response()->json(['message' => $result['message']], 403);
         }
 
         return response()->json(['success' => true]);
