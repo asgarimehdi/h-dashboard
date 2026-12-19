@@ -4,11 +4,13 @@ namespace App\Http\Controllers\Api;
 
 use App\Exceptions\UnitCycleException;
 use App\Exceptions\UnitParentMissingException;
+use App\Exceptions\UnitWriteScopeException;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\UnitScopedRequest;
 use App\Models\Unit;
 use App\Models\UnitType;
 use App\Models\UnitTypeRelationship;
+use App\Models\User;
 use App\Rules\PerPage;
 use App\Rules\StrictInteger;
 use App\Services\AccessService;
@@ -19,6 +21,7 @@ use App\Support\RegionScope;
 use App\Support\RootUnitPrivilege;
 use Dedoc\Scramble\Attributes\QueryParameter;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Support\Facades\DB;
 
 class UnitController extends Controller
 {
@@ -187,7 +190,59 @@ class UnitController extends Controller
         // submitted attributes, so DB-generated columns (`name_folded`) cannot
         // appear here — verified against the live model. The regression test
         // pins this so a future `->refresh()`/`fresh()` on this path is caught.
-        $unit = Unit::create($validated);
+        //
+        // #2384: creation takes the hierarchy advisory lock before any row
+        // lock and re-checks the parent/region/root authorization on the fresh
+        // locked state, the same rule `UnitReparentService::update()` applies.
+        $actor = $request->user();
+        $actor = $actor instanceof User ? $actor : null;
+
+        try {
+            $unit = DB::transaction(function () use ($validated, $actor): Unit {
+                UnitReparentService::lockHierarchy();
+
+                $parentId = isset($validated['parent_id'])
+                    ? (int) $validated['parent_id']
+                    : null;
+
+                if ($parentId !== null) {
+                    $lockedParent = Unit::query()
+                        ->whereKey($parentId)
+                        ->lockForUpdate()
+                        ->first();
+
+                    if ($lockedParent === null) {
+                        throw new UnitParentMissingException(null, $parentId);
+                    }
+                }
+
+                $freshScope = app(AccessService::class)->freshUncachedAccessibleUnitIds($actor);
+
+                if ($parentId !== null && ! in_array($parentId, $freshScope, true)) {
+                    throw UnitWriteScopeException::parentUnit($parentId);
+                }
+
+                $regionId = array_key_exists('region_id', $validated) && $validated['region_id'] !== null
+                    ? (int) $validated['region_id']
+                    : null;
+
+                if (! RegionScope::fromAccessibleUnitIds($freshScope)->allows($regionId)) {
+                    throw UnitWriteScopeException::region($regionId);
+                }
+
+                if ($parentId === null
+                    && (int) $validated['unit_type_id'] === UnitType::ROOT_ID
+                    && ! RootUnitPrivilege::allows($actor)) {
+                    throw UnitWriteScopeException::root();
+                }
+
+                return Unit::create($validated);
+            });
+        } catch (UnitWriteScopeException $e) {
+            return response()->json(['message' => $e->apiMessage()], 403);
+        } catch (UnitParentMissingException) {
+            return response()->json(['message' => 'Parent unit not found.'], 422);
+        }
 
         // Invalidate AccessService cache if hierarchy changed (new child created)
         if (! empty($unit->parent_id)) {
@@ -304,7 +359,14 @@ class UnitController extends Controller
         // concurrent opposite reparent can no longer slip a cycle between the
         // check and the update.
         try {
-            $unit = app(UnitReparentService::class)->update($unit, $validated);
+            $actor = $request->user();
+            $unit = app(UnitReparentService::class)->update(
+                $unit,
+                $validated,
+                $actor instanceof User ? $actor : null,
+            );
+        } catch (UnitWriteScopeException $e) {
+            return response()->json(['message' => $e->apiMessage()], 403);
         } catch (UnitCycleException) {
             return response()->json(['message' => 'Cannot set a descendant or self as parent (would create a cycle).'], 422);
         } catch (UnitParentMissingException) {
@@ -358,7 +420,13 @@ class UnitController extends Controller
         // by its foreign key after the delete commits — never silently NULLed
         // or CASCADEd into the gap.
         try {
-            $impact = app(UnitDeletionService::class)->delete($unit);
+            $actor = $request->user();
+            $impact = app(UnitDeletionService::class)->delete(
+                $unit,
+                $actor instanceof User ? $actor : null,
+            );
+        } catch (UnitWriteScopeException $e) {
+            return response()->json(['message' => $e->apiMessage()], 403);
         } catch (\Throwable $e) {
             // A RESTRICT FK can still fire here if a writer slipped in before
             // the lock. Keep a blocked delete a 422 with a reason rather than

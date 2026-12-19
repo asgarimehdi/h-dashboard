@@ -4,7 +4,12 @@ namespace App\Services;
 
 use App\Exceptions\UnitCycleException;
 use App\Exceptions\UnitParentMissingException;
+use App\Exceptions\UnitWriteScopeException;
 use App\Models\Unit;
+use App\Models\UnitType;
+use App\Models\User;
+use App\Support\RegionScope;
+use App\Support\RootUnitPrivilege;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Support\Facades\DB;
 
@@ -60,8 +65,13 @@ class UnitReparentService
     }
 
     /**
-     * Apply an update to a unit inside one transaction, re-checking the
-     * descendant cycle under the hierarchy lock.
+     * Apply an update to a unit inside one transaction, re-checking scope,
+     * region, root and descendant-cycle rules under the hierarchy lock.
+     *
+     * #2384: the request-scoped pre-flight scope is a snapshot. A unit or
+     * ancestor moved out of the caller's scope while this write waited for
+     * the lock must be refused on the freshly locked rows, using an uncached
+     * database scope — never the request memo or the cached hierarchy.
      *
      * @param  array<string, mixed>  $attributes
      *
@@ -69,19 +79,21 @@ class UnitReparentService
      *                            itself or one of its structural descendants
      * @throws UnitParentMissingException when the submitted `parent_id` was
      *                                    deleted before the lock
+     * @throws UnitWriteScopeException when the locked target/parent/region/root
+     *                                 transition is no longer authorized
      * @throws ModelNotFoundException when the unit was deleted before the lock
      */
-    public function update(Unit $unit, array $attributes): Unit
+    public function update(Unit $unit, array $attributes, ?User $actor = null): Unit
     {
         $hasParent = array_key_exists('parent_id', $attributes);
         $parentId = $hasParent && $attributes['parent_id'] !== null
             ? (int) $attributes['parent_id']
             : null;
 
-        return DB::transaction(function () use ($unit, $attributes, $hasParent, $parentId): Unit {
-            if ($hasParent) {
-                self::lockHierarchy();
-            }
+        return DB::transaction(function () use ($unit, $attributes, $hasParent, $parentId, $actor): Unit {
+            // #2384: always take the hierarchy lock first — a rename can race
+            // an ancestor move just like a reparent can.
+            self::lockHierarchy();
 
             $unitId = (int) $unit->getKey();
 
@@ -112,7 +124,51 @@ class UnitReparentService
                 if (! $lockedUnits->has($parentId)) {
                     throw new UnitParentMissingException($unitId, $parentId);
                 }
+            }
 
+            $freshScope = app(AccessService::class)->freshUncachedAccessibleUnitIds($actor);
+
+            if (! in_array($unitId, $freshScope, true)) {
+                throw UnitWriteScopeException::unit($unitId);
+            }
+
+            if ($parentId !== null && ! in_array($parentId, $freshScope, true)) {
+                throw UnitWriteScopeException::parentUnit($parentId);
+            }
+
+            if (array_key_exists('region_id', $attributes)) {
+                $submittedRegionId = $attributes['region_id'] === null ? null : (int) $attributes['region_id'];
+                $regionUnchanged = $submittedRegionId !== null
+                    && $submittedRegionId === ($locked->region_id === null ? null : (int) $locked->region_id);
+
+                if (! RegionScope::fromAccessibleUnitIds($freshScope)->allows($submittedRegionId) && ! $regionUnchanged) {
+                    throw UnitWriteScopeException::region($submittedRegionId);
+                }
+            }
+
+            $hierarchyTouched = array_key_exists('parent_id', $attributes)
+                || array_key_exists('unit_type_id', $attributes);
+
+            if ($hierarchyTouched) {
+                $finalTypeId = array_key_exists('unit_type_id', $attributes)
+                    ? (int) $attributes['unit_type_id']
+                    : ($locked->unit_type_id === null ? null : (int) $locked->unit_type_id);
+
+                $finalParentId = $hasParent
+                    ? $parentId
+                    : ($locked->parent_id === null ? null : (int) $locked->parent_id);
+
+                if ($finalTypeId === UnitType::ROOT_ID && $finalParentId === null) {
+                    $alreadyRoot = $locked->parent_id === null
+                        && (int) $locked->unit_type_id === UnitType::ROOT_ID;
+
+                    if (! $alreadyRoot && ! RootUnitPrivilege::allows($actor)) {
+                        throw UnitWriteScopeException::root();
+                    }
+                }
+            }
+
+            if ($parentId !== null) {
                 // The check runs AFTER the lock and reads the committed graph,
                 // so any reparent that committed while this call waited is
                 // visible here. `structuralDescendantIds` is deliberately

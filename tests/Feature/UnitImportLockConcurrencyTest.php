@@ -2,7 +2,9 @@
 
 namespace Tests\Feature;
 
+use App\Models\Person;
 use App\Models\Unit;
+use App\Models\User;
 use Illuminate\Contracts\Process\InvokedProcess;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
@@ -102,11 +104,12 @@ if ($mode === 'reparent') {
     $awaitFile($dir.'/snapshot-taken');
 
     $service = $app->make(App\Services\UnitReparentService::class);
+    $actor = App\Models\User::findOrFail((int) $config['actor_id']);
     $out = [];
 
     foreach ($config['reparent_moves'] as [$unitId, $parentId]) {
         try {
-            $service->update(App\Models\Unit::findOrFail((int) $unitId), ['parent_id' => (int) $parentId]);
+            $service->update(App\Models\Unit::findOrFail((int) $unitId), ['parent_id' => (int) $parentId], $actor);
             $out[] = 200;
         } catch (App\Exceptions\UnitCycleException $e) {
             $out[] = 422;
@@ -172,8 +175,16 @@ PHP;
     {
         $dir = storage_path('framework/testing/unit-import-lock-'.Str::random(12));
         mkdir($dir, 0777, true);
+        $emptyLookupTables = [];
+        $actor = null;
+        $actorPerson = null;
 
         try {
+            $emptyLookupTables = array_values(array_filter(
+                ['tahsils', 'estekhdams', 'radifs', 'semats'],
+                static fn (string $table): bool => DB::table($table)->doesntExist(),
+            ));
+
             // Root A > Child X, plus a second root Q.
             $this->seedUnitTypes();
             $this->insertUnits([
@@ -182,6 +193,10 @@ PHP;
                 ['id' => 3, 'name' => 'Root Q', 'unit_type_id' => 1, 'parent_id' => null],
             ]);
             $this->resyncUnitSequences();
+
+            $actorPerson = Person::factory()->create(['u_id' => 1]);
+            $actor = User::factory()->create(['n_code' => $actorPerson->n_code]);
+            $actor->units()->attach([1, 2, 3], ['role' => 'staff', 'is_primary' => false]);
 
             $sheet = $this->writeSheet($dir, [
                 ['Root A > Child X', 'Child X', 'دانشگاه علوم پزشکی', '', '', 'Root A', '1', 'فعال', '', 'changed', '', ''],
@@ -193,6 +208,7 @@ PHP;
                 'scope' => [1, 2],
                 'actions' => ['row_2' => 'update'],
                 'reparent_moves' => [[2, 3], [1, 2]],
+                'actor_id' => $actor->id,
             ]);
 
             $import = $this->startChild('import-hold-snapshot', $dir, $sheet, self::HOLD_MICROSECONDS);
@@ -231,7 +247,11 @@ PHP;
             $this->assertNoParentCycle(2);
             $this->assertNoParentCycle(3);
         } finally {
-            $this->cleanUp($dir, [1, 2, 3], ['Root A', 'Child X', 'Root Q']);
+            $this->cleanUp($dir, [1, 2, 3], ['Root A', 'Child X', 'Root Q'], $actor, $actorPerson);
+
+            foreach ($emptyLookupTables as $table) {
+                DB::table($table)->delete();
+            }
         }
     }
 
@@ -447,8 +467,22 @@ PHP;
      * @param  list<int>  $unitIds
      * @param  list<string>  $unitNames
      */
-    private function cleanUp(string $dir, array $unitIds, array $unitNames): void
-    {
+    private function cleanUp(
+        string $dir,
+        array $unitIds,
+        array $unitNames,
+        ?User $actor = null,
+        ?Person $actorPerson = null,
+    ): void {
+        if ($actor !== null) {
+            DB::table('user_units')->where('user_id', $actor->id)->delete();
+            $actor->forceDelete();
+        }
+
+        if ($actorPerson !== null) {
+            $actorPerson->delete();
+        }
+
         $matchingIds = DB::table('units')
             ->where(static function ($query) use ($unitIds, $unitNames): void {
                 $query->whereIn('id', $unitIds)->orWhereIn('name', $unitNames);

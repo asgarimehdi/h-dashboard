@@ -13,9 +13,11 @@ use RuntimeException;
 final class UnitParentMissingException extends RuntimeException
 {
     public function __construct(
-        public readonly int $unitId,
+        public readonly ?int $unitId,
         public readonly int $parentId,
     ) {
-        parent::__construct("Unit {$unitId} cannot be moved under missing parent unit {$parentId}.");
+        $subject = $unitId === null ? 'New unit' : "Unit {$unitId}";
+
+        parent::__construct("{$subject} cannot be moved under missing parent unit {$parentId}.");
     }
 }

@@ -639,7 +639,14 @@ return new class extends Component
                     // service (same as UnitController::update), so a concurrent
                     // opposite reparent cannot close a cycle in the window. The
                     // structural/inactive-descendant rule (#817/#1737) lives there.
-                    $unit = app(\App\Services\UnitReparentService::class)->update($unit, $data);
+                    // #2384: the locked service also re-checks fresh scope, region
+                    // and root authorization; pass the authenticated actor.
+                    $actor = auth()->user();
+                    $unit = app(\App\Services\UnitReparentService::class)->update(
+                        $unit,
+                        $data,
+                        $actor instanceof \App\Models\User ? $actor : null,
+                    );
                 } else {
                     $unit = Unit::create($data);
                 }
@@ -660,6 +667,14 @@ return new class extends Component
             return;
         } catch (\App\Exceptions\UnitParentMissingException $e) {
             $this->error('واحد والد دیگر وجود ندارد.', position: 'toast-bottom');
+
+            return;
+        } catch (\App\Exceptions\UnitWriteScopeException $e) {
+            $this->error(match ($e->reason) {
+                \App\Exceptions\UnitWriteScopeException::REGION => 'منطقه انتخاب‌شده خارج از محدوده دسترسی شماست.',
+                \App\Exceptions\UnitWriteScopeException::ROOT => 'ایجاد یا انتقال واحد به سطح ریشه فقط توسط مدیر سیستم مجاز است.',
+                default => 'شما مجاز به انجام این عملیات روی این واحد نیستید.',
+            }, position: 'toast-bottom');
 
             return;
         } catch (\Exception $e) {
@@ -811,7 +826,15 @@ return new class extends Component
         // the count and the delete that silently NULLed / CASCADEd a row is
         // closed.
         try {
-            $impact = app(UnitDeletionService::class)->delete($unit);
+            $actor = auth()->user();
+            $impact = app(UnitDeletionService::class)->delete(
+                $unit,
+                $actor instanceof \App\Models\User ? $actor : null,
+            );
+        } catch (\App\Exceptions\UnitWriteScopeException $e) {
+            $this->error('شما مجاز به انجام این عملیات روی این واحد نیستید.', position: 'toast-bottom');
+
+            return;
         } catch (\Throwable $e) {
             report($e);
             $this->error('حذف واحد انجام نشد؛ هم‌زمان تغییری در اطلاعات آن رخ داد. دوباره تلاش کنید.', position: 'toast-bottom');
