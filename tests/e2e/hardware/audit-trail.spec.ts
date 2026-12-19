@@ -8,7 +8,9 @@ import { test, expect, login, waitForLivewire } from '../shared/fixtures';
  * - Modal title "تاریخچه تغییرات" with filter chips (همه/ایجاد/ویرایش/حذف/علامت گروهی/حذف گروهی/بازگردانی)
  * - Empty state: "تاریخچه‌ای ثبت نشده است."
  *
- * NOTE: rollback mutates data — assert modal opens + renders, not the destructive action.
+ * NOTE: rollback/restore mutations are covered by the self-contained
+ * `audit-rollback-restore.spec.ts` (issue #2388) using records created inside
+ * each test, so no seeded id or execution order is assumed here.
  */
 
 test.describe('hardware audit trail', () => {
@@ -60,29 +62,5 @@ test.describe('hardware audit trail', () => {
     for (const chip of ['همه', 'ایجاد', 'ویرایش', 'حذف', 'بازگردانی']) {
       await expect(page.locator('body')).toContainText(chip);
     }
-  });
-
-  test('rollback restores field and logs rollback entry', async ({ page }) => {
-    // Hardware id 4 (AB-17SH-EZDEVAJ) has updated/rollback audits → rollback buttons render.
-    const search = waitForLivewire(page);
-    await page.locator('input[placeholder*="جستجو"]').first().fill('AB-17SH-EZDEVAJ');
-    await search;
-    await expect(page.locator('table tbody tr')).toHaveCount(1);
-
-    await page.locator('div.hidden.md\\:block button[wire\\:click*="loadHistory"]').first().click();
-    await expect(page.locator('body')).toContainText('تاریخچه تغییرات', { timeout: 10000 });
-
-    const rollbackBtn = page.locator('button[wire\\:click*="rollbackHistoryField"]').first();
-    await expect(rollbackBtn).toBeVisible({ timeout: 10000 });
-
-    page.on('dialog', (dialog) => dialog.accept());
-    await rollbackBtn.click();
-    await expect(page.locator('.toast').first()).toContainText('بازگردانده شد', { timeout: 10000 });
-
-    // The rollback action itself is logged — filter to بازگردانی and expect an entry.
-    const rollbackFilter = waitForLivewire(page);
-    await page.locator('button[wire\\:click="filterHistory(\'rollback\')"]').first().click();
-    await rollbackFilter;
-    await expect(page.locator('body')).toContainText('بازگردانی');
   });
 });
