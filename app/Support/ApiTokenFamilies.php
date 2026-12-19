@@ -57,26 +57,65 @@ final class ApiTokenFamilies
     }
 
     /**
-     * Revoke every still-active token of the replayed token's family.
+     * Revoke every still-active token in the token's current session family.
      *
+     * Shared by refresh-token reuse detection (#2176) and API logout (#2398).
      * Serialised on the holder's `users` row — the same lock, taken in the same
      * `users → tokens` order, that login, refresh and the password change take
-     * (#2257). Without it this was the only whole-family revocation that raced
-     * a rotation: in READ COMMITTED the family `UPDATE` waited on the row the
-     * refresh had locked, re-checked it as already revoked after that commit,
-     * and never saw the successor the refresh inserted after the statement's
-     * snapshot — so reuse revoked zero rows and the replacement stayed live for
-     * the rest of its lifetime. Taking the lock first means either the rotation
-     * committed before this transaction started scanning (so its successor is
-     * included) or it reaches its own re-check after this commit and answers
-     * the ordinary 401.
+     * (#2257). Without it a whole-family revocation raced a rotation: in READ
+     * COMMITTED the family `UPDATE` waited on the row the refresh had locked,
+     * re-checked it as already revoked after that commit, and never saw the
+     * successor the refresh inserted after the statement's snapshot — so the
+     * replacement stayed live for the rest of its lifetime. Taking the lock
+     * first means either the rotation committed before this transaction
+     * started scanning (so its successor is included) or it reaches its own
+     * re-check after this commit and answers the ordinary 401.
      *
      * The conditional UPDATE is still the idempotency boundary: concurrent
-     * replays serialise on the holder row, exactly one of them changes a row,
-     * and only that one logs. A hard-deleted holder has no row to lock — the
-     * lock is then a no-op and the family UPDATE still runs. Exceptions are
-     * deliberately not caught or retried here: failing loudly beats answering a
-     * 401 while the family may still be live.
+     * revocations serialise on the holder row and only rows still active are
+     * changed, so callers can use the returned count to decide whether to log.
+     * A legacy row with no family only revokes itself. A hard-deleted holder
+     * has no row to lock — the lock is then a no-op and the family UPDATE still
+     * runs. Exceptions are deliberately not caught or retried here: failing
+     * loudly beats answering a 401 while the family may still be live.
+     *
+     * @return int The number of rows actually soft-revoked.
+     */
+    public static function revokeSession(PersonalAccessToken $token): int
+    {
+        return DB::transaction(function () use ($token): int {
+            // The query builder has no soft-delete scope, so this locks a
+            // soft-deleted holder exactly like login's `withTrashed()` lock: its
+            // paths must contend with this one too.
+            DB::table('users')
+                ->where('id', (int) $token->tokenable_id)
+                ->lockForUpdate()
+                ->value('id');
+
+            $family = (string) $token->family_id;
+
+            if ($family === '') {
+                return DB::table('personal_access_tokens')
+                    ->where('id', (int) $token->getKey())
+                    ->whereNull('revoked_at')
+                    ->update([
+                        'revoked_at' => now(),
+                        'updated_at' => now(),
+                    ]);
+            }
+
+            return DB::table('personal_access_tokens')
+                ->where('family_id', $family)
+                ->whereNull('revoked_at')
+                ->update([
+                    'revoked_at' => now(),
+                    'updated_at' => now(),
+                ]);
+        });
+    }
+
+    /**
+     * Revoke the replayed token's whole family and audit only a real change.
      *
      * The caller's response is unaffected — the guard rejects the token and
      * Laravel renders the ordinary generic 401.
@@ -89,23 +128,7 @@ final class ApiTokenFamilies
             return;
         }
 
-        $revoked = DB::transaction(function () use ($token, $family): int {
-            // The query builder has no soft-delete scope, so this locks a
-            // soft-deleted holder exactly like login's `withTrashed()` lock: its
-            // paths must contend with this one too.
-            DB::table('users')
-                ->where('id', (int) $token->tokenable_id)
-                ->lockForUpdate()
-                ->value('id');
-
-            return DB::table('personal_access_tokens')
-                ->where('family_id', $family)
-                ->whereNull('revoked_at')
-                ->update([
-                    'revoked_at' => now(),
-                    'updated_at' => now(),
-                ]);
-        });
+        $revoked = self::revokeSession($token);
 
         if ($revoked === 0) {
             return;
