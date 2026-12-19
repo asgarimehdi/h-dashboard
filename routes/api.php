@@ -17,8 +17,10 @@ use App\Http\Controllers\Api\TodoController;
 use App\Http\Controllers\Api\TrafficController;
 use App\Http\Controllers\Api\UnitController;
 use App\Http\Controllers\TicketAttachmentController;
+use App\Models\PersonalAccessToken as FamilyToken;
 use App\Models\Unit;
 use App\Models\User;
+use App\Support\ApiTokenFamilies;
 use App\Support\TokenAbilities;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -198,21 +200,27 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
         ]);
     })->name('api.me');
 
-    // API logout — revoke ONLY the caller's current token (Issue #1071).
+    // API logout — revoke ONLY the caller's current session family
+    // (Issue #1071; family soft-revocation under the user lock added by #2398).
     //
     // No ability, exactly like `/api/user` above: this is a self-scoped
     // action (#1071), not a resource mutation. The revoke is conditional
     // because `statefulApi()` is on, so a session-cookie request reaches the
-    // Sanctum guard as a `TransientToken`, which has no `delete()` method —
-    // an unconditional call is a 500. Deliberately scoped to the current
-    // token, never `tokens()->delete()`: web logout (#840) and admin reset
-    // (#1030) are separate decisions. A second call with the same token is
-    // 401 because the row is gone.
+    // Sanctum guard as a `TransientToken`, which has no token row — an
+    // unconditional call is a 500. Deliberately scoped to the current
+    // session (its token family), never `tokens()->delete()`: web logout
+    // (#840) and admin reset (#1030) are separate decisions, and other
+    // sessions keep their tokens. Logout shares the `users → tokens` lock
+    // with refresh, so a concurrent refresh that already minted a successor
+    // in this family cannot escape logout (#2398/#2257). Rows are
+    // soft-revoked, never hard-deleted: lineage survives for reuse detection
+    // and a second call with the same token is 401 because `revoked_at` is
+    // set.
     Route::post('/logout', function (Request $request) {
         $token = $request->user()->currentAccessToken();
 
-        if ($token instanceof PersonalAccessToken) {
-            $token->delete();
+        if ($token instanceof PersonalAccessToken && $token instanceof FamilyToken) {
+            ApiTokenFamilies::revokeSession($token);
         }
 
         return response()->noContent();

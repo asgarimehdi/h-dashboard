@@ -262,9 +262,11 @@ class ApiTokenReuseTest extends TestCase
 
         $this->apiPost('/api/logout', [], $first->plainTextToken)->assertNoContent();
 
-        // The logout row is gone (existing #1071 contract), so a replay is an
-        // unknown token — never rotation reuse.
-        $this->assertDatabaseMissing('personal_access_tokens', ['id' => $first->accessToken->id]);
+        // Logout soft-revokes the row without marking it rotated (#2398), so a
+        // replay is a revoked token — never rotation reuse.
+        $row = $this->row((int) $first->accessToken->id);
+        $this->assertNotNull($row->revoked_at);
+        $this->assertNull($row->rotated_at);
         $this->apiGet('/api/user', $first->plainTextToken)->assertUnauthorized();
 
         Log::shouldNotHaveReceived('warning', fn ($message): bool => $message === 'api.token.reuse_detected');
