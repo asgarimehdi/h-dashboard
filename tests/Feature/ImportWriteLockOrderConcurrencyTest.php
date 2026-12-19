@@ -9,6 +9,7 @@ use App\Models\HardwareAudit;
 use App\Models\Person;
 use App\Models\Unit;
 use App\Models\UnitType;
+use App\Models\User;
 use Illuminate\Contracts\Process\InvokedProcess;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
@@ -188,7 +189,8 @@ if ($mode === 'unit-delete') {
     file_put_contents((string) $config['pid'], $pid);
 
     $unit = App\Models\Unit::findOrFail((int) $config['unit_id']);
-    $impact = $app->make(App\Services\UnitDeletionService::class)->delete($unit);
+    $actor = App\Models\User::findOrFail((int) $config['actor_id']);
+    $impact = $app->make(App\Services\UnitDeletionService::class)->delete($unit, $actor);
     echo 'DELETED:'.($impact->isClear() ? 'clear' : 'blocked');
 
     file_put_contents((string) $config['done'], '1');
@@ -375,8 +377,14 @@ PHP;
 
         $confirm = null;
         $deleter = null;
+        $actor = null;
+        $actorPerson = null;
 
         try {
+            $actorPerson = Person::factory()->create(['u_id' => $fixture['root']->id]);
+            $actor = User::factory()->create(['n_code' => $actorPerson->n_code]);
+            $actor->units()->attach($fixture['root']->id, ['role' => 'staff', 'is_primary' => true]);
+
             $preview = new UnitsImport;
             $preview->setAccessibleUnitIds([$fixture['root']->id, $fixture['child']->id]);
             $preview->setCanCreateRoot(false);
@@ -402,6 +410,7 @@ PHP;
             $deleter = $this->startChild([
                 'mode' => 'unit-delete',
                 'unit_id' => $fixture['child']->id,
+                'actor_id' => $actor->id,
                 'pid' => $this->dir.'/delete.pid',
                 'done' => $this->dir.'/delete.done',
             ], 'delete');
@@ -427,7 +436,7 @@ PHP;
         } finally {
             $confirm?->stop(1);
             $deleter?->stop(1);
-            $this->cleanUpUnits($fixture, $token);
+            $this->cleanUpUnits($fixture, $token, $actor, $actorPerson);
         }
     }
 
@@ -614,12 +623,26 @@ PHP;
     /**
      * @param  array{root: Unit, child: Unit, root_type: UnitType, child_type: UnitType}  $fixture
      */
-    private function cleanUpUnits(array $fixture, string $token): void
-    {
+    private function cleanUpUnits(
+        array $fixture,
+        string $token,
+        ?User $actor = null,
+        ?Person $actorPerson = null,
+    ): void {
         DB::table('import_runs')->where('token', $token)->delete();
         DB::table('unit_type_relationships')->where('child_unit_type_id', $fixture['child_type']->id)->delete();
         Unit::whereIn('id', [$fixture['child']->id, $fixture['root']->id])->delete();
         UnitType::whereIn('id', [$fixture['root_type']->id, $fixture['child_type']->id])->delete();
+
+        if ($actor !== null) {
+            DB::table('user_units')->where('user_id', $actor->id)->delete();
+            $actor->forceDelete();
+        }
+
+        if ($actorPerson !== null) {
+            $actorPerson->delete();
+        }
+
         cache()->flush();
         $this->removeDir();
     }

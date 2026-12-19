@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\Unit;
 use App\Models\User;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 
 class AccessService
 {
@@ -163,6 +164,66 @@ class AccessService
         }
 
         return array_map('intval', Unit::descendantIds($baseUnitIds)->toArray());
+    }
+
+    /**
+     * #2384: fresh, uncached effective scope for a locked unit write.
+     *
+     * Reads the caller's memberships straight from `user_units`, honours the
+     * session unit preference after re-checking that membership fresh, and
+     * expands the base with an uncached active-descendant CTE. It deliberately
+     * ignores the request memo and the versioned `accessible_units:` cache: a
+     * write that passed the pre-flight gates and then waited on the hierarchy
+     * advisory lock must evaluate the committed database scope while holding
+     * the lock, never the stale snapshot it started with. A null actor (or a
+     * member of no units) returns `[]`, which fails closed on every caller.
+     *
+     * Only call this from locked unit-write paths (`UnitReparentService::update`,
+     * `UnitDeletionService::delete`, `UnitController::store`).
+     *
+     * @return array<int, int>
+     */
+    public function freshUncachedAccessibleUnitIds(?User $user): array
+    {
+        if (! $user instanceof User) {
+            return [];
+        }
+
+        $currentUnitId = session('current_unit_id');
+
+        if ($currentUnitId) {
+            $holdsSessionUnit = DB::table('user_units')
+                ->where('user_id', $user->id)
+                ->where('unit_id', (int) $currentUnitId)
+                ->exists();
+
+            if (! $holdsSessionUnit) {
+                if ($user->is(auth()->user()) || $user->is(request()->user())) {
+                    session()->forget(['current_unit_id', 'current_unit_name']);
+                }
+
+                $currentUnitId = null;
+            }
+        }
+
+        $baseUnitIds = $currentUnitId
+            ? [(int) $currentUnitId]
+            : array_map(
+                'intval',
+                DB::table('user_units')
+                    ->where('user_id', $user->id)
+                    ->pluck('unit_id')
+                    ->all(),
+            );
+
+        if ($baseUnitIds === []) {
+            return [];
+        }
+
+        return array_values(array_unique(array_map(
+            'intval',
+            Unit::uncachedDescendantIds($baseUnitIds)->all(),
+        )));
     }
 
     /**

@@ -2,11 +2,13 @@
 
 namespace App\Services;
 
+use App\Exceptions\UnitWriteScopeException;
 use App\Models\Hardware;
 use App\Models\Person;
 use App\Models\Ticket;
 use App\Models\Todo;
 use App\Models\Unit;
+use App\Models\User;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -50,10 +52,21 @@ class UnitDeletionService
      * else means it was refused untouched, with the counts the caller reports.
      * Both entry points (`units.index::deleteUnit` and `UnitController::destroy`)
      * use this instead of `impact()` + `$unit->delete()`.
+     *
+     * #2384: every delete takes the hierarchy advisory lock before any row
+     * lock (the same order `UnitReparentService`/`UnitsImport` use) and
+     * re-checks the locked target against the caller's fresh, uncached scope.
+     * A unit moved out of scope while the request waited must not be deleted
+     * on the stale pre-flight snapshot.
+     *
+     * @throws UnitWriteScopeException when the target is outside the actor's
+     *                                 fresh scope once the lock is held
      */
-    public function delete(Unit $unit): UnitDeletionImpact
+    public function delete(Unit $unit, ?User $actor = null): UnitDeletionImpact
     {
-        return DB::transaction(function () use ($unit): UnitDeletionImpact {
+        return DB::transaction(function () use ($unit, $actor): UnitDeletionImpact {
+            UnitReparentService::lockHierarchy();
+
             $locked = Unit::query()
                 ->whereKey($unit->getKey())
                 ->lockForUpdate()
@@ -64,6 +77,13 @@ class UnitDeletionService
                 // Nothing is left to count or destroy; report a clear impact,
                 // the same success the old delete on a vanished row produced.
                 return new UnitDeletionImpact(0, 0, 0, 0, 0, 0, 0, 0);
+            }
+
+            $freshScope = app(AccessService::class)->freshUncachedAccessibleUnitIds($actor);
+            $unitId = (int) $locked->getKey();
+
+            if (! in_array($unitId, $freshScope, true)) {
+                throw UnitWriteScopeException::unit($unitId);
             }
 
             $impact = $this->impact($locked);

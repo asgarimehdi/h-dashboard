@@ -32,14 +32,14 @@ class UnitReparentMissingParentTest extends TestCase
 
     public function test_service_rejects_a_parent_deleted_before_the_lock(): void
     {
-        $unit = Unit::create(['name' => 'واحد فرزند']);
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit();
         $parent = Unit::create(['name' => 'واحد والد']);
         $parentId = $parent->id;
 
         // Simulate the parent being deleted after validation, before the lock.
         $parent->delete();
 
-        expect(fn () => app(UnitReparentService::class)->update($unit, ['parent_id' => $parentId]))
+        expect(fn () => app(UnitReparentService::class)->update($unit, ['parent_id' => $parentId], $user))
             ->toThrow(UnitParentMissingException::class);
 
         expect($unit->fresh()->parent_id)->toBeNull();

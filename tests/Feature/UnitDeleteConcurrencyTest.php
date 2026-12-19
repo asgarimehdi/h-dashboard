@@ -101,12 +101,14 @@ $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
 $unitId = (int) $argv[2];
 $marker = (string) $argv[3];
 $hold = (int) $argv[4];
+$actorId = (int) $argv[5];
 
 try {
     Illuminate\Support\Facades\DB::beginTransaction();
 
     $impact = app(App\Services\UnitDeletionService::class)->delete(
         App\Models\Unit::findOrFail($unitId),
+        App\Models\User::findOrFail($actorId),
     );
 
     file_put_contents($marker, $impact->isClear() ? 'deleted' : json_encode($impact->blockers()));
@@ -261,16 +263,30 @@ PHP;
         mkdir($dir, 0777, true);
 
         $unitIds = [];
+        $userIds = [];
+        $nCodes = [];
 
         try {
-            $target = Unit::factory()->create();
+            $actorUnit = Unit::factory()->create(['name' => 'واحد پایه حذف قفل']);
+            $unitIds[] = $actorUnit->id;
+            $target = Unit::create([
+                'name' => 'واحد هدف حذف قفل',
+                'parent_id' => $actorUnit->id,
+            ]);
             $unitIds[] = $target->id;
+
+            $actorPerson = Person::factory()->create(['u_id' => $actorUnit->id]);
+            $nCodes[] = $actorPerson->n_code;
+            $actor = User::factory()->create(['n_code' => $actorPerson->n_code]);
+            $userIds[] = $actor->id;
+            $actor->units()->attach($actorUnit->id, ['role' => 'staff', 'is_primary' => true]);
 
             $marker = $dir.'/deleter-ready';
             $deleter = $this->startChild(self::DELETER_SCRIPT, [
                 $target->id,
                 $marker,
                 self::HOLD_MICROSECONDS,
+                $actor->id,
             ]);
 
             $signalled = $this->awaitMarker($marker);
@@ -300,7 +316,159 @@ PHP;
             $this->assertDatabaseMissing('units', ['id' => $target->id]);
             $this->assertSame(0, Person::query()->where('u_id', $target->id)->count());
         } finally {
-            $this->cleanUp($unitIds, [], [], null, $emptyLookupTables);
+            $this->cleanUp($unitIds, $userIds, $nCodes, null, $emptyLookupTables);
+            $this->removeDirectory($dir);
+        }
+    }
+
+    /**
+     * Holds an uncommitted out-of-scope move of the delete target under the
+     * hierarchy advisory lock until the parent's DELETE request has passed
+     * its stale pre-flight checks and is waiting on the lock.
+     */
+    private const MOVE_HOLD_SCRIPT = <<<'PHP'
+$base = $argv[1];
+require $base.'/vendor/autoload.php';
+$app = require $base.'/bootstrap/app.php';
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+
+$unitId = (int) $argv[2];
+$parentId = (int) $argv[3];
+$marker = (string) $argv[4];
+$hold = (int) $argv[5];
+
+try {
+    Illuminate\Support\Facades\DB::beginTransaction();
+    App\Services\UnitReparentService::lockHierarchy();
+    Illuminate\Support\Facades\DB::table('units')
+        ->where('id', $unitId)
+        ->update(['parent_id' => $parentId]);
+    file_put_contents($marker, 'moved');
+    usleep($hold);
+    Illuminate\Support\Facades\DB::commit();
+} catch (Throwable $e) {
+    Illuminate\Support\Facades\DB::rollBack();
+    file_put_contents($marker, 'error:'.get_class($e).':'.$e->getMessage());
+
+    exit(5);
+}
+
+exit(0);
+PHP;
+
+    /**
+     * The regression test for #2384 (delete): a unit moved out of the caller's
+     * scope while the API DELETE is in flight must not be deleted by the stale
+     * pre-lock scope snapshot.
+     */
+    public function test_delete_of_a_unit_moved_out_of_scope_concurrently_is_refused(): void
+    {
+        $emptyLookupTables = $this->emptyLookupTables();
+        $dir = storage_path('framework/testing/unit-delete-scope-race-'.Str::random(12));
+        mkdir($dir, 0777, true);
+
+        $unitIds = [];
+        $userIds = [];
+        $nCodes = [];
+        $createdPermissionId = null;
+
+        try {
+            $callerUnit = Unit::factory()->create(['name' => 'واحد پایه حذف هم‌زمان']);
+            $unitIds[] = $callerUnit->id;
+            $outside = Unit::create(['name' => 'والد بیرون اسکوپ حذف هم‌زمان']);
+            $unitIds[] = $outside->id;
+            $target = Unit::create([
+                'name' => 'واحد هدف حذف هم‌زمان',
+                'parent_id' => $callerUnit->id,
+            ]);
+            $unitIds[] = $target->id;
+
+            $callerPerson = Person::factory()->create(['u_id' => $callerUnit->id]);
+            $nCodes[] = $callerPerson->n_code;
+            $caller = User::factory()->create(['n_code' => $callerPerson->n_code]);
+            $userIds[] = $caller->id;
+
+            $permission = Permission::firstOrCreate(['name' => 'organization', 'guard_name' => 'web']);
+            if ($permission->wasRecentlyCreated) {
+                $createdPermissionId = $permission->id;
+            }
+            app(PermissionRegistrar::class)->forgetCachedPermissions();
+            $caller->givePermissionTo('organization');
+            $caller->units()->attach($callerUnit->id, ['role' => 'staff', 'is_primary' => true]);
+
+            $token = $this->createApiToken($caller, ['units:read', 'units:write']);
+            $marker = $dir.'/moved';
+
+            $mover = $this->startChild(self::MOVE_HOLD_SCRIPT, [
+                $target->id,
+                $outside->id,
+                $marker,
+                self::HOLD_MICROSECONDS,
+            ]);
+
+            $signalled = $this->awaitMarker($marker);
+            $this->assertSame('moved', $signalled, 'mover child failed before the barrier: '.$signalled);
+
+            try {
+                $response = $this->apiDelete("/api/units/{$target->id}", $token);
+            } finally {
+                $moverResult = $mover->wait();
+            }
+
+            $this->assertSame(0, $moverResult->exitCode(), 'mover child failed: '.$moverResult->errorOutput().$moverResult->output());
+            $response->assertStatus(403)
+                ->assertJson(['message' => 'Unit not accessible.']);
+
+            $this->assertDatabaseHas('units', [
+                'id' => $target->id,
+                'parent_id' => $outside->id,
+            ]);
+        } finally {
+            $this->cleanUp($unitIds, $userIds, $nCodes, $createdPermissionId, $emptyLookupTables);
+            $this->removeDirectory($dir);
+        }
+    }
+
+    public function test_delete_of_an_in_scope_unit_still_succeeds_without_a_concurrent_move(): void
+    {
+        $emptyLookupTables = $this->emptyLookupTables();
+        $dir = storage_path('framework/testing/unit-delete-scope-race-'.Str::random(12));
+        mkdir($dir, 0777, true);
+
+        $unitIds = [];
+        $userIds = [];
+        $nCodes = [];
+        $createdPermissionId = null;
+
+        try {
+            $callerUnit = Unit::factory()->create(['name' => 'واحد پایه کنترل منفی حذف']);
+            $unitIds[] = $callerUnit->id;
+            $target = Unit::create([
+                'name' => 'واحد هدف کنترل منفی حذف',
+                'parent_id' => $callerUnit->id,
+            ]);
+            $unitIds[] = $target->id;
+
+            $callerPerson = Person::factory()->create(['u_id' => $callerUnit->id]);
+            $nCodes[] = $callerPerson->n_code;
+            $caller = User::factory()->create(['n_code' => $callerPerson->n_code]);
+            $userIds[] = $caller->id;
+
+            $permission = Permission::firstOrCreate(['name' => 'organization', 'guard_name' => 'web']);
+            if ($permission->wasRecentlyCreated) {
+                $createdPermissionId = $permission->id;
+            }
+            app(PermissionRegistrar::class)->forgetCachedPermissions();
+            $caller->givePermissionTo('organization');
+            $caller->units()->attach($callerUnit->id, ['role' => 'staff', 'is_primary' => true]);
+
+            $token = $this->createApiToken($caller, ['units:read', 'units:write']);
+
+            $this->apiDelete("/api/units/{$target->id}", $token)->assertOk();
+
+            $this->assertDatabaseMissing('units', ['id' => $target->id]);
+        } finally {
+            $this->cleanUp($unitIds, $userIds, $nCodes, $createdPermissionId, $emptyLookupTables);
             $this->removeDirectory($dir);
         }
     }

@@ -392,8 +392,31 @@ class Unit extends Model
         return Cache::remember(
             $cacheKey,
             now()->addMinutes(15), // Shorter TTL to catch changes faster
-            fn () => self::recursiveDescendantQuery($ids)
+            fn () => self::uncachedDescendantIds($ids)
         );
+    }
+
+    /**
+     * Active descendant ids (seeds inclusive) resolved straight from the
+     * database, with the same `is_active` semantics as `descendantIds()`.
+     *
+     * #2384: locked write paths re-resolve scope under the hierarchy advisory
+     * lock. The versioned `unit_descendants:` cache and `AccessService` memo
+     * may still hold the stale pre-lock scope, so callers that need the
+     * committed graph after a lock must use this method directly.
+     *
+     * @param  int|array<int>  $unitIds
+     * @return Collection<int, int>
+     */
+    public static function uncachedDescendantIds(int|array $unitIds): Collection
+    {
+        $ids = is_array($unitIds) ? $unitIds : [$unitIds];
+
+        if (empty($ids)) {
+            return collect();
+        }
+
+        return self::recursiveDescendantQuery($ids, onlyActive: true);
     }
 
     /**

@@ -239,6 +239,524 @@ PHP;
     }
 
     /**
+     * Holds an uncommitted hierarchy move open at the barrier, taking the same
+     * hierarchy advisory lock a real `UnitReparentService` write takes. The
+     * parent test process sends the API request while the move is uncommitted,
+     * so its pre-flight checks run against the old snapshot; after the child
+     * commits, the request waits for the hierarchy lock and must re-check the
+     * fresh scope/root rule under it.
+     */
+    private const MOVE_HOLD_SCRIPT = <<<'PHP'
+$base = $argv[1];
+require $base.'/vendor/autoload.php';
+$app = require $base.'/bootstrap/app.php';
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+
+$unitId = (int) $argv[2];
+$parentId = (int) $argv[3];
+$marker = (string) $argv[4];
+$hold = (int) $argv[5];
+
+try {
+    Illuminate\Support\Facades\DB::beginTransaction();
+    App\Services\UnitReparentService::lockHierarchy();
+    Illuminate\Support\Facades\DB::table('units')
+        ->where('id', $unitId)
+        ->update(['parent_id' => $parentId]);
+    file_put_contents($marker, 'moved');
+    usleep($hold);
+    Illuminate\Support\Facades\DB::commit();
+} catch (Throwable $e) {
+    Illuminate\Support\Facades\DB::rollBack();
+    file_put_contents($marker, 'error:'.get_class($e).':'.$e->getMessage());
+
+    exit(5);
+}
+
+exit(0);
+PHP;
+
+    public function test_concurrent_reparent_out_of_scope_makes_in_flight_put_refuse_without_changes(): void
+    {
+        $emptyLookupTables = array_values(array_filter(
+            ['tahsils', 'estekhdams', 'radifs', 'semats'],
+            static fn (string $table): bool => DB::table($table)->doesntExist(),
+        ));
+
+        $dir = storage_path('framework/testing/unit-reparent-concurrency-'.Str::random(12));
+        mkdir($dir, 0777, true);
+
+        $unitIds = [];
+        $userIds = [];
+        $nCodes = [];
+        $createdPermissionId = null;
+
+        try {
+            $callerUnit = Unit::factory()->create(['name' => 'واحد پایه اسکوپ ویرایش']);
+            $unitIds[] = $callerUnit->id;
+            $person = Person::factory()->create(['u_id' => $callerUnit->id]);
+            $nCodes[] = $person->n_code;
+            $user = User::factory()->create(['n_code' => $person->n_code]);
+            $userIds[] = $user->id;
+
+            $permission = Permission::firstOrCreate(['name' => 'organization', 'guard_name' => 'web']);
+            if ($permission->wasRecentlyCreated) {
+                $createdPermissionId = $permission->id;
+            }
+            app(PermissionRegistrar::class)->forgetCachedPermissions();
+            $user->givePermissionTo('organization');
+            $user->units()->attach($callerUnit->id, ['role' => 'staff', 'is_primary' => true]);
+
+            $target = Unit::create([
+                'name' => 'هدف درون اسکوپ ویرایش',
+                'parent_id' => $callerUnit->id,
+            ]);
+            $unitIds[] = $target->id;
+            $outside = Unit::create(['name' => 'والد بیرون اسکوپ ویرایش']);
+            $unitIds[] = $outside->id;
+
+            $token = $this->createApiToken($user, ['units:read', 'units:write']);
+            $marker = $dir.'/moved';
+
+            $mover = $this->startMoveHolder($target->id, $outside->id, $marker, self::HOLD_MICROSECONDS);
+            $signalled = $this->awaitMarkerContent($marker);
+            $this->assertSame('moved', $signalled, 'mover child failed before the barrier: '.$signalled);
+
+            try {
+                $response = $this->apiPut("/api/units/{$target->id}", [
+                    'name' => 'نام ویرایش‌شده در مسابقه',
+                    'description' => 'توضیح ویرایش‌شده در مسابقه',
+                ], $token);
+            } finally {
+                $result = $mover->wait();
+            }
+
+            $this->assertSame(0, $result->exitCode(), 'mover child failed: '.$result->errorOutput().$result->output());
+            $response->assertStatus(403)
+                ->assertJson(['message' => 'Unit not accessible.']);
+
+            $fresh = $target->fresh();
+            $this->assertSame('هدف درون اسکوپ ویرایش', $fresh->name);
+            $this->assertNull($fresh->description);
+            $this->assertSame($outside->id, (int) $fresh->parent_id);
+        } finally {
+            $this->cleanUp($unitIds, $userIds, $nCodes, $createdPermissionId, $emptyLookupTables);
+            $this->removeDirectory($dir);
+        }
+    }
+
+    public function test_in_scope_put_rename_still_succeeds_without_a_concurrent_move(): void
+    {
+        $emptyLookupTables = array_values(array_filter(
+            ['tahsils', 'estekhdams', 'radifs', 'semats'],
+            static fn (string $table): bool => DB::table($table)->doesntExist(),
+        ));
+
+        $dir = storage_path('framework/testing/unit-reparent-concurrency-'.Str::random(12));
+        mkdir($dir, 0777, true);
+
+        $unitIds = [];
+        $userIds = [];
+        $nCodes = [];
+        $createdPermissionId = null;
+
+        try {
+            $callerUnit = Unit::factory()->create(['name' => 'واحد پایه کنترل منفی ویرایش']);
+            $unitIds[] = $callerUnit->id;
+            $person = Person::factory()->create(['u_id' => $callerUnit->id]);
+            $nCodes[] = $person->n_code;
+            $user = User::factory()->create(['n_code' => $person->n_code]);
+            $userIds[] = $user->id;
+
+            $permission = Permission::firstOrCreate(['name' => 'organization', 'guard_name' => 'web']);
+            if ($permission->wasRecentlyCreated) {
+                $createdPermissionId = $permission->id;
+            }
+            app(PermissionRegistrar::class)->forgetCachedPermissions();
+            $user->givePermissionTo('organization');
+            $user->units()->attach($callerUnit->id, ['role' => 'staff', 'is_primary' => true]);
+
+            $target = Unit::create([
+                'name' => 'هدف کنترل منفی ویرایش',
+                'parent_id' => $callerUnit->id,
+            ]);
+            $unitIds[] = $target->id;
+
+            $token = $this->createApiToken($user, ['units:read', 'units:write']);
+
+            $this->apiPut("/api/units/{$target->id}", [
+                'name' => 'نام ویرایش‌شده کنترل منفی',
+            ], $token)->assertOk();
+
+            $this->assertSame('نام ویرایش‌شده کنترل منفی', $target->fresh()->name);
+        } finally {
+            $this->cleanUp($unitIds, $userIds, $nCodes, $createdPermissionId, $emptyLookupTables);
+            $this->removeDirectory($dir);
+        }
+    }
+
+    public function test_concurrent_reparent_makes_stale_already_root_exemption_refuse_non_admin_detach(): void
+    {
+        $emptyLookupTables = array_values(array_filter(
+            ['tahsils', 'estekhdams', 'radifs', 'semats'],
+            static fn (string $table): bool => DB::table($table)->doesntExist(),
+        ));
+
+        $dir = storage_path('framework/testing/unit-reparent-concurrency-'.Str::random(12));
+        mkdir($dir, 0777, true);
+
+        $unitIds = [];
+        $userIds = [];
+        $nCodes = [];
+        $createdPermissionId = null;
+        $createdRootType = false;
+
+        try {
+            if (DB::table('unit_types')->where('id', 1)->doesntExist()) {
+                DB::table('unit_types')->insert([
+                    'id' => 1,
+                    'name' => 'نوع ریشه',
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+                $createdRootType = true;
+            }
+
+            $root = Unit::create([
+                'name' => 'ریشه هدف بدون ادمین',
+                'unit_type_id' => 1,
+                'parent_id' => null,
+            ]);
+            $unitIds[] = $root->id;
+            $parent = Unit::create(['name' => 'والد موقت ریشه']);
+            $unitIds[] = $parent->id;
+
+            $person = Person::factory()->create(['u_id' => $root->id]);
+            $nCodes[] = $person->n_code;
+            $user = User::factory()->create(['n_code' => $person->n_code]);
+            $userIds[] = $user->id;
+
+            $permission = Permission::firstOrCreate(['name' => 'organization', 'guard_name' => 'web']);
+            if ($permission->wasRecentlyCreated) {
+                $createdPermissionId = $permission->id;
+            }
+            app(PermissionRegistrar::class)->forgetCachedPermissions();
+            $user->givePermissionTo('organization');
+            $user->units()->attach($root->id, ['role' => 'staff', 'is_primary' => true]);
+            $user->units()->attach($parent->id, ['role' => 'staff', 'is_primary' => false]);
+
+            $token = $this->createApiToken($user, ['units:read', 'units:write']);
+            $marker = $dir.'/moved';
+
+            $mover = $this->startMoveHolder($root->id, $parent->id, $marker, self::HOLD_MICROSECONDS);
+            $signalled = $this->awaitMarkerContent($marker);
+            $this->assertSame('moved', $signalled, 'mover child failed before the barrier: '.$signalled);
+
+            try {
+                $response = $this->apiPut("/api/units/{$root->id}", [
+                    'parent_id' => null,
+                ], $token);
+            } finally {
+                $result = $mover->wait();
+            }
+
+            $this->assertSame(0, $result->exitCode(), 'mover child failed: '.$result->errorOutput().$result->output());
+            $response->assertStatus(403)
+                ->assertJson(['message' => 'Only an administrator can create or move a unit to the hierarchy root.']);
+
+            $fresh = $root->fresh();
+            $this->assertSame($parent->id, (int) $fresh->parent_id);
+            $this->assertSame(1, (int) $fresh->unit_type_id);
+        } finally {
+            $this->cleanUp($unitIds, $userIds, $nCodes, $createdPermissionId, $emptyLookupTables);
+            if ($createdRootType) {
+                DB::table('unit_types')->where('id', 1)->delete();
+            }
+            $this->removeDirectory($dir);
+        }
+    }
+
+    public function test_already_root_exemption_still_allows_non_admin_re_submit_without_a_concurrent_move(): void
+    {
+        $emptyLookupTables = array_values(array_filter(
+            ['tahsils', 'estekhdams', 'radifs', 'semats'],
+            static fn (string $table): bool => DB::table($table)->doesntExist(),
+        ));
+
+        $dir = storage_path('framework/testing/unit-reparent-concurrency-'.Str::random(12));
+        mkdir($dir, 0777, true);
+
+        $unitIds = [];
+        $userIds = [];
+        $nCodes = [];
+        $createdPermissionId = null;
+        $createdRootType = false;
+
+        try {
+            if (DB::table('unit_types')->where('id', 1)->doesntExist()) {
+                DB::table('unit_types')->insert([
+                    'id' => 1,
+                    'name' => 'نوع ریشه',
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+                $createdRootType = true;
+            }
+
+            $root = Unit::create([
+                'name' => 'ریشه کنترل منفی بدون ادمین',
+                'unit_type_id' => 1,
+                'parent_id' => null,
+            ]);
+            $unitIds[] = $root->id;
+
+            $person = Person::factory()->create(['u_id' => $root->id]);
+            $nCodes[] = $person->n_code;
+            $user = User::factory()->create(['n_code' => $person->n_code]);
+            $userIds[] = $user->id;
+
+            $permission = Permission::firstOrCreate(['name' => 'organization', 'guard_name' => 'web']);
+            if ($permission->wasRecentlyCreated) {
+                $createdPermissionId = $permission->id;
+            }
+            app(PermissionRegistrar::class)->forgetCachedPermissions();
+            $user->givePermissionTo('organization');
+            $user->units()->attach($root->id, ['role' => 'staff', 'is_primary' => true]);
+
+            $token = $this->createApiToken($user, ['units:read', 'units:write']);
+
+            $this->apiPut("/api/units/{$root->id}", ['parent_id' => null], $token)->assertOk();
+
+            $this->assertNull($root->fresh()->parent_id);
+        } finally {
+            $this->cleanUp($unitIds, $userIds, $nCodes, $createdPermissionId, $emptyLookupTables);
+            if ($createdRootType) {
+                DB::table('unit_types')->where('id', 1)->delete();
+            }
+            $this->removeDirectory($dir);
+        }
+    }
+
+    public function test_concurrent_reparent_out_of_scope_makes_in_flight_store_refuse_under_moved_parent(): void
+    {
+        $emptyLookupTables = array_values(array_filter(
+            ['tahsils', 'estekhdams', 'radifs', 'semats'],
+            static fn (string $table): bool => DB::table($table)->doesntExist(),
+        ));
+
+        $dir = storage_path('framework/testing/unit-reparent-concurrency-'.Str::random(12));
+        mkdir($dir, 0777, true);
+
+        $unitIds = [];
+        $userIds = [];
+        $nCodes = [];
+        $createdPermissionId = null;
+        $createdUnitTypeIds = [];
+        $createdRelationship = false;
+        $raceName = 'فرزند مسابقه ساخت '.Str::random(6);
+
+        try {
+            foreach ([1 => 'نوع ریشه', 2 => 'نوع فرزند'] as $typeId => $typeName) {
+                if (DB::table('unit_types')->where('id', $typeId)->doesntExist()) {
+                    DB::table('unit_types')->insert([
+                        'id' => $typeId,
+                        'name' => $typeName,
+                        'created_at' => now(),
+                        'updated_at' => now(),
+                    ]);
+                    $createdUnitTypeIds[] = $typeId;
+                }
+            }
+
+            if (DB::table('unit_type_relationships')
+                ->where('child_unit_type_id', 2)
+                ->where('allowed_parent_unit_type_id', 1)
+                ->doesntExist()) {
+                DB::table('unit_type_relationships')->insert([
+                    'child_unit_type_id' => 2,
+                    'allowed_parent_unit_type_id' => 1,
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+                $createdRelationship = true;
+            }
+
+            $callerUnit = Unit::factory()->create([
+                'name' => 'واحد پایه اسکوپ ساخت',
+                'unit_type_id' => 1,
+                'parent_id' => null,
+            ]);
+            $unitIds[] = $callerUnit->id;
+            $outside = Unit::create([
+                'name' => 'والد بیرون اسکوپ ساخت',
+                'unit_type_id' => 1,
+                'parent_id' => null,
+            ]);
+            $unitIds[] = $outside->id;
+            $parent = Unit::create([
+                'name' => 'والد جابه‌جا شده ساخت',
+                'unit_type_id' => 1,
+                'parent_id' => $callerUnit->id,
+            ]);
+            $unitIds[] = $parent->id;
+
+            $person = Person::factory()->create(['u_id' => $callerUnit->id]);
+            $nCodes[] = $person->n_code;
+            $user = User::factory()->create(['n_code' => $person->n_code]);
+            $userIds[] = $user->id;
+
+            $permission = Permission::firstOrCreate(['name' => 'organization', 'guard_name' => 'web']);
+            if ($permission->wasRecentlyCreated) {
+                $createdPermissionId = $permission->id;
+            }
+            app(PermissionRegistrar::class)->forgetCachedPermissions();
+            $user->givePermissionTo('organization');
+            $user->units()->attach($callerUnit->id, ['role' => 'staff', 'is_primary' => true]);
+
+            $token = $this->createApiToken($user, ['units:read', 'units:write']);
+            $marker = $dir.'/moved';
+
+            $mover = $this->startMoveHolder($parent->id, $outside->id, $marker, self::HOLD_MICROSECONDS);
+            $signalled = $this->awaitMarkerContent($marker);
+            $this->assertSame('moved', $signalled, 'mover child failed before the barrier: '.$signalled);
+
+            try {
+                $response = $this->apiPost('/api/units', [
+                    'name' => $raceName,
+                    'unit_type_id' => 2,
+                    'parent_id' => $parent->id,
+                ], $token);
+            } finally {
+                $result = $mover->wait();
+            }
+
+            $this->assertSame(0, $result->exitCode(), 'mover child failed: '.$result->errorOutput().$result->output());
+            $response->assertStatus(403)
+                ->assertJson(['message' => 'Parent unit not accessible.']);
+
+            $this->assertDatabaseMissing('units', ['name' => $raceName]);
+        } finally {
+            foreach (Unit::query()->where('name', $raceName)->pluck('id')->all() as $createdId) {
+                $unitIds[] = (int) $createdId;
+            }
+            $this->cleanUp($unitIds, $userIds, $nCodes, $createdPermissionId, $emptyLookupTables);
+            if ($createdRelationship) {
+                DB::table('unit_type_relationships')
+                    ->where('child_unit_type_id', 2)
+                    ->where('allowed_parent_unit_type_id', 1)
+                    ->delete();
+            }
+            if ($createdUnitTypeIds !== []) {
+                DB::table('unit_types')->whereIn('id', $createdUnitTypeIds)->delete();
+            }
+            $this->removeDirectory($dir);
+        }
+    }
+
+    public function test_in_scope_store_under_a_live_parent_still_returns_201(): void
+    {
+        $emptyLookupTables = array_values(array_filter(
+            ['tahsils', 'estekhdams', 'radifs', 'semats'],
+            static fn (string $table): bool => DB::table($table)->doesntExist(),
+        ));
+
+        $dir = storage_path('framework/testing/unit-reparent-concurrency-'.Str::random(12));
+        mkdir($dir, 0777, true);
+
+        $unitIds = [];
+        $userIds = [];
+        $nCodes = [];
+        $createdPermissionId = null;
+        $createdUnitTypeIds = [];
+        $createdRelationship = false;
+        $controlName = 'فرزند کنترل منفی ساخت '.Str::random(6);
+
+        try {
+            foreach ([1 => 'نوع ریشه', 2 => 'نوع فرزند'] as $typeId => $typeName) {
+                if (DB::table('unit_types')->where('id', $typeId)->doesntExist()) {
+                    DB::table('unit_types')->insert([
+                        'id' => $typeId,
+                        'name' => $typeName,
+                        'created_at' => now(),
+                        'updated_at' => now(),
+                    ]);
+                    $createdUnitTypeIds[] = $typeId;
+                }
+            }
+
+            if (DB::table('unit_type_relationships')
+                ->where('child_unit_type_id', 2)
+                ->where('allowed_parent_unit_type_id', 1)
+                ->doesntExist()) {
+                DB::table('unit_type_relationships')->insert([
+                    'child_unit_type_id' => 2,
+                    'allowed_parent_unit_type_id' => 1,
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+                $createdRelationship = true;
+            }
+
+            $callerUnit = Unit::factory()->create([
+                'name' => 'واحد پایه کنترل منفی ساخت',
+                'unit_type_id' => 1,
+                'parent_id' => null,
+            ]);
+            $unitIds[] = $callerUnit->id;
+            $parent = Unit::create([
+                'name' => 'والد زنده کنترل منفی ساخت',
+                'unit_type_id' => 1,
+                'parent_id' => $callerUnit->id,
+            ]);
+            $unitIds[] = $parent->id;
+
+            $person = Person::factory()->create(['u_id' => $callerUnit->id]);
+            $nCodes[] = $person->n_code;
+            $user = User::factory()->create(['n_code' => $person->n_code]);
+            $userIds[] = $user->id;
+
+            $permission = Permission::firstOrCreate(['name' => 'organization', 'guard_name' => 'web']);
+            if ($permission->wasRecentlyCreated) {
+                $createdPermissionId = $permission->id;
+            }
+            app(PermissionRegistrar::class)->forgetCachedPermissions();
+            $user->givePermissionTo('organization');
+            $user->units()->attach($callerUnit->id, ['role' => 'staff', 'is_primary' => true]);
+
+            $token = $this->createApiToken($user, ['units:read', 'units:write']);
+
+            $response = $this->apiPost('/api/units', [
+                'name' => $controlName,
+                'unit_type_id' => 2,
+                'parent_id' => $parent->id,
+            ], $token);
+
+            $response->assertStatus(201);
+            $created = Unit::query()->where('name', $controlName)->firstOrFail();
+            $unitIds[] = $created->id;
+            $this->assertSame($parent->id, (int) $created->parent_id);
+        } finally {
+            foreach (Unit::query()->where('name', $controlName)->pluck('id')->all() as $createdId) {
+                $unitIds[] = (int) $createdId;
+            }
+            // Delete child rows before their parent units.
+            $unitIds = array_values(array_unique($unitIds));
+            usort($unitIds, static fn (int $a, int $b): int => $b <=> $a);
+            $this->cleanUp($unitIds, $userIds, $nCodes, $createdPermissionId, $emptyLookupTables);
+            if ($createdRelationship) {
+                DB::table('unit_type_relationships')
+                    ->where('child_unit_type_id', 2)
+                    ->where('allowed_parent_unit_type_id', 1)
+                    ->delete();
+            }
+            if ($createdUnitTypeIds !== []) {
+                DB::table('unit_types')->whereIn('id', $createdUnitTypeIds)->delete();
+            }
+            $this->removeDirectory($dir);
+        }
+    }
+
+    /**
      * Walk the parent chain and fail if any node repeats.
      */
     private function assertNoParentCycle(int $unitId): void
@@ -283,6 +801,42 @@ PHP;
                 $dir,
                 (string) $hold,
             ]);
+    }
+
+    private function startMoveHolder(
+        int $unitId,
+        int $parentId,
+        string $marker,
+        int $hold,
+    ): InvokedProcess {
+        return Process::env($this->childEnvironment())
+            ->path(base_path())
+            ->timeout(60)
+            ->start([
+                PHP_BINARY,
+                '-r',
+                self::MOVE_HOLD_SCRIPT,
+                base_path(),
+                (string) $unitId,
+                (string) $parentId,
+                $marker,
+                (string) $hold,
+            ]);
+    }
+
+    private function awaitMarkerContent(string $marker): string
+    {
+        $deadline = microtime(true) + 30;
+
+        while (microtime(true) < $deadline) {
+            if (is_file($marker) && ($content = (string) file_get_contents($marker)) !== '') {
+                return $content;
+            }
+
+            usleep(10_000);
+        }
+
+        $this->fail('Timed out waiting for child barrier file '.$marker);
     }
 
     private function awaitFile(string $path): void
