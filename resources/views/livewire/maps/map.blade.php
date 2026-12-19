@@ -2,9 +2,12 @@
 
 use Livewire\Component;
 
-return new class extends Component {
+return new class extends Component
+{
     public string $map_tile_template;
+
     public string $setview;
+
     public string $zoom;
 
     public function mount(): void
@@ -73,12 +76,7 @@ return new class extends Component {
     #map {
         z-index: 0;
     }
-
-    .dark .leaflet-layer,
-    .dark .leaflet-control-zoom-in,
-    .dark .leaflet-control-zoom-out,
-    .dark .leaflet-control-attribution {
-        filter: invert(100%) hue-rotate(180deg) brightness(100%) contrast(100%);
-    }
+    /* Leaflet/control theming (tokens + dark tile filter) is centralized in
+       resources/css/app.css (#2393); this style block now only scopes z-index. */
 </style>
 @endassets

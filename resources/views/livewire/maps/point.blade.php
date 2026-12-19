@@ -170,8 +170,7 @@ return new class extends Component
     <x-card shadow class="p-0">
         @if ($this->mapData['truncated'])
             {{-- #1481: the bound is disclosed, not silent. Kept outside
-                 `.controls-panel` because that panel is color-inverted in
-                 dark mode. --}}
+                 `.controls-panel` so it stays full-width above the map. --}}
             <div data-point-truncation role="status" class="px-4 py-2 text-sm">
                 نمایش نخستین {{ number_format($this->mapData['shown']) }} از {{ number_format($this->mapData['total']) }} واحد دارای موقعیت
             </div>
@@ -218,26 +217,11 @@ return new class extends Component
     <x-help:modal wireModel="showHelpModal" section="maps" />
 </div>
 
-@assets
-<style nonce="{{ Vite::cspNonce() }}">
-    .controls-panel {
-        padding: 15px;
-        background: rgba(255, 255, 255, .6);
-        border-radius: 12px;
-        position: absolute;
-        top: 20px;
-        right: 20px;
-        z-index: 9999;
-        width: 270px;
-        box-shadow: 0 0 10px rgba(0, 0, 0, .2);
-        max-height: 70vh;
-        overflow-y: auto;
-    }
-    .dark .controls-panel {
-        filter: invert(100%) hue-rotate(180deg);
-    }
-</style>
-@endassets
+{{-- #2393: `.controls-panel` moved to resources/css/app.css and now uses
+     daisyUI tokens. A component-local style would be scoped under Livewire v4's
+     `[wire\:name="maps.point"]` wrapper, where the old `.dark .controls-panel`
+     nested selector never matched the <html> ancestor (so dark mode was never
+     themed, despite the filter rule). --}}
 
 @assets
     {{-- Issue #1182: Leaflet core is page-specific now and ships on the HOST page

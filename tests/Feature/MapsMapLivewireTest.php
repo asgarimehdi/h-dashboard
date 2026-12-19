@@ -119,7 +119,23 @@ class MapsMapLivewireTest extends TestCase
 
         $view = (string) file_get_contents(resource_path('views/livewire/maps/map.blade.php'));
         $this->assertStringContainsString('@assets', $view, 'style asset block missing');
-        $this->assertStringContainsString('.dark .leaflet-layer', $view, 'dark-mode map style missing');
+        $this->assertStringContainsString('#map', $view, 'map container style missing');
+
+        // #2393: Leaflet theming (dark tile inversion + token-based controls)
+        // moved out of the component's scoped style block into the global
+        // stylesheet: Livewire v4 wraps component styles in
+        // `[wire\:name="maps.map"]`, which made `.dark .leaflet-layer` dead.
+        $appCss = (string) file_get_contents(resource_path('css/app.css'));
+        $this->assertStringContainsString(
+            '.leaflet-container.leaflet-container .leaflet-layer',
+            $appCss,
+            'dark-mode tile filter missing from app.css'
+        );
+        $this->assertStringContainsString(
+            'background-color: var(--color-base-100);',
+            $appCss,
+            'token-based Leaflet control theming missing from app.css'
+        );
     }
 
     // ==================== SPA re-render safe ====================

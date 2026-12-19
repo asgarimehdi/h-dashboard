@@ -118,16 +118,349 @@
     text-align: right;
     direction: rtl;
 }
-.leaflet-routing-alt{
-    background-color: whitesmoke;
+
+/* =====================================================================
+   Leaflet + Jalali datepicker theming (#2393).
+
+   `leaflet.css`, `leaflet-routing-machine.css`, `leaflet.draw.css` and
+   `jalalidatepicker.min.css` are vendored and hard-code light colours; the
+   core/datepicker files are also linked in the layout <head> AFTER this
+   stylesheet. Every rule below therefore (a) reads daisyUI design tokens, so
+   it follows any light/dark theme pole immediately at runtime, and (b) adds
+   an extra `.leaflet-container` class (or `html jdp-container`) so its
+   specificity wins regardless of stylesheet order.
+   ===================================================================== */
+
+/* ---------- Leaflet core controls & surfaces ---------- */
+.leaflet-container.leaflet-container {
+    background-color: var(--color-base-200);
+    color: var(--color-base-content);
+}
+.leaflet-container.leaflet-container a {
+    color: var(--color-primary);
+}
+.leaflet-container.leaflet-container .leaflet-zoom-box {
+    border-color: var(--color-primary);
+    background-color: color-mix(in oklab, var(--color-primary) 15%, transparent);
+}
+
+/* zoom / control bars */
+.leaflet-container.leaflet-container .leaflet-bar {
+    border-color: var(--color-base-300);
+    box-shadow: 0 1px 5px color-mix(in oklab, var(--color-base-content) 25%, transparent);
+}
+.leaflet-container.leaflet-container .leaflet-bar a {
+    background-color: var(--color-base-100);
+    border-bottom-color: var(--color-base-300);
+    color: var(--color-base-content);
+}
+.leaflet-container.leaflet-container .leaflet-bar a:hover,
+.leaflet-container.leaflet-container .leaflet-bar a:focus {
+    background-color: var(--color-base-200);
+}
+.leaflet-container.leaflet-container .leaflet-bar a.leaflet-disabled {
+    background-color: var(--color-base-200);
+    color: color-mix(in oklab, var(--color-base-content) 45%, transparent);
+}
+
+/* layers control */
+.leaflet-container.leaflet-container .leaflet-control-layers,
+.leaflet-container.leaflet-container .leaflet-control-layers-expanded {
+    background-color: var(--color-base-100);
+    color: var(--color-base-content);
+    box-shadow: 0 1px 5px color-mix(in oklab, var(--color-base-content) 25%, transparent);
+}
+.leaflet-container.leaflet-container .leaflet-control-layers-separator {
+    border-top-color: var(--color-base-300);
+}
+
+/* attribution + scale */
+.leaflet-container.leaflet-container .leaflet-control-attribution {
+    background-color: var(--color-base-100);
+    color: var(--color-base-content);
+}
+.leaflet-container.leaflet-container .leaflet-control-scale-line {
+    background-color: var(--color-base-100);
+    border-color: var(--color-base-content);
+    color: var(--color-base-content);
+    text-shadow: none;
+}
+
+/* popups */
+.leaflet-container.leaflet-container .leaflet-popup-content-wrapper,
+.leaflet-container.leaflet-container .leaflet-popup-tip {
+    background-color: var(--color-base-100);
+    color: var(--color-base-content);
+    box-shadow: 0 3px 14px color-mix(in oklab, var(--color-base-content) 25%, transparent);
+}
+.leaflet-container.leaflet-container a.leaflet-popup-close-button {
+    color: color-mix(in oklab, var(--color-base-content) 65%, transparent);
+}
+.leaflet-container.leaflet-container a.leaflet-popup-close-button:hover,
+.leaflet-container.leaflet-container a.leaflet-popup-close-button:focus {
+    color: var(--color-base-content);
+}
+
+/* div icon + tooltips */
+.leaflet-container.leaflet-container .leaflet-div-icon {
+    background-color: var(--color-base-100);
+    border-color: var(--color-base-300);
+}
+.leaflet-container.leaflet-container .leaflet-tooltip {
+    background-color: var(--color-base-100);
+    border-color: var(--color-base-100);
+    color: var(--color-base-content);
+    box-shadow: 0 1px 3px color-mix(in oklab, var(--color-base-content) 25%, transparent);
+}
+.leaflet-container.leaflet-container .leaflet-tooltip-top:before {
+    border-top-color: var(--color-base-100);
+}
+.leaflet-container.leaflet-container .leaflet-tooltip-bottom:before {
+    border-bottom-color: var(--color-base-100);
+}
+.leaflet-container.leaflet-container .leaflet-tooltip-left:before {
+    border-left-color: var(--color-base-100);
+}
+.leaflet-container.leaflet-container .leaflet-tooltip-right:before {
+    border-right-color: var(--color-base-100);
+}
+
+/* ---------- leaflet-routing-machine (maps/route, maps/route2) ---------- */
+.leaflet-container.leaflet-container .leaflet-routing-container,
+.leaflet-container.leaflet-container .leaflet-routing-error {
+    background-color: var(--color-base-100);
+    color: var(--color-base-content);
+}
+.leaflet-container.leaflet-container .leaflet-routing-alt {
+    background-color: var(--color-base-200);
     font-family: "Vazirmatn", sans-serif;
 }
-.dark .leaflet-routing-alt,
-.dark .leaflet-layer,
-.dark .leaflet-control-zoom-in,
-.dark .leaflet-control-zoom-out,
-.dark .leaflet-control-attribution {
-    filter: invert(100%) hue-rotate(180deg) brightness(100%) contrast(100%);
+.leaflet-container.leaflet-container .leaflet-routing-alt,
+.leaflet-container.leaflet-container .leaflet-routing-geocoders,
+.leaflet-container.leaflet-container .leaflet-routing-error {
+    border-bottom-color: var(--color-base-300);
+}
+.leaflet-container.leaflet-container .leaflet-routing-alt-minimized {
+    color: color-mix(in oklab, var(--color-base-content) 65%, transparent);
+}
+.leaflet-container.leaflet-container .leaflet-routing-alt tr:hover,
+.leaflet-container.leaflet-container .leaflet-routing-geocoder-selected,
+.leaflet-container.leaflet-container .leaflet-routing-geocoder-result tr:hover {
+    background-color: var(--color-base-300);
+}
+.leaflet-container.leaflet-container .leaflet-routing-alt::-webkit-scrollbar-track {
+    background-color: var(--color-base-300);
+}
+.leaflet-container.leaflet-container .leaflet-routing-alt::-webkit-scrollbar-thumb {
+    background-color: color-mix(in oklab, var(--color-base-content) 50%, transparent);
+}
+.leaflet-container.leaflet-container .leaflet-routing-geocoders input {
+    background-color: var(--color-base-100);
+    border-color: var(--color-base-300);
+    color: var(--color-base-content);
+}
+.leaflet-container.leaflet-container .leaflet-routing-geocoders button {
+    background-color: var(--color-base-100);
+    border-color: var(--color-base-300);
+    color: var(--color-base-content);
+}
+.leaflet-container.leaflet-container .leaflet-routing-geocoders button:hover {
+    background-color: var(--color-base-200);
+}
+.leaflet-container.leaflet-container .leaflet-routing-geocoder-result table {
+    background-color: var(--color-base-100);
+    border-color: var(--color-base-300);
+    color: var(--color-base-content);
+}
+.leaflet-container.leaflet-container .leaflet-routing-geocoder-no-results {
+    color: color-mix(in oklab, var(--color-base-content) 65%, transparent);
+}
+.leaflet-container.leaflet-container .leaflet-routing-remove-waypoint:after {
+    background-color: var(--color-base-100);
+    color: color-mix(in oklab, var(--color-base-content) 65%, transparent);
+}
+.leaflet-container.leaflet-container .leaflet-routing-remove-waypoint:hover:after {
+    color: var(--color-base-content);
+}
+.leaflet-container.leaflet-container .leaflet-routing-collapse-btn {
+    color: color-mix(in oklab, var(--color-base-content) 65%, transparent);
+}
+
+/* ---------- leaflet.draw (units/map) ---------- */
+.leaflet-container.leaflet-container .leaflet-draw-actions a {
+    background-color: var(--color-base-200);
+    border-left-color: var(--color-base-300);
+    color: var(--color-base-content);
+}
+.leaflet-container.leaflet-container .leaflet-draw-actions a:hover {
+    background-color: var(--color-base-300);
+}
+.leaflet-container.leaflet-container .leaflet-mouse-marker {
+    background-color: var(--color-base-100);
+}
+.leaflet-container.leaflet-container .leaflet-draw-tooltip {
+    background-color: var(--color-neutral);
+    border-color: transparent;
+    color: var(--color-neutral-content);
+}
+.leaflet-container.leaflet-container .leaflet-draw-tooltip:before {
+    border-right-color: var(--color-neutral);
+}
+.leaflet-container.leaflet-container .leaflet-error-draw-tooltip {
+    background-color: var(--color-error);
+    border-color: var(--color-error);
+    color: var(--color-error-content);
+}
+.leaflet-container.leaflet-container .leaflet-error-draw-tooltip:before {
+    border-right-color: var(--color-error);
+}
+.leaflet-container.leaflet-container .leaflet-draw-tooltip-subtext {
+    color: color-mix(in oklab, var(--color-neutral-content) 70%, transparent);
+}
+.leaflet-container.leaflet-container .leaflet-edit-marker-selected {
+    background-color: color-mix(in oklab, var(--color-primary) 10%, transparent);
+    border-color: color-mix(in oklab, var(--color-primary) 60%, transparent);
+}
+
+/* Recolour the Leaflet.draw spritesheet with `currentColor` via a mask so the
+   toolbar icons follow the button foreground token in both light and dark
+   (the vendored SVG is fixed #464646, which disappears on a dark control). */
+.leaflet-container.leaflet-container .leaflet-draw-toolbar a {
+    position: relative;
+    background-image: none;
+}
+.leaflet-container.leaflet-container .leaflet-draw-toolbar a::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background-color: currentColor;
+    -webkit-mask-image: url("/css/leaflet/images/leaflet/spritesheet.svg");
+    mask-image: url("/css/leaflet/images/leaflet/spritesheet.svg");
+    -webkit-mask-repeat: no-repeat;
+    mask-repeat: no-repeat;
+    -webkit-mask-size: 300px 30px;
+    mask-size: 300px 30px;
+    -webkit-mask-position: var(--draw-icon-pos, 0 0);
+    mask-position: var(--draw-icon-pos, 0 0);
+    pointer-events: none;
+}
+.leaflet-container.leaflet-container .leaflet-draw-toolbar .leaflet-draw-draw-polyline { --draw-icon-pos: -2px -2px; }
+.leaflet-container.leaflet-container .leaflet-draw-toolbar .leaflet-draw-draw-polygon { --draw-icon-pos: -31px -2px; }
+.leaflet-container.leaflet-container .leaflet-draw-toolbar .leaflet-draw-draw-rectangle { --draw-icon-pos: -62px -2px; }
+.leaflet-container.leaflet-container .leaflet-draw-toolbar .leaflet-draw-draw-circle { --draw-icon-pos: -92px -2px; }
+.leaflet-container.leaflet-container .leaflet-draw-toolbar .leaflet-draw-draw-marker { --draw-icon-pos: -122px -2px; }
+.leaflet-container.leaflet-container .leaflet-draw-toolbar .leaflet-draw-draw-circlemarker { --draw-icon-pos: -273px -2px; }
+.leaflet-container.leaflet-container .leaflet-draw-toolbar .leaflet-draw-edit-edit { --draw-icon-pos: -152px -2px; }
+.leaflet-container.leaflet-container .leaflet-draw-toolbar .leaflet-draw-edit-remove { --draw-icon-pos: -182px -2px; }
+.leaflet-container.leaflet-container .leaflet-draw-toolbar .leaflet-draw-edit-edit.leaflet-disabled { --draw-icon-pos: -212px -2px; }
+.leaflet-container.leaflet-container .leaflet-draw-toolbar .leaflet-draw-edit-remove.leaflet-disabled { --draw-icon-pos: -242px -2px; }
+.leaflet-container.leaflet-container.leaflet-touch .leaflet-draw-toolbar .leaflet-draw-draw-polyline { --draw-icon-pos: 0 -1px; }
+.leaflet-container.leaflet-container.leaflet-touch .leaflet-draw-toolbar .leaflet-draw-draw-polygon { --draw-icon-pos: -29px -1px; }
+.leaflet-container.leaflet-container.leaflet-touch .leaflet-draw-toolbar .leaflet-draw-draw-rectangle { --draw-icon-pos: -60px -1px; }
+.leaflet-container.leaflet-container.leaflet-touch .leaflet-draw-toolbar .leaflet-draw-draw-circle { --draw-icon-pos: -90px -1px; }
+.leaflet-container.leaflet-container.leaflet-touch .leaflet-draw-toolbar .leaflet-draw-draw-marker { --draw-icon-pos: -120px -1px; }
+.leaflet-container.leaflet-container.leaflet-touch .leaflet-draw-toolbar .leaflet-draw-draw-circlemarker { --draw-icon-pos: -271px -1px; }
+.leaflet-container.leaflet-container.leaflet-touch .leaflet-draw-toolbar .leaflet-draw-edit-edit { --draw-icon-pos: -150px -1px; }
+.leaflet-container.leaflet-container.leaflet-touch .leaflet-draw-toolbar .leaflet-draw-edit-remove { --draw-icon-pos: -180px -1px; }
+.leaflet-container.leaflet-container.leaflet-touch .leaflet-draw-toolbar .leaflet-draw-edit-edit.leaflet-disabled { --draw-icon-pos: -210px -1px; }
+.leaflet-container.leaflet-container.leaflet-touch .leaflet-draw-toolbar .leaflet-draw-edit-remove.leaflet-disabled { --draw-icon-pos: -240px -2px; }
+
+/* ---------- maps/point filter panel (was a whole-panel invert hack) ---------- */
+.controls-panel {
+    padding: 15px;
+    background-color: color-mix(in oklab, var(--color-base-100) 88%, transparent);
+    color: var(--color-base-content);
+    border-radius: 12px;
+    position: absolute;
+    top: 20px;
+    right: 20px;
+    z-index: 9999;
+    width: 270px;
+    box-shadow: 0 0 10px color-mix(in oklab, var(--color-base-content) 20%, transparent);
+    max-height: 70vh;
+    overflow-y: auto;
+}
+
+/* ---------- dark tile inversion ----------
+   Only the raster tile layer is inverted; controls/popups are token-coloured
+   and must not be double-inverted. `@variant dark` expands to the 14 dark
+   theme poles from App\Support\ThemeFamilies; the media-query branch covers
+   a first load with no stored theme (`data-theme` unset, daisyUI's
+   `luxury --prefersdark` fallback). */
+@variant dark {
+    .leaflet-container.leaflet-container .leaflet-layer {
+        filter: invert(100%) hue-rotate(180deg) brightness(100%) contrast(100%);
+    }
+}
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme]) .leaflet-container.leaflet-container .leaflet-layer {
+        filter: invert(100%) hue-rotate(180deg) brightness(100%) contrast(100%);
+    }
+}
+
+/* ---------- jalalidatepicker (todo modal, /map, disease/report filters) ---------- */
+html jdp-container {
+    background-color: var(--color-base-100);
+    color: var(--color-base-content);
+    box-shadow: 0 1px 6px color-mix(in oklab, var(--color-base-content) 20%, transparent),
+        0 1px 4px color-mix(in oklab, var(--color-base-content) 25%, transparent);
+}
+html jdp-container .jdp-icon-minus,
+html jdp-container .jdp-icon-plus {
+    border-color: var(--color-base-300);
+    color: var(--color-base-content);
+}
+html jdp-container .jdp-months,
+html jdp-container .jdp-years {
+    fill: currentColor;
+    color: var(--color-base-content);
+}
+html jdp-container .jdp-month,
+html jdp-container .jdp-month input,
+html jdp-container .jdp-month select,
+html jdp-container .jdp-time,
+html jdp-container .jdp-time input,
+html jdp-container .jdp-time select,
+html jdp-container .jdp-year,
+html jdp-container .jdp-year input,
+html jdp-container .jdp-year select {
+    background-color: var(--color-base-100);
+    color: inherit;
+}
+html jdp-container .jdp-day,
+html jdp-container .jdp-day-name {
+    color: var(--color-base-content);
+}
+html jdp-container .jdp-day.today,
+html jdp-container .jdp-day-name.today {
+    border-color: color-mix(in oklab, var(--color-base-content) 35%, transparent);
+}
+html jdp-container .jdp-day.selected,
+html jdp-container .jdp-day-name.selected {
+    background-color: var(--color-primary) !important;
+    color: var(--color-primary-content) !important;
+}
+html jdp-container .jdp-day.holly-day,
+html jdp-container .jdp-day.last-week,
+html jdp-container .jdp-day-name.holly-day,
+html jdp-container .jdp-day-name.last-week {
+    color: var(--color-error);
+}
+html jdp-container .jdp-day:not(.disabled-day):hover {
+    background-color: color-mix(in oklab, var(--color-base-content) 10%, transparent);
+}
+html jdp-container .jdp-day-name {
+    background-color: color-mix(in oklab, var(--color-base-content) 10%, transparent);
+}
+html jdp-container .jdp-btn-close,
+html jdp-container .jdp-btn-empty,
+html jdp-container .jdp-btn-today {
+    background-color: var(--color-primary);
+    color: var(--color-primary-content);
+}
+html jdp-container .jdp-time-container .jdp-time select {
+    background-color: var(--color-base-200);
+    color: var(--color-base-content);
 }
 
 /* =====================================================================
