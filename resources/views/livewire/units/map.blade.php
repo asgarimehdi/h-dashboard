@@ -218,12 +218,7 @@ return new class extends Component
 @assets
 <style nonce="{{ Vite::cspNonce() }}">
     #unitMap { z-index: 0; }
-    .dark .leaflet-layer,
-    .dark .leaflet-control-zoom-in,
-    .dark .leaflet-control-zoom-out,
-    .dark .leaflet-control-attribution {
-        filter: invert(100%) hue-rotate(180deg) brightness(100%) contrast(100%);
-    }
+    /* Leaflet/draw theming is centralized in resources/css/app.css (#2393). */
 </style>
 @endassets
 

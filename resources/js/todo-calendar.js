@@ -61,6 +61,94 @@ function loadFullCalendar() {
 // has already navigated away from cannot render into a detached calendar node.
 let setupToken = 0;
 
+/**
+ * FullCalendar v7's classic theme keys its dark custom properties off
+ * `[data-color-scheme=dark]`. daisyUI sets `color-scheme: dark` on <html> for
+ * every dark theme pole, which is the same witness dashboard-charts.js reads
+ * for its chart palette.
+ * @returns {'dark' | 'light'}
+ */
+export function resolveCalendarColorScheme() {
+  if (typeof document === 'undefined' || typeof getComputedStyle !== 'function') {
+    return 'light';
+  }
+  const root = document.documentElement;
+  if (!root) {
+    return 'light';
+  }
+  return getComputedStyle(root).colorScheme.includes('dark') ? 'dark' : 'light';
+}
+
+/** @type {WeakMap<object, 'dark' | 'light'>} */
+const appliedCalendarColorSchemes = new WeakMap();
+
+/**
+ * Apply a colour scheme to a live FullCalendar instance without reloading the
+ * page or refetching events (`setOption('colorScheme')` updates the root and
+ * popover/drag mirror `data-color-scheme` attributes in place).
+ * @param {{ setOption?: (name: string, value: string) => void } | null | undefined} calendar
+ * @param {'dark' | 'light'} scheme
+ * @returns {boolean} true when the option was changed
+ */
+export function syncCalendarColorScheme(calendar, scheme) {
+  if (!calendar || typeof calendar.setOption !== 'function') {
+    return false;
+  }
+  if (appliedCalendarColorSchemes.get(calendar) === scheme) {
+    return false;
+  }
+  calendar.setOption('colorScheme', scheme);
+  appliedCalendarColorSchemes.set(calendar, scheme);
+  return true;
+}
+
+/**
+ * Attach theme listeners to a window-like object and return a detach fn.
+ * The toggle dispatches `theme-changed`/`theme-changed-class`; settings pole
+ * saves mutate `data-theme` (covered by the MutationObserver in
+ * registerCalendarThemeSync); other tabs fire `storage`.
+ * @param {Window} win
+ * @returns {() => void}
+ */
+export function attachCalendarThemeListeners(win) {
+  // @ts-ignore — tests pass a window-like stub; production passes window.
+  const sync = () => syncCalendarColorScheme(win.calendarInstance, resolveCalendarColorScheme());
+  /** @param {StorageEvent} event */
+  const onStorage = (event) => {
+    if (event.key === 'mary-theme' || event.key === 'mary-class') {
+      sync();
+    }
+  };
+  win.addEventListener('theme-changed', sync);
+  win.addEventListener('theme-changed-class', sync);
+  win.addEventListener('storage', onStorage);
+  return () => {
+    win.removeEventListener('theme-changed', sync);
+    win.removeEventListener('theme-changed-class', sync);
+    win.removeEventListener('storage', onStorage);
+  };
+}
+
+let calendarThemeSyncRegistered = false;
+
+function registerCalendarThemeSync() {
+  if (calendarThemeSyncRegistered || typeof window === 'undefined') {
+    return;
+  }
+  calendarThemeSyncRegistered = true;
+  attachCalendarThemeListeners(window);
+
+  if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined' && document.documentElement) {
+    const observer = new MutationObserver(() => {
+      syncCalendarColorScheme(window.calendarInstance, resolveCalendarColorScheme());
+    });
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme', 'class'],
+    });
+  }
+}
+
 /** @param {HTMLElement} element */
 function componentFor(element) {
   const root = element.closest('[wire\\:id]');
@@ -136,6 +224,7 @@ async function initTodoCalendar(token) {
   let firstPaint = true;
 
   const component = componentFor(calendarEl);
+  const initialColorScheme = resolveCalendarColorScheme();
 
   window.calendarInstance = new FullCalendar.Calendar(calendarEl, {
     // #2081: v7 moves plugins and locales out of the global bundle. The
@@ -143,6 +232,10 @@ async function initTodoCalendar(token) {
     // registered explicitly so `locale: 'fa'` keeps working.
     plugins: FullCalendar.plugins,
     locales: FullCalendar.locales,
+    // #2393: v7's classic theme ships light/dark palettes keyed off this
+    // option's `data-color-scheme` attribute. Without it the grid stayed light
+    // in every dark theme.
+    colorScheme: initialColorScheme,
     initialView: 'dayGridMonth',
     locale: 'fa',
     direction: 'rtl',
@@ -315,7 +408,13 @@ async function initTodoCalendar(token) {
     },
   });
 
-  window.calendarInstance.render();
+  if (window.calendarInstance) {
+    appliedCalendarColorSchemes.set(window.calendarInstance, initialColorScheme);
+    window.calendarInstance.render();
+    // The theme may have changed while the ESM chunk was in flight; sync once
+    // after the first paint (no-op when unchanged).
+    syncCalendarColorScheme(window.calendarInstance, resolveCalendarColorScheme());
+  }
 }
 
 function registerGlobalListeners() {
@@ -353,10 +452,13 @@ export function setupTodoCalendar() {
     window.calendarInstance.destroy();
     window.calendarInstance = null;
   }
+  registerCalendarThemeSync();
   registerGlobalListeners();
   initTodoJdp();
   void initTodoCalendar(token);
 }
 
-document.addEventListener('livewire:init', setupTodoCalendar);
-document.addEventListener('livewire:navigated', setupTodoCalendar);
+if (typeof document !== 'undefined') {
+  document.addEventListener('livewire:init', setupTodoCalendar);
+  document.addEventListener('livewire:navigated', setupTodoCalendar);
+}

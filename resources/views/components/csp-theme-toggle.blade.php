@@ -27,6 +27,18 @@
     </label>
 </div>
 <script nonce="{{ Vite::cspNonce() }}">
-    document.documentElement.setAttribute("data-theme", localStorage.getItem("mary-theme")?.replaceAll("\"", ""))
-    document.documentElement.setAttribute("class", localStorage.getItem("mary-class")?.replaceAll("\"", ""))
+    // Only apply stored values when present: setAttribute coerces a missing
+    // value to the string "undefined", which made daisyUI fall through to the
+    // default light theme on a first dark-OS visit (same guard as the layout
+    // head script). Alpine's themeToggle.init() fills the OS default after.
+    (function () {
+        const savedTheme = localStorage.getItem("mary-theme")?.replaceAll("\"", "");
+        const savedClass = localStorage.getItem("mary-class")?.replaceAll("\"", "");
+        if (savedTheme) {
+            document.documentElement.setAttribute("data-theme", savedTheme);
+        }
+        if (savedClass) {
+            document.documentElement.setAttribute("class", savedClass);
+        }
+    })();
 </script>
