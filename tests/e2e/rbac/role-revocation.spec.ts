@@ -89,24 +89,54 @@ async function toggleRolePermission(page: Page, modal: Locator, label: string): 
   await modal.locator('input[wire\\:model="name"]').click();
 }
 
+/**
+ * The step-up prompt's `<dialog>` is always rendered, but #2407 deliberately
+ * keeps its password field OUT of the DOM while the prompt is closed (a closed
+ * page must not contain a password input, or password managers autofill the
+ * listing search with the national ID). So locate the prompt by its
+ * always-rendered title, never by that field, and treat the field's presence
+ * as part of the prompt's open state.
+ */
+function passwordPrompt(page: Page): Locator {
+  return page.locator('dialog.modal', { hasText: 'تأیید رمز عبور' });
+}
+
 async function saveRoleEdit(page: Page, modal: Locator, expectPasswordPrompt: boolean): Promise<void> {
+  const passwordModal = passwordPrompt(page);
+  const passwordInput = passwordModal.locator('input[wire\\:model="confirmPassword"]');
+
+  // #2407 contract: while the prompt is closed its password field is absent,
+  // so nothing can autofill it before the save that opens it.
+  await expect(passwordModal).not.toHaveClass(/modal-open/);
+  await expect(passwordInput).toHaveCount(0);
+
   const saved = waitForLivewire(page);
   await modal.locator('button[type="submit"]').click();
   await saved;
 
-  const passwordModal = page.locator('dialog.modal', {
-    has: page.locator('input[wire\\:model="confirmPassword"]'),
-  });
-
-  if (expectPasswordPrompt) {
-    await expect(passwordModal).toHaveClass(/modal-open/);
-    await passwordModal.locator('input[wire\\:model="confirmPassword"]').fill(TEST_USER.password);
-    const confirmed = waitForLivewire(page);
-    await passwordModal.getByRole('button', { name: 'تأیید و ذخیره', exact: true }).click();
-    await confirmed;
-  } else {
+  if (!expectPasswordPrompt) {
+    // A removal grants nothing, so the prompt must stay shut — and stays free
+    // of a password field.
     await expect(passwordModal).not.toHaveClass(/modal-open/);
+    await expect(passwordInput).toHaveCount(0);
+
+    return;
   }
+
+  await expect(passwordModal).toHaveClass(/modal-open/);
+  await expect(passwordInput).toBeVisible();
+  await passwordInput.fill(TEST_USER.password);
+  await expect(passwordInput).toHaveValue(TEST_USER.password);
+
+  const confirmed = waitForLivewire(page);
+  await passwordModal.getByRole('button', { name: 'تأیید و ذخیره', exact: true }).click();
+  await confirmed;
+
+  // The prompt closes only once the password was accepted AND the gated save
+  // ran, so this — not the bare response — anchors the DB assertion that
+  // follows. A rejected password leaves it open with a validation error.
+  await expect(passwordModal).not.toHaveClass(/modal-open/);
+  await expect(passwordInput).toHaveCount(0);
 }
 
 test.describe('RBAC — role permission revoke is enforced server-side', () => {
