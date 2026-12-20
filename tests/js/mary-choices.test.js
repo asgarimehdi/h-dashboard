@@ -138,9 +138,10 @@ describe('maryChoices selected label rendering (#2408)', () => {
     choices.$refs = { searchInput: { focus, dispatchEvent } };
     choices.focused = false;
 
-    // The chip remove icon calls toggle(value, true): keepOpen must leave a
-    // closed list closed and must not refocus the search input (whose @focus
-    // calls focus() and reopens the list over the save button) (#2408).
+    // The chip remove icon calls toggle(value, true) with @click.stop.prevent:
+    // keepOpen must leave a closed list closed, and .prevent stops the wrapping
+    // label's activation from forwarding focus to the search input (whose
+    // @focus calls focus() and reopens the list over the save button) (#2408).
     choices.toggle(2, true);
 
     expect(choices.selection).toEqual([1]);

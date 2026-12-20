@@ -102,8 +102,8 @@ test('#2408: /users edit emits CSP-safe selected label binding with role and dir
         ->assertSee('کارگزینی')
         ->assertSeeHtml('x-text="optionLabel(option)"')
         ->assertDontSeeHtml('option?.')
-        ->assertSeeHtml('@click.stop="toggle(option.id, true)"')
-        ->assertSeeHtml('@click.stop="toggle(option.name, true)"')
+        ->assertSeeHtml('@click.stop.prevent="toggle(option.id, true)"')
+        ->assertSeeHtml('@click.stop.prevent="toggle(option.name, true)"')
         ->html();
 
     expect(substr_count($html, 'x-text="optionLabel(option)"'))->toBe(2);
@@ -132,7 +132,7 @@ test('#2408: /roles edit emits CSP-safe selected label binding with permission l
         ->assertSee('کارگزینی')
         ->assertSeeHtml('x-text="optionLabel(option)"')
         ->assertDontSeeHtml('option?.')
-        ->assertSeeHtml('@click.stop="toggle(option.name, true)"')
+        ->assertSeeHtml('@click.stop.prevent="toggle(option.name, true)"')
         ->html();
 
     expect(substr_count($html, 'x-text="optionLabel(option)"'))->toBe(1);
