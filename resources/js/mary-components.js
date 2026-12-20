@@ -342,10 +342,18 @@ export function registerMaryComponents(Alpine) {
     noResults: false,
     search: '',
     modelName: '',
+    // Cached from the root element's data attributes in init(). A method
+    // evaluated inside x-for (selectedOptions, optionLabel) gets the
+    // directive's element as `this.$el`, not the component root, so reading
+    // `$el.dataset` there falls back to the wrong key (#2408).
+    optionValueField: 'id',
+    optionLabelField: 'label',
 
     init() {
       const ds = this.$el.dataset;
       this.modelName = ds.model || '';
+      this.optionValueField = ds.optionValue || 'id';
+      this.optionLabelField = ds.optionLabel || 'label';
       this.id = ds.choicesId || '';
       this.isSingle = ds.single === 'true';
       this.isSearchable = ds.searchable === 'true';
@@ -405,15 +413,29 @@ export function registerMaryComponents(Alpine) {
       return this.isSingle ? this.selection == null || this.selection == '' : this.selection.length == 0;
     },
 
-    // The option value/label keys are server-rendered; the template
-    // stores them as data attributes so the getters stay generic.
+    // The option value/label keys are server-rendered into the root data
+    // attributes and cached by init(). They stay plain fields so getters and
+    // methods evaluated inside descendant directives (x-for template, chip
+    // label) do not depend on that descendant's `$el` magic.
     optionValueKey() {
-      return this.$el.dataset.optionValue || 'id';
+      return this.optionValueField || 'id';
     },
 
     optionLabelKey() {
-      return this.$el.dataset.optionLabel || 'label';
+      return this.optionLabelField || 'label';
     },
+
+    /** @param {any} option */
+    optionLabel(option) {
+      if (!option) return '';
+      const label = option[this.optionLabelKey()];
+      return label == null ? '' : String(label);
+    },
+
+    // The selected chip label is rendered through `x-text="optionLabel(option)"`.
+    // The old `option?.label` expression used optional chaining, which Livewire's
+    // CSP-safe Alpine parser tokenises as `?` + `.` and rejects, leaving only the
+    // remove icon in the chip (#2408). Keep the expression a bare method call.
 
     selectAll() {
       this.selection = this.options.map((i) => i[this.optionValueKey()]);

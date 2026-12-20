@@ -24,7 +24,14 @@ use Illuminate\View\Component;
  * evaluates to `undefined`); the options array rides in an inert
  * JSON block (a data attribute truncates, see the tree-picker
  * lesson); the `||`/`&&` class and required expressions become
- * method calls; and the `x-html` selection slot becomes a plain-JS
+ * method calls; the selected-chip label `option?.{{ $optionLabel }}` becomes
+ * `optionLabel(option)` because the CSP expression parser rejects optional
+ * chaining (#2408); the chip remove icon is `@click.stop.prevent="toggle(value, true)"`
+ * so removing a chip does not bubble to the container label's `@click="focus()"`
+ * nor trigger the wrapping label's native activation behavior, which would
+ * forward a click/focus to the search input (its `@focus="focus()"`) and
+ * re-open the options list over the form's save button (#2408); and the `x-html`
+ * selection slot becomes a plain-JS
  * innerHTML copy from the hidden per-option source spans
  * (`renderSelectionSlots()`), because `x-html` is banned in the CSP
  * build. `@click.outside`, `@keyup`, `@keydown`, `x-model`, and the
@@ -255,11 +262,11 @@ class CspChoicesOffline extends Component
                                                             @if($selection)
                                                                 <span data-selection-slot :data-option-value="option.{{ $optionValue }}"></span>
                                                             @else
-                                                                <span x-text="option?.{{ $optionLabel }}"></span>
+                                                                <span x-text="optionLabel(option)"></span>
                                                             @endif
 
                                                             @if(!$isDisabled() && !$isReadonly())
-                                                                <x-mary-icon @click="toggle(option.{{ $optionValue }})" x-show="canRemove()" name="o-x-mark" class="w-4 h-4 hover:text-error" />
+                                                                <x-mary-icon @click.stop.prevent="toggle(option.{{ $optionValue }}, true)" x-show="canRemove()" name="o-x-mark" class="w-4 h-4 hover:text-error" />
                                                             @endif
                                                         </span>
                                                     </template>
