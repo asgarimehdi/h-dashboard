@@ -178,8 +178,8 @@ class AccessService
      * the lock, never the stale snapshot it started with. A null actor (or a
      * member of no units) returns `[]`, which fails closed on every caller.
      *
-     * Only call this from locked unit-write paths (`UnitReparentService::update`,
-     * `UnitDeletionService::delete`, `UnitController::store`).
+     * Only call this from locked unit-scope write paths (`UnitReparentService::update`,
+     * `UnitDeletionService::delete`, `UnitController::store`, `PersonController::store`).
      *
      * @return array<int, int>
      */

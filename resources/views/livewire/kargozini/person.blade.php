@@ -8,6 +8,7 @@ use App\Models\Unit;
 use App\Services\AccessService;
 use App\Services\PersonDeletionOutcome;
 use App\Services\PersonService;
+use App\Services\PersonUpdateOutcome;
 use App\Support\PersonRules;
 use App\Support\SignedDownload;
 use App\Traits\ClampsPageSize;
@@ -262,7 +263,7 @@ return new class extends Component
                 return;
             }
 
-            app(PersonService::class)->update($person, [
+            $outcome = app(PersonService::class)->update($person, [
                 'n_code' => $this->n_code,
                 'f_name' => $this->f_name,
                 'l_name' => $this->l_name,
@@ -272,7 +273,31 @@ return new class extends Component
                 'r_id' => $this->r_id,
                 'u_id' => $this->u_id,
                 'phone' => $this->phone,
-            ]);
+            ], $accessibleIds);
+
+            if ($outcome === PersonUpdateOutcome::OutOfScope) {
+                $this->error('شما مجاز به ویرایش این پرسنل نیستید.', position: 'toast-bottom');
+
+                return;
+            }
+
+            if ($outcome === PersonUpdateOutcome::DestinationOutOfScope) {
+                $this->error('شما مجاز به انتقال این پرسنل به این واحد نیستید.', position: 'toast-bottom');
+
+                return;
+            }
+
+            if ($outcome === PersonUpdateOutcome::NCodeChanged) {
+                $this->addError('n_code', 'کد ملی قابل تغییر نیست.');
+
+                return;
+            }
+
+            if ($outcome === PersonUpdateOutcome::Deleted) {
+                $this->error('شخص یافت نشد', position: 'toast-bottom');
+
+                return;
+            }
 
             $this->success('شخص به‌روزرسانی شد');
         } else {
