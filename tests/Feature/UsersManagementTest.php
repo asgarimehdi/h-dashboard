@@ -86,6 +86,49 @@ test('users index renders and filters results', function () {
         ->assertDontSee('کاربر دیگر');
 });
 
+test('#2407: users listing starts with an empty search and no hidden password field', function () {
+    foreach ([
+        ['1112223334', 'کاربر', 'دیگر'],
+        ['2223334445', 'کاربر', 'دوم'],
+    ] as [$nCode, $fName, $lName]) {
+        Person::create([
+            'n_code' => $nCode,
+            'f_name' => $fName,
+            'l_name' => $lName,
+            'u_id' => $this->unit->id,
+            's_id' => 1, 't_id' => 1, 'e_id' => 1, 'r_id' => 1,
+        ]);
+        User::factory()->create(['n_code' => $nCode]);
+    }
+
+    $otherUnit = Unit::create(['name' => 'واحد دیگر']);
+    Person::create([
+        'n_code' => '5550001112',
+        'f_name' => 'کاربر',
+        'l_name' => 'بیرون',
+        'u_id' => $otherUnit->id,
+        's_id' => 1, 't_id' => 1, 'e_id' => 1, 'r_id' => 1,
+    ]);
+    User::factory()->create(['n_code' => '5550001112']);
+
+    $component = Livewire::actingAs($this->admin)
+        ->test('users.index')
+        ->assertSet('search', '')
+        ->assertSee('کاربر دیگر')
+        ->assertSee('کاربر دوم')
+        ->assertDontSee('کاربر بیرون')
+        ->assertSeeHtml('autocomplete="off"')
+        ->assertDontSeeHtml('type="password"');
+
+    $component->set('showPasswordConfirmModal', true)
+        ->assertSeeHtml('type="password"');
+
+    $component->set('showPasswordConfirmModal', false)
+        ->set('search', 'کاربر دیگر')
+        ->assertSee('کاربر دیگر')
+        ->assertDontSee('کاربر دوم');
+});
+
 test('users search and status filter reset pagination to page one', function () {
     foreach ([
         ['1112223334', 'یکتا'],
