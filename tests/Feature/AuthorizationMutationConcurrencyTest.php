@@ -383,6 +383,533 @@ class AuthorizationMutationConcurrencyTest extends TestCase
         }
     }
 
+    // =====================================================================
+    // Issue #2412 — delegation ceiling must be re-checked under the lock
+    // =====================================================================
+
+    public function test_delegated_user_edit_rechecks_the_ceiling_under_the_authorization_lock(): void
+    {
+        $fixture = $this->seedDelegatedFixture(
+            ['manage_users', 'manage_roles'],
+            ['manage_hardware'],
+            '2412user',
+        );
+        $fixture['target']->givePermissionTo('manage_hardware');
+
+        $dir = storage_path('framework/testing/delegation-user-race-'.Str::random(12));
+        mkdir($dir, 0777, true);
+        $ready = $dir.'/ready';
+        $pidFile = $ready.'.pid';
+        $go = $dir.'/go';
+        $resultFile = $dir.'/result';
+
+        /** @var InvokedProcess|null $process */
+        $process = null;
+
+        try {
+            DB::beginTransaction();
+
+            try {
+                DB::statement('SELECT pg_advisory_xact_lock(?)', [self::AUTH_MUTATION_LOCK_KEY]);
+
+                $process = $this->startChildProcess($this->delegatedUserUpdateChildCode(), [
+                    $ready,
+                    $go,
+                    $fixture['admin']->id,
+                    $fixture['target']->id,
+                    $fixture['unit']->id,
+                    $fixture['bareRole']->id,
+                    $resultFile,
+                ]);
+
+                $this->awaitFile($ready, 'delegated user child barrier');
+                touch($go);
+                $this->awaitChildWaitingOnLock((int) file_get_contents($pidFile), 'advisory', $process);
+
+                User::query()->findOrFail($fixture['target']->id)
+                    ->revokePermissionTo('manage_hardware');
+
+                DB::commit();
+            } catch (\Throwable $exception) {
+                if (DB::transactionLevel() > 0) {
+                    DB::rollBack();
+                }
+
+                $process?->stop(1);
+
+                throw $exception;
+            }
+
+            $result = $process->wait();
+            $childResult = is_file($resultFile) ? (string) file_get_contents($resultFile) : '<missing>';
+            $this->assertSame(
+                0,
+                $result->exitCode(),
+                'Delegated user-edit child failed: '.$result->errorOutput().' result='.$childResult,
+            );
+            $this->assertSame('403', $childResult, 'The in-lock ceiling check must abort with 403.');
+
+            $freshTarget = User::findOrFail($fixture['target']->id);
+            $this->assertNotContains(
+                'manage_hardware',
+                $freshTarget->getAllPermissions()->pluck('name')->all(),
+                'The removed permission must not be restored above the delegated ceiling.',
+            );
+        } finally {
+            if ($process !== null && $process->running()) {
+                $process->stop(1);
+            }
+
+            if (DB::transactionLevel() > 0) {
+                DB::rollBack();
+            }
+
+            $this->removeDir($dir);
+            $this->cleanUp($fixture);
+        }
+    }
+
+    public function test_delegated_noop_user_edit_above_ceiling_still_saves(): void
+    {
+        $fixture = $this->seedDelegatedFixture(
+            ['manage_users', 'manage_roles'],
+            ['manage_hardware'],
+            '2412noop',
+        );
+        $fixture['target']->givePermissionTo('manage_hardware');
+
+        try {
+            Session::put('current_unit_id', $fixture['unit']->id);
+            Session::put('auth.password_confirmed_at', time());
+
+            Livewire::actingAs($fixture['admin'])->test('users.index')
+                ->call('edit', $fixture['target']->id)
+                ->set('role_ids', [$fixture['bareRole']->id])
+                ->set('user_permissions', ['manage_hardware'])
+                ->set('unit_ids', [$fixture['unit']->id])
+                ->call('updateUser')
+                ->assertHasNoErrors();
+
+            $freshTarget = User::findOrFail($fixture['target']->id);
+            $this->assertContains(
+                'manage_hardware',
+                $freshTarget->getAllPermissions()->pluck('name')->all(),
+                'The pre-existing permission above the ceiling must survive an unchanged edit.',
+            );
+        } finally {
+            $this->cleanUp($fixture);
+        }
+    }
+
+    public function test_delegated_role_rename_rechecks_reserved_name_under_the_authorization_lock(): void
+    {
+        $fixture = $this->seedDelegatedFixture(
+            ['manage_roles'],
+            [],
+            '2412role',
+        );
+
+        $role = Role::create(['name' => 'racerole2412', 'label' => 'نقش رقابت ۲۴۱۲']);
+        $role->givePermissionTo('manage_roles');
+        $fixture['role'] = $role;
+
+        $reservedName = 'reservedrace2412';
+
+        $dir = storage_path('framework/testing/delegation-role-race-'.Str::random(12));
+        mkdir($dir, 0777, true);
+        $ready = $dir.'/ready';
+        $pidFile = $ready.'.pid';
+        $go = $dir.'/go';
+        $resultFile = $dir.'/result';
+
+        /** @var InvokedProcess|null $process */
+        $process = null;
+
+        try {
+            DB::beginTransaction();
+
+            try {
+                DB::statement('SELECT pg_advisory_xact_lock(?)', [self::AUTH_MUTATION_LOCK_KEY]);
+
+                $process = $this->startChildProcess($this->delegatedRoleUpdateChildCode(), [
+                    $ready,
+                    $go,
+                    $fixture['admin']->id,
+                    $role->id,
+                    $reservedName,
+                    $resultFile,
+                ]);
+
+                $this->awaitFile($ready, 'delegated role child barrier');
+                touch($go);
+                $this->awaitChildWaitingOnLock((int) file_get_contents($pidFile), 'advisory', $process);
+
+                $permission = Permission::create([
+                    'name' => $reservedName,
+                    'label' => 'دسترسی هم‌زمان ۲۴۱۲',
+                ]);
+                if ($permission->wasRecentlyCreated) {
+                    $fixture['createdPermissionIds'][] = (int) $permission->id;
+                }
+
+                DB::commit();
+            } catch (\Throwable $exception) {
+                if (DB::transactionLevel() > 0) {
+                    DB::rollBack();
+                }
+
+                $process?->stop(1);
+
+                throw $exception;
+            }
+
+            $result = $process->wait();
+            $childResult = is_file($resultFile) ? (string) file_get_contents($resultFile) : '<missing>';
+            $this->assertSame(
+                0,
+                $result->exitCode(),
+                'Delegated role-edit child failed: '.$result->errorOutput().' result='.$childResult,
+            );
+            $this->assertSame('403', $childResult, 'The in-lock reserved-name check must abort with 403.');
+
+            $this->assertDatabaseHas('roles', ['id' => $role->id, 'name' => 'racerole2412']);
+        } finally {
+            if ($process !== null && $process->running()) {
+                $process->stop(1);
+            }
+
+            if (DB::transactionLevel() > 0) {
+                DB::rollBack();
+            }
+
+            $this->removeDir($dir);
+            $this->cleanUp($fixture);
+        }
+    }
+
+    public function test_delegated_permission_edit_rechecks_actor_permission_under_the_authorization_lock_with_403(): void
+    {
+        $fixture = $this->seedDelegatedFixture(
+            ['manage_roles', 'raceperm2412'],
+            [],
+            '2412perm',
+        );
+
+        $permission = $fixture['permissions']['raceperm2412'];
+        $permission->update(['label' => 'برچسب اولیه ۲۴۱۲']);
+        $newLabel = 'برچسب تازه ۲۴۱۲';
+
+        $dir = storage_path('framework/testing/delegation-permission-race-'.Str::random(12));
+        mkdir($dir, 0777, true);
+        $ready = $dir.'/ready';
+        $pidFile = $ready.'.pid';
+        $go = $dir.'/go';
+        $resultFile = $dir.'/result';
+
+        /** @var InvokedProcess|null $process */
+        $process = null;
+
+        try {
+            DB::beginTransaction();
+
+            try {
+                DB::statement('SELECT pg_advisory_xact_lock(?)', [self::AUTH_MUTATION_LOCK_KEY]);
+
+                $process = $this->startChildProcess($this->delegatedPermissionUpdateChildCode(), [
+                    $ready,
+                    $go,
+                    $fixture['admin']->id,
+                    $permission->id,
+                    $newLabel,
+                    $resultFile,
+                ]);
+
+                $this->awaitFile($ready, 'delegated permission child barrier');
+                touch($go);
+                $this->awaitChildWaitingOnLock((int) file_get_contents($pidFile), 'advisory', $process);
+
+                User::query()->findOrFail($fixture['admin']->id)
+                    ->revokePermissionTo('raceperm2412');
+
+                DB::commit();
+            } catch (\Throwable $exception) {
+                if (DB::transactionLevel() > 0) {
+                    DB::rollBack();
+                }
+
+                $process?->stop(1);
+
+                throw $exception;
+            }
+
+            $result = $process->wait();
+            $childResult = is_file($resultFile) ? (string) file_get_contents($resultFile) : '<missing>';
+            $this->assertSame(
+                0,
+                $result->exitCode(),
+                'Delegated permission-edit child failed: '.$result->errorOutput().' result='.$childResult,
+            );
+            $this->assertSame('403', $childResult, 'The in-lock permission guard must surface as 403, not a toast.');
+
+            $this->assertDatabaseHas('permissions', [
+                'id' => $permission->id,
+                'name' => 'raceperm2412',
+                'label' => 'برچسب اولیه ۲۴۱۲',
+            ]);
+        } finally {
+            if ($process !== null && $process->running()) {
+                $process->stop(1);
+            }
+
+            if (DB::transactionLevel() > 0) {
+                DB::rollBack();
+            }
+
+            $this->removeDir($dir);
+            $this->cleanUp($fixture);
+        }
+    }
+
+    private function startChildProcess(string $code, array $arguments): InvokedProcess
+    {
+        $connection = config('database.connections.pgsql');
+
+        return ProcessFacade::env([
+            'APP_ENV' => 'testing',
+            'APP_KEY' => (string) config('app.key'),
+            'DB_CONNECTION' => 'pgsql',
+            'DB_HOST' => $connection['host'],
+            'DB_PORT' => (string) $connection['port'],
+            'DB_DATABASE' => $connection['database'],
+            'DB_USERNAME' => $connection['username'],
+            'DB_PASSWORD' => (string) $connection['password'],
+            'CACHE_STORE' => 'array',
+            'QUEUE_CONNECTION' => 'sync',
+            'SESSION_DRIVER' => 'array',
+        ])
+            ->path(base_path())
+            ->timeout(60)
+            ->start(array_merge([PHP_BINARY, '-r', $code, base_path()], $arguments));
+    }
+
+    private function delegatedUserUpdateChildCode(): string
+    {
+        return <<<'PHP'
+$base = $argv[1];
+require $base.'/vendor/autoload.php';
+$app = require $base.'/bootstrap/app.php';
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+
+$pid = (int) Illuminate\Support\Facades\DB::selectOne('select pg_backend_pid() as pid')->pid;
+file_put_contents($argv[2].'.pid', (string) $pid);
+touch($argv[2]);
+
+$deadline = microtime(true) + 30;
+while (! is_file($argv[3]) && microtime(true) < $deadline) {
+    usleep(20_000);
+}
+
+if (! is_file($argv[3])) {
+    fwrite(STDERR, 'go marker timeout');
+
+    exit(3);
+}
+
+session(['current_unit_id' => (int) $argv[6]]);
+session(['auth.password_confirmed_at' => time()]);
+
+$actor = App\Models\User::findOrFail((int) $argv[4]);
+Livewire\Livewire::actingAs($actor);
+
+try {
+    $component = Livewire\Livewire::test('users.index')
+        ->call('edit', (int) $argv[5])
+        ->set('role_ids', [(int) $argv[7]])
+        ->set('user_permissions', ['manage_hardware'])
+        ->set('unit_ids', [(int) $argv[6]])
+        ->call('updateUser');
+
+    $component->assertForbidden();
+    file_put_contents($argv[8], '403');
+} catch (\Throwable $e) {
+    file_put_contents($argv[8], get_class($e).': '.$e->getMessage());
+
+    exit(2);
+}
+
+echo 'ok';
+PHP;
+    }
+
+    private function delegatedRoleUpdateChildCode(): string
+    {
+        return <<<'PHP'
+$base = $argv[1];
+require $base.'/vendor/autoload.php';
+$app = require $base.'/bootstrap/app.php';
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+
+$pid = (int) Illuminate\Support\Facades\DB::selectOne('select pg_backend_pid() as pid')->pid;
+file_put_contents($argv[2].'.pid', (string) $pid);
+touch($argv[2]);
+
+$deadline = microtime(true) + 30;
+while (! is_file($argv[3]) && microtime(true) < $deadline) {
+    usleep(20_000);
+}
+
+if (! is_file($argv[3])) {
+    fwrite(STDERR, 'go marker timeout');
+
+    exit(3);
+}
+
+$actor = App\Models\User::findOrFail((int) $argv[4]);
+Livewire\Livewire::actingAs($actor);
+
+try {
+    $component = Livewire\Livewire::test('roles/index')
+        ->call('editRole', (int) $argv[5])
+        ->set('name', $argv[6])
+        ->set('permissions', ['manage_roles'])
+        ->call('updateRole');
+
+    $component->assertForbidden();
+    file_put_contents($argv[7], '403');
+} catch (\Throwable $e) {
+    file_put_contents($argv[7], get_class($e).': '.$e->getMessage());
+
+    exit(2);
+}
+
+echo 'ok';
+PHP;
+    }
+
+    private function delegatedPermissionUpdateChildCode(): string
+    {
+        return <<<'PHP'
+$base = $argv[1];
+require $base.'/vendor/autoload.php';
+$app = require $base.'/bootstrap/app.php';
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+
+$pid = (int) Illuminate\Support\Facades\DB::selectOne('select pg_backend_pid() as pid')->pid;
+file_put_contents($argv[2].'.pid', (string) $pid);
+touch($argv[2]);
+
+$deadline = microtime(true) + 30;
+while (! is_file($argv[3]) && microtime(true) < $deadline) {
+    usleep(20_000);
+}
+
+if (! is_file($argv[3])) {
+    fwrite(STDERR, 'go marker timeout');
+
+    exit(3);
+}
+
+session(['auth.password_confirmed_at' => time()]);
+
+$actor = App\Models\User::findOrFail((int) $argv[4]);
+Livewire\Livewire::actingAs($actor);
+
+try {
+    $component = Livewire\Livewire::test('permissions/index')
+        ->call('editPermission', (int) $argv[5])
+        ->set('label', $argv[6])
+        ->call('updatePermission');
+
+    $component->assertForbidden();
+    file_put_contents($argv[7], '403');
+} catch (\Throwable $e) {
+    file_put_contents($argv[7], get_class($e).': '.$e->getMessage());
+
+    exit(2);
+}
+
+echo 'ok';
+PHP;
+    }
+
+    /**
+     * @param  array<int, string>  $actorPermissions
+     * @param  array<int, string>  $extraPermissions
+     * @return array{
+     *     unit: Unit,
+     *     admin: User,
+     *     target: User,
+     *     bareRole: Role,
+     *     role: Role|null,
+     *     adminRole: Role|null,
+     *     adminRoleCreated: bool,
+     *     permissions: array<string, Permission>,
+     *     people: array<int, Person>,
+     *     createdPermissionIds: array<int, int>,
+     *     emptyLookupTables: array<int, string>
+     * }
+     */
+    private function seedDelegatedFixture(
+        array $actorPermissions,
+        array $extraPermissions,
+        string $suffix,
+    ): array {
+        $emptyLookupTables = array_values(array_filter(
+            ['tahsils', 'estekhdams', 'radifs', 'semats'],
+            static fn (string $table): bool => DB::table($table)->doesntExist(),
+        ));
+
+        $createdPermissionIds = [];
+        $permissionModels = [];
+        $names = array_unique(array_merge(
+            ['manage_roles', 'manage_users'],
+            $actorPermissions,
+            $extraPermissions,
+        ));
+
+        foreach ($names as $name) {
+            $permission = Permission::firstOrCreate(
+                ['name' => $name, 'guard_name' => 'web'],
+                ['label' => $name],
+            );
+            $permissionModels[$name] = $permission;
+
+            if ($permission->wasRecentlyCreated) {
+                $createdPermissionIds[] = (int) $permission->id;
+            }
+        }
+
+        app(PermissionRegistrar::class)->forgetCachedPermissions();
+
+        $unit = Unit::factory()->create();
+
+        $managerPerson = Person::factory()->create(['u_id' => $unit->id]);
+        $manager = User::factory()->create(['n_code' => $managerPerson->n_code]);
+        $manager->givePermissionTo($actorPermissions);
+        $manager->units()->attach($unit->id, ['role' => 'staff', 'is_primary' => true]);
+
+        $targetPerson = Person::factory()->create(['u_id' => $unit->id]);
+        $target = User::factory()->create(['n_code' => $targetPerson->n_code]);
+        $target->units()->attach($unit->id, ['role' => 'staff', 'is_primary' => true]);
+
+        $bareRole = Role::create(['name' => 'bare'.$suffix, 'label' => 'بدون دسترسی '.$suffix]);
+        $target->assignRole($bareRole);
+
+        return [
+            'unit' => $unit,
+            'admin' => $manager,
+            'target' => $target,
+            'bareRole' => $bareRole,
+            'role' => null,
+            'adminRole' => null,
+            'adminRoleCreated' => false,
+            'permissions' => $permissionModels,
+            'people' => [$managerPerson, $targetPerson],
+            'createdPermissionIds' => $createdPermissionIds,
+            'emptyLookupTables' => $emptyLookupTables,
+        ];
+    }
+
     /**
      * @param  array<int, string>  $permissions
      * @return array{
