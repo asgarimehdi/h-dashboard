@@ -385,6 +385,277 @@ function setupHrCharts() {
   }
 }
 
+/* ---------------- main dashboard: HR + organization analytics (#2417) ---------------- */
+
+// Semantic palette per theme family. Light/dark poles follow daisyUI's
+// `color-scheme`, the same signal `chartPalette()`/`hrPalette()` read, and the
+// pairs clear the 3:1 non-text minimum on every enabled theme (same doctrine
+// as #1224). Text/grid still come from the live theme tokens.
+const ANALYTICS_COLORS = {
+  light: {
+    status: { active: '#15803d', inactive: '#b45309', retired: '#6b7280' },
+    employment: ['#4f46e5', '#047857', '#0369a1', '#b45309', '#be123c', '#52525b'],
+    unit: '#0284c7',
+    semat: '#6d28d9',
+    type: '#0f766e',
+    coverage: { with: '#15803d', without: '#b91c1c' },
+    active: { on: '#15803d', off: '#b45309' },
+  },
+  dark: {
+    status: { active: '#4ade80', inactive: '#fbbf24', retired: '#a1a1aa' },
+    employment: ['#a78bfa', '#34d399', '#38bdf8', '#fbbf24', '#f87171', '#a1a1aa'],
+    unit: '#38bdf8',
+    semat: '#a78bfa',
+    type: '#2dd4bf',
+    coverage: { with: '#4ade80', without: '#f87171' },
+    active: { on: '#4ade80', off: '#fbbf24' },
+  },
+};
+
+const ANALYTICS_MIN_HEIGHT = 240;
+const ANALYTICS_ROW_HEIGHT = 30;
+
+/** @type {Record<string, any> | null} */
+let analyticsData = null;
+
+const analyticsHooksRegistered = new Set();
+
+/** @returns {Record<string, any>} */
+function analyticsPalette() {
+  const style = getComputedStyle(document.documentElement);
+  const scheme = (style.colorScheme || '').includes('dark') ? 'dark' : 'light';
+  const token = (/** @type {string} */ name, /** @type {string} */ fallback) =>
+    style.getPropertyValue(name).trim() || fallback;
+  return {
+    ...ANALYTICS_COLORS[scheme],
+    text: token('--color-base-content', scheme === 'dark' ? '#d4d4d8' : '#3f3f46'),
+    grid: token('--color-base-300', scheme === 'dark' ? '#3f3f46' : '#e4e4e7'),
+  };
+}
+
+/**
+ * @param {string} id
+ * @param {Array<{ name: string, y: number, color: string }>} points
+ * @param {Record<string, any>} palette
+ */
+function renderAnalyticsDonut(id, points, palette) {
+  const container = document.getElementById(id);
+  if (!container) {
+    return;
+  }
+  destroyChartEl(container);
+  const data = points.filter((p) => p.y > 0);
+  if (!data.length || typeof Highcharts === 'undefined') {
+    return;
+  }
+  Highcharts.chart(id, {
+    chart: { type: 'pie', backgroundColor: 'transparent' },
+    title: { text: null },
+    credits: { enabled: false },
+    tooltip: {
+      pointFormat: '<b>{point.y}</b> نفر ({point.percentage:.0f}٪)',
+      style: { color: palette.text },
+    },
+    plotOptions: {
+      pie: {
+        innerSize: '55%',
+        dataLabels: {
+          enabled: true,
+          format: '<b>{point.name}</b>: {point.y}',
+          // Same #1530 reasoning as the HR bars: pin the inherited outline.
+          style: { color: palette.text, textOutline: 'none', fontSize: '11px' },
+        },
+      },
+    },
+    series: [{ name: 'تعداد', data }],
+  });
+}
+
+/**
+ * @param {string} id
+ * @param {Array<{ name: string, total: number }>} rows
+ * @param {string} color
+ * @param {Record<string, any>} palette
+ */
+function renderAnalyticsBar(id, rows, color, palette) {
+  const container = document.getElementById(id);
+  if (!container) {
+    return;
+  }
+  destroyChartEl(container);
+  const data = (rows || [])
+    .slice()
+    .sort((a, b) => b.total - a.total)
+    .map((r) => ({ name: r.name, y: r.total }));
+  // Must precede Highcharts.chart(): it measures the box (#1536).
+  container.style.height = `${Math.max(ANALYTICS_MIN_HEIGHT, data.length * ANALYTICS_ROW_HEIGHT)}px`;
+  if (!data.length || typeof Highcharts === 'undefined') {
+    return;
+  }
+  Highcharts.chart(id, {
+    chart: { type: 'bar', backgroundColor: 'transparent' },
+    title: { text: '' },
+    credits: { enabled: false },
+    xAxis: {
+      type: 'category',
+      labels: { style: { fontSize: '12px', color: palette.text } },
+    },
+    yAxis: {
+      title: { text: 'تعداد', style: { color: palette.text } },
+      labels: { style: { color: palette.text } },
+      gridLineColor: palette.grid,
+      allowDecimals: false,
+      minRange: 1,
+    },
+    legend: { enabled: false },
+    tooltip: {
+      headerFormat: '<b>{point.key}</b><br/>',
+      pointFormat: '{point.y} نفر',
+      style: { color: palette.text },
+    },
+    series: [
+      {
+        name: 'تعداد',
+        data,
+        color,
+        dataLabels: {
+          enabled: true,
+          align: 'left',
+          format: '{y}',
+          style: {
+            color: palette.text,
+            textOutline: 'none',
+            fontWeight: 'normal',
+            fontSize: '12px',
+          },
+        },
+      },
+    ],
+  });
+}
+
+/**
+ * Roll the capped remainder back into one visible bucket so no headcount is
+ * silently dropped from the chart (the cap is a display bound, not a filter).
+ *
+ * @param {Array<{ name: string, total: number }> | undefined} rows
+ * @param {{ units?: number, groups?: number, total?: number } | undefined} other
+ * @param {string} label
+ * @returns {Array<{ name: string, total: number }>}
+ */
+function withOtherBucket(rows, other, label) {
+  const list = (rows || []).slice();
+  const rest = other || {};
+  const count = rest.units ?? rest.groups ?? 0;
+  if ((rest.total ?? 0) > 0) {
+    list.push({ name: `${label} (${count})`, total: Number(rest.total) });
+  }
+  return list;
+}
+
+function paintAnalyticsCharts() {
+  if (!analyticsData) {
+    return;
+  }
+  const palette = analyticsPalette();
+  const hr = analyticsData.hr || null;
+  const org = analyticsData.org || {};
+
+  if (hr && hr.total > 0) {
+    renderAnalyticsDonut(
+      'dashboardHrStatusChart',
+      (hr.byStatus || []).map((/** @type {any} */ r) => ({
+        name: r.name,
+        y: r.total,
+        color: palette.status[r.key] || '#6b7280',
+      })),
+      palette,
+    );
+    renderAnalyticsDonut(
+      'dashboardHrEmploymentChart',
+      (hr.byEstekhdam || []).map((/** @type {any} */ r, /** @type {number} */ i) => ({
+        name: r.name,
+        y: r.total,
+        color: palette.employment[i % palette.employment.length],
+      })),
+      palette,
+    );
+    renderAnalyticsBar(
+      'dashboardHrUnitChart',
+      withOtherBucket(hr.byUnit, hr.unitOther, 'سایر واحدها'),
+      palette.unit,
+      palette,
+    );
+    renderAnalyticsBar(
+      'dashboardHrSematChart',
+      withOtherBucket(hr.bySemat, hr.sematOther, 'سایر سمت‌ها'),
+      palette.semat,
+      palette,
+    );
+  }
+
+  if ((org.total || 0) > 0) {
+    renderAnalyticsBar('dashboardOrgTypeChart', org.byType || [], palette.type, palette);
+    if (hr) {
+      renderAnalyticsDonut(
+        'dashboardOrgCoverageChart',
+        [
+          { name: 'دارای پرسنل', y: hr.unitsWithPersonnel || 0, color: palette.coverage.with },
+          { name: 'بدون پرسنل', y: hr.unitsWithoutPersonnel || 0, color: palette.coverage.without },
+        ],
+        palette,
+      );
+    } else {
+      renderAnalyticsDonut(
+        'dashboardOrgActiveChart',
+        [
+          { name: 'فعال', y: org.active || 0, color: palette.active.on },
+          { name: 'غیرفعال', y: org.inactive || 0, color: palette.active.off },
+        ],
+        palette,
+      );
+    }
+  }
+}
+
+/** @returns {Record<string, any> | null} */
+function readAnalyticsData() {
+  const block = document.getElementById('dashboard-analytics-data');
+  if (!block) {
+    return null;
+  }
+  try {
+    return JSON.parse(block.textContent || '{}');
+  } catch {
+    return null;
+  }
+}
+
+function setupAnalyticsCharts() {
+  const anchor = document.getElementById('dashboard-analytics-data');
+  if (!anchor) {
+    return;
+  }
+  analyticsData = readAnalyticsData();
+  waitForHighchartsHr(paintAnalyticsCharts);
+  const id = anchor.closest('[wire\\:id]')?.getAttribute('wire:id');
+  if (id && !analyticsHooksRegistered.has(id) && typeof window.Livewire !== 'undefined') {
+    analyticsHooksRegistered.add(id);
+    // Repaint from the server-rendered block only — never call the server
+    // from a `morphed` hook (#1499).
+    Livewire.hook('morphed', ({ component: morphed }) => {
+      if (morphed.id === id) {
+        analyticsData = readAnalyticsData();
+        paintAnalyticsCharts();
+      }
+    });
+  }
+  if (!themeListenersRegistered.has('analytics')) {
+    themeListenersRegistered.add('analytics');
+    window.addEventListener('theme-changed', paintAnalyticsCharts);
+  }
+}
+
 export function setupDashboardCharts() {
   if (document.getElementById('dashboard-chart-data')) {
     // Runs on full page load and Livewire wire:navigate.
@@ -396,6 +667,7 @@ export function setupDashboardCharts() {
     }
   }
   setupHrCharts();
+  setupAnalyticsCharts();
 }
 
 document.addEventListener('livewire:init', setupDashboardCharts);
