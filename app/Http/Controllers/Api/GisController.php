@@ -9,6 +9,7 @@ use App\Models\Hardware;
 use App\Models\Ticket;
 use App\Models\Unit;
 use App\Services\CacheInvalidationServiceInterface;
+use App\Support\Features;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\Cache;
 
@@ -309,9 +310,12 @@ class GisController extends Controller
     {
         $accessibleIds = $request->accessibleIds();
         $bbox = $this->normalizedBbox($request);
-        $cacheKey = $this->gisCacheKey('stats', $accessibleIds, $bbox);
+        // #2411: include the feature flag in the key so a cached stat cannot
+        // leak the ticket count after the module is toggled.
+        $ticketsEnabled = Features::ticketsEnabled();
+        $cacheKey = $this->gisCacheKey('stats', $accessibleIds, $bbox, ['tickets' => $ticketsEnabled]);
 
-        $data = Cache::remember($cacheKey, now()->addMinutes(60), function () use ($accessibleIds, $request) {
+        $data = Cache::remember($cacheKey, now()->addMinutes(60), function () use ($accessibleIds, $request, $ticketsEnabled) {
             // Build bbox conditions once and reuse across all three counts (#402)
             $bboxConditions = [];
             if (($box = $request->bboxOrNull()) !== null) {
@@ -339,12 +343,16 @@ class GisController extends Controller
 
             // Open tickets count (in bbox via unit) — direct JOIN instead of whereHas (#402)
             // #1728: "open" is Ticket::openSql()'s predicate — rejected is closed.
-            $ticketsCount = Ticket::join('units', 'tickets.unit_id', '=', 'units.id')
-                ->whereIn('tickets.unit_id', $accessibleIds)
-                ->open()
-                ->whereNotNull('units.lat')->whereNotNull('units.lng')
-                ->when($bboxConditions, fn ($q) => $q->where($bboxConditions))
-                ->count();
+            // #2411: the shared stats shape stays, but skip the Ticket query
+            // when the preview edition disables Tickets.
+            $ticketsCount = $ticketsEnabled
+                ? Ticket::join('units', 'tickets.unit_id', '=', 'units.id')
+                    ->whereIn('tickets.unit_id', $accessibleIds)
+                    ->open()
+                    ->whereNotNull('units.lat')->whereNotNull('units.lng')
+                    ->when($bboxConditions, fn ($q) => $q->where($bboxConditions))
+                    ->count()
+                : 0;
 
             return [
                 'units' => $unitsCount,

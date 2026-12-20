@@ -32,6 +32,8 @@ class TicketCommentsRefreshTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        // #2411: legacy suite exercises the Tickets-enabled surface.
+        config(['features.tickets' => true]);
         $this->seedLookupTables();
         // #1662: `addComment`/`addReply` now re-check `create_ticket` (API
         // parity), so the fixture user needs it.

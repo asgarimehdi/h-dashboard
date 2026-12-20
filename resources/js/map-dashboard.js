@@ -153,6 +153,7 @@ export function registerMapDashboard(Alpine) {
       /** @type {string | null} */
       currentBbox: null,
       apiBase: '',
+      ticketsEnabled: false,
       center: [0, 0],
       zoom: 8,
 
@@ -177,6 +178,7 @@ export function registerMapDashboard(Alpine) {
         // the store callback uses center/zoom.
         const ds = this.$el.dataset;
         this.apiBase = ds.apiBase || '';
+        this.ticketsEnabled = ds.ticketsEnabled === '1';
         const lat = parseFloat(ds.centerLat ?? '');
         const lng = parseFloat(ds.centerLng ?? '');
         const zoom = parseFloat(ds.zoom ?? '');
@@ -283,7 +285,7 @@ export function registerMapDashboard(Alpine) {
           if (this.filters.hardware_type) url += `&type=${this.filters.hardware_type}`;
           this.fetchAndRender(url, layerGroups.hardware, 'hardware', headers);
         }
-        if (this.activeLayers.includes('tickets')) {
+        if (this.ticketsEnabled && this.activeLayers.includes('tickets')) {
           let url = `${this.apiBase}/tickets?bbox=${bbox}`;
           if (this.filters.ticket_priority) url += `&priority=${this.filters.ticket_priority}`;
           if (this.filters.ticket_status) url += `&status=${this.filters.ticket_status}`;
@@ -888,6 +890,7 @@ export function registerMapDashboard(Alpine) {
 
       /** @param {string} layer */
       toggleLayer(layer) {
+        if (layer === 'tickets' && !this.ticketsEnabled) return;
         const isDisease = layer === 'diseases';
 
         if (this.activeLayers.includes(layer)) {

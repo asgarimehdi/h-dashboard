@@ -89,6 +89,9 @@ class PageScriptSplittingTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        // #2411: legacy suite exercises the enabled modules.
+        config(['features.tickets' => true]);
+        config(['features.zabbix' => true]);
         $this->seed(PermissionSeeder::class);
         $this->seedLookupTables();
         $this->withoutVite();

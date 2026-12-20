@@ -9,6 +9,7 @@
         </p>
     </div>
 
+    @if(\App\Support\Features::ticketsEnabled())
     <div class="border-t border-base-200 pt-6">
         <h4 class="font-bold text-base mb-3 flex items-center gap-2">
             <x-icon name="o-archive-box" class="w-5 h-5 text-warning" />
@@ -20,6 +21,7 @@
             <li>• تیکت‌های آرشیو شده در لیست اصلی نمایش داده نمی‌شوند</li>
         </ul>
     </div>
+    @endif
 
     <div class="border-t border-base-200 pt-6">
         <h4 class="font-bold text-base mb-3 flex items-center gap-2">
@@ -51,7 +53,9 @@
         <ul class="space-y-1 text-xs text-base-content/70">
             <li>• عملیات پاک‌سازی قابل بازگشت نیست</li>
             <li>• قبل از پاک‌سازی از صحت تنظیمات اطمینان حاصل کنید</li>
+            @if(\App\Support\Features::ticketsEnabled())
             <li>• بهتر است ابتدا تیکت‌های قدیمی را آرشیو کنید، سپس لاگ‌ها را پاک کنید</li>
+            @endif
         </ul>
     </div>
 </div>

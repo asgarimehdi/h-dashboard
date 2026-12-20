@@ -5,7 +5,7 @@
             نقشه‌های تعاملی و تحلیل مکانی
         </h4>
         <p class="text-sm text-base-content/70 leading-relaxed">
-            نمایش بصری داده‌های مکانی روی نقشه: واحدها، سخت‌افزار، تیکت‌ها، لایهٔ تجمیعی بیماری‌ها،
+            نمایش بصری داده‌های مکانی روی نقشه: واحدها، سخت‌افزار، @if(\App\Support\Features::ticketsEnabled())تیکت‌ها، @endifلایهٔ تجمیعی بیماری‌ها،
             تقسیم‌بندی شهرستان، نقاط لوکیشن و محاسبهٔ فاصلهٔ جاده‌ای.
         </p>
     </div>
@@ -18,12 +18,14 @@
         <ul class="space-y-1 text-sm text-base-content/70">
             <li class="flex gap-2"><x-icon name="o-check" class="w-4 h-4 text-success flex-shrink-0 mt-0.5" /> <strong>واحدها:</strong> نشانگر واحدهای سازمانی روی نقشه</li>
             <li class="flex gap-2"><x-icon name="o-check" class="w-4 h-4 text-success flex-shrink-0 mt-0.5" /> <strong>سخت‌افزار:</strong> موقعیت دستگاه‌هایی که مختصات دارند</li>
+            @if(\App\Support\Features::ticketsEnabled())
             <li class="flex gap-2"><x-icon name="o-check" class="w-4 h-4 text-success flex-shrink-0 mt-0.5" /> <strong>تیکت‌ها:</strong> تیکت‌های مرتبط با واحدها</li>
+            @endif
             <li class="flex gap-2"><x-icon name="o-check" class="w-4 h-4 text-success flex-shrink-0 mt-0.5" /> <strong>بیماری‌ها:</strong> لایهٔ تجمیعی و بدون داده هویتی</li>
         </ul>
         <p class="text-sm text-base-content/70 mt-3">
-            هر لایه با دکمهٔ خودش در نوار بالای نقشه روشن/خاموش می‌شود و سه شمارندهٔ
-            «واحدها»، «سخت‌افزار» و «تیکت باز» وضعیت فعلی را نشان می‌دهند. کلیک روی یک واحد،
+            هر لایه با دکمهٔ خودش در نوار بالای نقشه روشن/خاموش می‌شود و شمارنده‌های
+            «واحدها» و «سخت‌افزار»@if(\App\Support\Features::ticketsEnabled()) و «تیکت باز»@endif وضعیت فعلی را نشان می‌دهند. کلیک روی یک واحد،
             پنجرهٔ «جزئیات واحد» (نام، نوع، موقعیت و تعداد زیرمجموعه) را باز می‌کند.
         </p>
     </div>
@@ -35,7 +37,9 @@
         </h4>
         <ul class="space-y-1 text-sm text-base-content/70">
             <li>• <strong>نوع سخت‌افزار:</strong> لپ‌تاپ، دسکتاپ، سرور، پرینتر — فقط وقتی لایهٔ سخت‌افزار روشن است</li>
+            @if(\App\Support\Features::ticketsEnabled())
             <li>• <strong>اولویت تیکت</strong> و <strong>وضعیت تیکت:</strong> ایجاد شده، ارجاع شده، پذیرفته شده، تکمیل شده</li>
+            @endif
         </ul>
         <p class="text-sm text-base-content/70 mt-2">
             فیلترها پس از تغییر، لایهٔ مربوط را دوباره از سرور می‌گیرند؛ بقیهٔ لایه‌ها دست‌نخورده می‌مانند.

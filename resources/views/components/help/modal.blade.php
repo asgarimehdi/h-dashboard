@@ -8,7 +8,10 @@
     $helpModalOpen = data_get($__livewire ?? null, $wireModel, false);
     // #1535: one registry. The section list lives in config/help.php; the same
     // list is handed to Alpine below so `noHelpContent()` cannot drift from it.
-    $helpSections = config('help.sections');
+    $helpSections = array_values(array_filter(
+        config('help.sections'),
+        fn (string $section): bool => \App\Support\Features::helpSectionEnabled($section),
+    ));
 @endphp
 
 <div

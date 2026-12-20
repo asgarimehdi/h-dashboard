@@ -52,6 +52,8 @@ class ReportsAdvancedAggregateParityTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        // #2411: legacy suite exercises the Tickets-enabled surface.
+        config(['features.tickets' => true]);
         // A frozen clock keeps "today", "yesterday" and the Jalali default
         // range stable even when the suite crosses midnight.
         $this->travelTo(Carbon::parse('2026-10-31 10:00:00'));

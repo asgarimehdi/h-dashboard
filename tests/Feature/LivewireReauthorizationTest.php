@@ -42,6 +42,9 @@ uses(TestCase::class, RefreshDatabase::class);
 uses(InteractsWithTestSetup::class);
 
 beforeEach(function () {
+    // #2411: legacy suite exercises the enabled modules.
+    config(['features.tickets' => true]);
+    config(['features.zabbix' => true]);
     $this->seed(PermissionSeeder::class);
     $this->seedLookupTables();
 

@@ -74,6 +74,7 @@ return new class extends Component
 
     public function loadStats(): void
     {
+        $ticketsEnabled = \App\Support\Features::ticketsEnabled();
         $accessibleIds = app(AccessService::class)->accessibleUnitIds();
         $this->emptyScope = $accessibleIds === [];
         $scopeKey = \App\Support\ScopeCacheKey::hash($accessibleIds);
@@ -91,7 +92,7 @@ return new class extends Component
         // #1872: the empty-scope early return is gone. Persons/units/tickets
         // already fail closed via `0 = 1`; only the todo counters are
         // user-dependent (a null-unit todo belongs to its creator, #838).
-        $stats = $cache->remember('dashboard', $scopeKey, function () use ($accessibleIds, $unitIn, $userId) {
+        $stats = $cache->remember('dashboard', $scopeKey, function () use ($accessibleIds, $unitIn, $userId, $ticketsEnabled) {
             // Persons + Units + Users in one shot.
             // #2053: the user total is scoped by the same predicate the
             // dashboard already uses for "users I can see" (#849 pattern):
@@ -112,16 +113,20 @@ return new class extends Component
                           )) AS total_users
             ", array_merge($accessibleIds, $accessibleIds, $accessibleIds, $accessibleIds));
 
-            // Tickets: total, open, completed
-            // #1728: OPEN comes from Ticket::openSql() — the single definition.
-            $openExpr = Ticket::openSql();
-            $ticketRow = DB::selectOne("
-                SELECT
-                    COUNT(*) AS total_tickets,
-                    COUNT(*) FILTER (WHERE {$openExpr}) AS open_tickets,
-                    COUNT(*) FILTER (WHERE status = 'completed') AS completed_tickets
-                FROM tickets WHERE {$unitIn('unit_id')}
-            ", $accessibleIds);
+            // Tickets: total, open, completed — #2411: bypass in the preview
+            // edition (no Ticket query, zeroed fields).
+            $ticketRow = null;
+            if ($ticketsEnabled) {
+                // #1728: OPEN comes from Ticket::openSql() — the single definition.
+                $openExpr = Ticket::openSql();
+                $ticketRow = DB::selectOne("
+                    SELECT
+                        COUNT(*) AS total_tickets,
+                        COUNT(*) FILTER (WHERE {$openExpr}) AS open_tickets,
+                        COUNT(*) FILTER (WHERE status = 'completed') AS completed_tickets
+                    FROM tickets WHERE {$unitIn('unit_id')}
+                ", $accessibleIds);
+            }
 
             // Todos: total, pending, completed
             // #1872 — same null-unit contract as Todo::accessibleTo(): a
@@ -135,13 +140,16 @@ return new class extends Component
                 FROM todos WHERE ({$unitIn('unit_id')} OR (unit_id IS NULL AND user_id = ?))
             ", array_merge($accessibleIds, [$userId]));
 
-            // Linked todos (tickets.task_id -> todos.id)
-            $linkedTodos = DB::selectOne("
-                SELECT COUNT(DISTINCT t.id) AS cnt
-                FROM todos t
-                WHERE ({$unitIn('t.unit_id')} OR (t.unit_id IS NULL AND t.user_id = ?))
-                  AND EXISTS (SELECT 1 FROM tickets WHERE task_id = t.id)
-            ", array_merge($accessibleIds, [$userId]));
+            // Linked todos (tickets.task_id -> todos.id) — ticket-specific
+            // contribution, bypassed when Tickets is disabled (#2411).
+            $linkedTodos = $ticketsEnabled
+                ? DB::selectOne("
+                    SELECT COUNT(DISTINCT t.id) AS cnt
+                    FROM todos t
+                    WHERE ({$unitIn('t.unit_id')} OR (t.unit_id IS NULL AND t.user_id = ?))
+                      AND EXISTS (SELECT 1 FROM tickets WHERE task_id = t.id)
+                ", array_merge($accessibleIds, [$userId]))
+                : null;
 
             return [
                 'totalPersons' => (int) ($row->total_persons ?? 0),
@@ -155,7 +163,7 @@ return new class extends Component
                 'completedTodos' => (int) ($todoRow->completed_todos ?? 0),
                 'linkedTodos' => (int) ($linkedTodos->cnt ?? 0),
             ];
-        }, 5, ['segment' => 'stats', 'uid' => $userId]);
+        }, 5, ['segment' => 'stats', 'uid' => $userId, 'tickets' => $ticketsEnabled]);
 
         $this->totalUsers = $stats['totalUsers'];
 
@@ -170,7 +178,7 @@ return new class extends Component
         // #1872: no empty-scope early return — only todo counts are
         // user-dependent, and todayTickets/todayActivities fail closed on
         // their own (`whereIn` on `[]` compiles to `0 = 1`).
-        $todayStats = $cache->remember('dashboard', $scopeKey, function () use ($accessibleIds, $userId) {
+        $todayStats = $cache->remember('dashboard', $scopeKey, function () use ($accessibleIds, $userId, $ticketsEnabled) {
             $today = now()->startOfDay()->toDateTimeString();
             // #1057: this is an ACCESS list, not a display list. Soft-deleted
             // users inside the unit scope keep their audit rows; widening only
@@ -185,18 +193,20 @@ return new class extends Component
             $userIdStr = $userIds ? implode(',', $userIds) : '0';
 
             return [
-                'todayTickets' => Ticket::whereIn('unit_id', $accessibleIds)
-                    ->where('created_at', '>=', $today)->count(),
+                'todayTickets' => $ticketsEnabled
+                    ? Ticket::whereIn('unit_id', $accessibleIds)
+                        ->where('created_at', '>=', $today)->count()
+                    : 0,
                 'todayTodos' => Todo::accessibleTo($accessibleIds, $userId)
                     ->where('created_at', '>=', $today)->count(),
                 'todayActivities' => ActivityLog::whereIn('user_id', $userIds)
                     ->where('created_at', '>=', $today)->count(),
             ];
-        }, 2, ['segment' => 'today', 'uid' => $userId]);
+        }, 2, ['segment' => 'today', 'uid' => $userId, 'tickets' => $ticketsEnabled]);
 
         // Ticket details — 1 consolidated query
-        $details = $cache->remember('dashboard', $scopeKey, function () use ($accessibleIds) {
-            if ($accessibleIds === []) {
+        $details = $cache->remember('dashboard', $scopeKey, function () use ($accessibleIds, $ticketsEnabled) {
+            if (! $ticketsEnabled || $accessibleIds === []) {
                 return [
                     'urgentTickets' => 0,
                     'normalTickets' => 0,
@@ -232,7 +242,7 @@ return new class extends Component
                 'overdueTickets' => (int) ($row->overdue ?? 0),
                 'avgResolutionDays' => (float) ($row->avg_days ?? 0),
             ];
-        }, 3, ['segment' => 'ticket_details']);
+        }, 3, ['segment' => 'ticket_details', 'tickets' => $ticketsEnabled]);
 
         $this->totalPersons = $stats['totalPersons'];
         $this->totalUnits = $stats['totalUnits'];
@@ -272,6 +282,10 @@ return new class extends Component
     // داده‌های نمودار تیکت‌ها — TTL 5 دقیقه
     public function getTicketChartDataProperty(): array
     {
+        if (! \App\Support\Features::ticketsEnabled()) {
+            return ['categories' => [], 'series' => []];
+        }
+
         $scopeKey = \App\Support\ScopeCacheKey::hash(app(AccessService::class)->accessibleUnitIds());
 
         return app(\App\Services\CacheInvalidationServiceInterface::class)
@@ -298,6 +312,10 @@ return new class extends Component
     // داده‌های نمودار وضعیت تیکت‌ها — TTL 5 دقیقه
     public function getTicketStatusDataProperty(): array
     {
+        if (! \App\Support\Features::ticketsEnabled()) {
+            return [];
+        }
+
         $scopeKey = \App\Support\ScopeCacheKey::hash(app(AccessService::class)->accessibleUnitIds());
 
         return app(\App\Services\CacheInvalidationServiceInterface::class)
@@ -357,6 +375,10 @@ return new class extends Component
      */
     public function getZabbixSyncStatusProperty(): array
     {
+        if (! \App\Support\Features::zabbixEnabled()) {
+            return ['state' => 'unknown', 'time' => '', 'cache' => false];
+        }
+
         $latest = DB::table('zabbix_sync_logs')->orderByDesc('id')->first();
 
         if ($latest === null) {
@@ -383,6 +405,10 @@ return new class extends Component
         ];
     }
 }; ?>
+@php
+    $ticketsEnabled = \App\Support\Features::ticketsEnabled();
+    $zabbixEnabled = \App\Support\Features::zabbixEnabled();
+@endphp
 <div
     @if($refreshInterval > 0)
         x-data="dashboardRefresh"
@@ -405,7 +431,8 @@ return new class extends Component
         </div>
     @endif
 
-    {{-- وضعیت sync زیبکس — سالم / کش قدیمی / ناموفق (#740) --}}
+    {{-- وضعیت sync زیبکس — سالم / کش قدیمی / ناموفق (#740) — #2411: hidden with Zabbix --}}
+    @if($zabbixEnabled)
     @if(($zabbixSync = $this->zabbixSyncStatus)['state'] !== 'unknown')
         <div class="mb-6 alert {{ ['ok' => 'alert-success', 'stale' => 'alert-warning', 'failing' => 'alert-error'][$zabbixSync['state']] }} shadow-sm" role="alert">
             <x-icon name="o-server-stack" class="w-5 h-5" />
@@ -420,6 +447,7 @@ return new class extends Component
                 @endif
             </span>
         </div>
+    @endif
     @endif
 
     <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
@@ -457,6 +485,7 @@ return new class extends Component
         @endcan
     </div>
 
+    @if($ticketsEnabled)
     <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 mb-6">
         <x-stat
             title="کل تیکت‌ها"
@@ -480,7 +509,9 @@ return new class extends Component
             description="تعداد تیکت‌های بسته شده"
         />
     </div>
+    @endif
 
+    @if($ticketsEnabled)
     {{-- Inert data for the ticket charts in dashboard-charts.js.
          Must sit INSIDE the root element: Livewire drops trailing
          content after the root close tag (chunk-5 lesson). --}}
@@ -506,6 +537,7 @@ return new class extends Component
             <div id="ticketStatusChart" wire:ignore class="h-[250px]"></div>
         </x-card>
     </div>
+    @endif
 
     {{-- نمودار پیشرفت وظایف --}}
     <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-6">
@@ -546,7 +578,8 @@ return new class extends Component
             </div>
         </x-card>
 
-        {{-- کارت ارتباط تیکت و وظایف --}}
+        {{-- کارت ارتباط تیکت و وظایف — #2411: ticket contribution, hidden with Tickets --}}
+        @if($ticketsEnabled)
         <x-card shadow>
             <h3 class="font-bold text-sm mb-4 flex items-center gap-2">
                 <x-icon name="o-link" class="w-5 h-5 text-secondary" />
@@ -586,6 +619,7 @@ return new class extends Component
                 </div>
             </div>
         </x-card>
+        @endif
     </div>
 
     {{-- خلاصه امروز --}}
@@ -594,11 +628,13 @@ return new class extends Component
             <x-icon name="o-sun" class="w-5 h-5 text-warning" />
             خلاصه امروز
         </h3>
-        <div class="grid grid-cols-3 gap-4">
+        <div class="grid {{ $ticketsEnabled ? 'grid-cols-3' : 'grid-cols-2' }} gap-4">
+            @if($ticketsEnabled)
             <div class="text-center p-3 bg-info/10 rounded-xl">
                 <div class="text-2xl font-bold text-info">{{ $todayTickets }}</div>
                 <div class="text-xs text-base-content/50">تیکت جدید</div>
             </div>
+            @endif
             <div class="text-center p-3 bg-success/10 rounded-xl">
                 <div class="text-2xl font-bold text-success">{{ $todayTodos }}</div>
                 <div class="text-xs text-base-content/50">وظیفه جدید</div>
@@ -610,7 +646,8 @@ return new class extends Component
         </div>
     </x-card>
 
-    {{-- آمار تفصیلی تیکت‌ها --}}
+    {{-- آمار تفصیلی تیکت‌ها — #2411: hidden with Tickets --}}
+    @if($ticketsEnabled)
     <x-card shadow>
         <h3 class="font-bold text-sm mb-4 flex items-center gap-2">
             <x-icon name="o-chart-bar" class="w-5 h-5 text-primary" />
@@ -639,6 +676,7 @@ return new class extends Component
             </div>
         </div>
     </x-card>
+    @endif
 
     {{-- آخرین فعالیت‌ها — #2339: هم‌گیت با صفحه‌ی activity-log (manage_users) --}}
     @can('manage_users')

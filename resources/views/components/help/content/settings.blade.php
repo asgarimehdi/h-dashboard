@@ -29,7 +29,7 @@
         </h4>
         <ul class="space-y-1 text-sm text-base-content/70">
             <li>• فعال/غیرفعال کردن اعلان‌های مرورگر</li>
-            <li>• نوع اعلان‌ها: تیکت‌های جدید، ارجاعات، یادآوری‌ها</li>
+            <li>• نوع اعلان‌ها: @if(\App\Support\Features::ticketsEnabled())تیکت‌های جدید، ارجاعات، @endifیادآوری‌ها</li>
             <li>• زنگ اعلان در هدر برای مشاهده سریع</li>
         </ul>
     </div>

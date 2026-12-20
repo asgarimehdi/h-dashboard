@@ -54,6 +54,12 @@ return new class extends Component
         $this->dateFrom = JalaliDateFormatter::format(now()->subDays(30));
         $this->dateTo = JalaliDateFormatter::format(now());
 
+        // #2411: tickets disabled by default on the preview edition; the
+        // tickets report is unreachable, shared report types stay available.
+        if ($this->reportType === 'tickets' && ! \App\Support\Features::ticketsEnabled()) {
+            $this->reportType = 'todos';
+        }
+
         $this->emptyScope = app(AccessService::class)->accessibleUnitIds() === [];
     }
 
@@ -233,6 +239,10 @@ return new class extends Component
     #[Livewire\Attributes\Computed]
     public function reportData(): array
     {
+        if ($this->reportType === 'tickets' && ! \App\Support\Features::ticketsEnabled()) {
+            abort(404);
+        }
+
         $this->normalizeStatusFilter();
 
         $accessibleIds = app(AccessService::class)->accessibleUnitIds();
@@ -550,7 +560,9 @@ return new class extends Component
             <div>
                 <label class="font-bold text-xs">نوع گزارش</label>
                 <select class="select select-bordered select-sm w-full" wire:model.live="reportType">
+                    @if(\App\Support\Features::ticketsEnabled())
                     <option value="tickets">تیکت‌ها</option>
+                    @endif
                     <option value="todos">وظایف</option>
                     <option value="persons">پرسنل</option>
                 </select>

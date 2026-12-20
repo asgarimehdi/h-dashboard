@@ -10,6 +10,7 @@ return new class extends Component {
 
     public function mount($outItemId, $inItemId, $title = 'Traffic', $initialDuration = 3600): void
     {
+        \App\Support\Features::ensureZabbixEnabled();
         $this->outItemId = $outItemId;
         $this->inItemId = $inItemId;
         $this->title = $title;

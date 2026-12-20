@@ -187,14 +187,14 @@ Route::middleware('auth')->group(function () {
         // و روت با `bw` گیت می‌شدند → دارنده‌ی `map` لینک را می‌دید و ۴۰۳ می‌گرفت).
         // توجه: بیرون از گروه `map` باشند، وگرنه عضو گروهِ تودرتو هم لازم می‌شود و
         // دارنده‌ی `bw` دوباره ۴۰۳ می‌گیرد.
-        Route::middleware('role_or_permission:map|bw')->group(function () {
+        Route::middleware(['feature:zabbix', 'role_or_permission:map|bw'])->group(function () {
             Route::livewire('/it/wireless', 'it/wireless');
             Route::livewire('/it/networks', 'it/networks');
         });
 
         // مدیریت دستگاه‌های مانیتورینگ زبیکس (Issue #698) — مشاهده صفحات
         // شبکه/بی‌سیم همچنان پشت `map` است؛ مدیریت فقط برای دارندگان manage_zabbix.
-        Route::middleware('role_or_permission:manage_zabbix')->group(function () {
+        Route::middleware(['feature:zabbix', 'role_or_permission:manage_zabbix'])->group(function () {
             Route::livewire('/it/zabbix-devices', 'it/zabbix-devices')->name('it.zabbix-devices');
         });
 
@@ -202,11 +202,11 @@ Route::middleware('auth')->group(function () {
             Route::livewire('/todo', 'todo.todo');
         });
 
-        Route::middleware('role_or_permission:view_all_tickets')->group(function () {
+        Route::middleware(['feature:tickets', 'role_or_permission:view_all_tickets'])->group(function () {
             Route::livewire('/monitoring', 'tickets.monitoring')->name('tickets.monitoring');
         });
 
-        Route::prefix('tickets')->name('tickets.')->group(function () {
+        Route::prefix('tickets')->name('tickets.')->middleware('feature:tickets')->group(function () {
             Route::middleware('role_or_permission:create_ticket')->group(function () {
                 Route::livewire('/new', 'tickets.create')->name('create');
             });
@@ -260,8 +260,11 @@ Route::middleware('auth')->group(function () {
         // نه پرمیشن جدید: ۱۸ پرمیشن موجود روی همه‌ی کاربران production تعریف
         // شده‌اند، پس افزودن پرمیشن تازه بدون seed روی دیتابیس موجود یعنی هیچ‌کس
         // (به‌جز admin که فقط در PermissionSeeder همگام می‌شود) گزارش‌ها را نبیند.
-        Route::middleware('role_or_permission:manage_personnel')->group(function () {
+        Route::middleware(['feature:tickets', 'role_or_permission:manage_personnel'])->group(function () {
             Route::livewire('/reports/tickets', 'reports.advanced')->name('reports.tickets');
+        });
+
+        Route::middleware('role_or_permission:manage_personnel')->group(function () {
             Route::livewire('/reports/units', 'reports.units')->name('reports.units');
             Route::livewire('/reports/todos', 'reports.todos')->name('reports.todos');
             Route::livewire('/reports/persons', 'reports.persons')->name('reports.persons');

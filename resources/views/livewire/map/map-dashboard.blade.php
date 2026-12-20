@@ -155,6 +155,9 @@ return new class extends Component
     }
 };
 ?>
+@php
+    $ticketsEnabled = \App\Support\Features::ticketsEnabled();
+@endphp
 
 <div>
     {{-- #1535: the root below is `wire:ignore`, so the server-gated help body
@@ -176,6 +179,7 @@ return new class extends Component
         data-zoom="{{ $mapZoom }}"
         data-disease-from="{{ $diseaseFrom }}"
         data-disease-to="{{ $diseaseTo }}"
+        data-tickets-enabled="{{ $ticketsEnabled ? '1' : '0' }}"
     >
     <!-- Map Toolbar -->
     <div class="absolute top-4 left-4 right-4 z-10 flex flex-wrap gap-2 justify-between p-2 bg-base-100/90 backdrop-blur rounded-box shadow-lg">
@@ -201,7 +205,8 @@ return new class extends Component
             </button>
             @endcan
             {{-- #1743: same reasoning — `/api/gis/tickets` now mirrors the
-                 `/api/tickets` gate. --}}
+                 `/api/tickets` gate. #2411: absent in the preview edition. --}}
+            @if($ticketsEnabled)
             @canany(['view_assigned_tickets', 'view_all_tickets'])
             <button type="button"
                    class="btn btn-xs btn-ghost gap-1"
@@ -210,6 +215,7 @@ return new class extends Component
                 <i class="fa fa-ticket"></i> تیکت‌ها
             </button>
             @endcanany
+            @endif
             {{-- #1246: aggregate-only disease layer. Same `map` gate as the rest
                  of this page — `/api/gis/disease*` carries counts/rates, never
                  patient data (decision 18). --}}
@@ -232,6 +238,7 @@ return new class extends Component
                 <option value="printer">پرینتر</option>
             </select>
 
+            @if($ticketsEnabled)
             <select x-model="filters.ticket_priority" @change="setFilter('ticket_priority', $event.target.value)"
                     class="select select-sm w-28" x-show="activeLayers.includes('tickets')">
                 @foreach ($this->priorityOptions() as $option)
@@ -247,6 +254,7 @@ return new class extends Component
                 <option value="accepted">پذیرفته شده</option>
                 <option value="completed">تکمیل شده</option>
             </select>
+            @endif
         </div>
 
         {{-- #1246: disease controls. Hidden until the layer is on; the row is
@@ -300,10 +308,12 @@ return new class extends Component
                 <i class="fa fa-desktop"></i>
                 <span>سخت‌افزار: <span x-text="stats.hardware"></span></span>
             </div>
+            @if($ticketsEnabled)
             <div class="badge badge-warning gap-1">
                 <i class="fa fa-ticket"></i>
                 <span>تیکت باز: <span x-text="stats.open_tickets"></span></span>
             </div>
+            @endif
             <x-help:button section="maps" wireModel="showHelpModal" />
         </div>
     </div>

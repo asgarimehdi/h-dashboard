@@ -23,6 +23,7 @@ return new class extends Component
      */
     public function boot(): void
     {
+        \App\Support\Features::ensureZabbixEnabled();
         $this->authorize('manage_zabbix');
     }
 

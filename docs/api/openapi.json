@@ -1190,6 +1190,276 @@
                 ]
             }
         },
+        "/gis/tickets": {
+            "get": {
+                "operationId": "gis.tickets",
+                "description": "Token ability: ANY(`gis:read`). Required permissions: ANY(`map`, `bw`), ANY(`view_assigned_tickets`, `view_all_tickets`).",
+                "summary": "Get tickets as GeoJSON FeatureCollection with unit location.\nQuery params: bbox, priority, status",
+                "tags": [
+                    "Gis"
+                ],
+                "parameters": [
+                    {
+                        "name": "priority",
+                        "in": "query",
+                        "schema": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "enum": [
+                                "low",
+                                "normal",
+                                "urgent",
+                                null
+                            ]
+                        }
+                    },
+                    {
+                        "name": "status",
+                        "in": "query",
+                        "schema": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "enum": [
+                                "created",
+                                "forwarded",
+                                "accepted",
+                                "completed",
+                                "rejected",
+                                null
+                            ]
+                        }
+                    },
+                    {
+                        "name": "bbox",
+                        "in": "query",
+                        "description": "Bounding box filter as `minLon,minLat,maxLon,maxLat` in WGS84 degrees (longitude -180..180, latitude -90..90; requires minLon < maxLon).",
+                        "schema": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "type": {
+                                            "type": "string",
+                                            "const": "FeatureCollection"
+                                        },
+                                        "features": {
+                                            "type": "array",
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "type": {
+                                                        "type": "string",
+                                                        "const": "Feature"
+                                                    },
+                                                    "id": {
+                                                        "type": "integer"
+                                                    },
+                                                    "geometry": {
+                                                        "type": [
+                                                            "object",
+                                                            "null"
+                                                        ],
+                                                        "properties": {
+                                                            "type": {
+                                                                "type": "string",
+                                                                "const": "Point"
+                                                            },
+                                                            "coordinates": {
+                                                                "type": "array",
+                                                                "prefixItems": [
+                                                                    {
+                                                                        "type": "number"
+                                                                    },
+                                                                    {
+                                                                        "type": "number"
+                                                                    }
+                                                                ],
+                                                                "minItems": 2,
+                                                                "maxItems": 2
+                                                            }
+                                                        },
+                                                        "required": [
+                                                            "type",
+                                                            "coordinates"
+                                                        ]
+                                                    },
+                                                    "properties": {
+                                                        "type": "object",
+                                                        "properties": {
+                                                            "id": {
+                                                                "type": "integer"
+                                                            },
+                                                            "ticket_code": {
+                                                                "type": "string"
+                                                            },
+                                                            "title": {
+                                                                "type": "string"
+                                                            },
+                                                            "priority": {
+                                                                "type": "string"
+                                                            },
+                                                            "status": {
+                                                                "type": "string"
+                                                            },
+                                                            "unit": {
+                                                                "type": [
+                                                                    "object",
+                                                                    "null"
+                                                                ],
+                                                                "properties": {
+                                                                    "id": {
+                                                                        "type": "integer"
+                                                                    },
+                                                                    "name": {
+                                                                        "type": "string"
+                                                                    }
+                                                                },
+                                                                "required": [
+                                                                    "id",
+                                                                    "name"
+                                                                ]
+                                                            }
+                                                        },
+                                                        "required": [
+                                                            "id",
+                                                            "ticket_code",
+                                                            "title",
+                                                            "priority",
+                                                            "status",
+                                                            "unit"
+                                                        ]
+                                                    }
+                                                },
+                                                "required": [
+                                                    "type",
+                                                    "id",
+                                                    "geometry",
+                                                    "properties"
+                                                ]
+                                            }
+                                        }
+                                    },
+                                    "required": [
+                                        "type",
+                                        "features"
+                                    ]
+                                }
+                            }
+                        },
+                        "headers": {
+                            "Cache-Control": {
+                                "description": "Always `private, no-store, max-age=0` because API payloads are PII-bearing.",
+                                "schema": {
+                                    "type": "string"
+                                }
+                            },
+                            "X-Request-Id": {
+                                "description": "Correlation id for this request, echoed in application logs.",
+                                "schema": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        },
+                        "headers": {
+                            "Cache-Control": {
+                                "description": "Always `private, no-store, max-age=0` because API payloads are PII-bearing.",
+                                "schema": {
+                                    "type": "string"
+                                }
+                            },
+                            "Retry-After": {
+                                "description": "Seconds until the next request is allowed.",
+                                "schema": {
+                                    "type": "integer"
+                                }
+                            },
+                            "X-RateLimit-Limit": {
+                                "description": "Maximum requests allowed in the current window.",
+                                "schema": {
+                                    "type": "integer"
+                                }
+                            },
+                            "X-RateLimit-Remaining": {
+                                "description": "Requests remaining in the current window.",
+                                "schema": {
+                                    "type": "integer"
+                                }
+                            },
+                            "X-RateLimit-Reset": {
+                                "description": "Unix timestamp when the rate limit window resets.",
+                                "schema": {
+                                    "type": "integer"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/Unauthorized"
+                    },
+                    "403": {
+                        "$ref": "#/components/responses/Forbidden"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationError"
+                    }
+                },
+                "x-required-abilities": [
+                    {
+                        "any": [
+                            "gis:read"
+                        ]
+                    }
+                ],
+                "x-required-permissions": [
+                    {
+                        "any": [
+                            "map",
+                            "bw"
+                        ]
+                    },
+                    {
+                        "any": [
+                            "view_assigned_tickets",
+                            "view_all_tickets"
+                        ]
+                    }
+                ]
+            }
+        },
         "/gis/units": {
             "get": {
                 "operationId": "gis.units",
@@ -1728,276 +1998,6 @@
                 ]
             }
         },
-        "/gis/tickets": {
-            "get": {
-                "operationId": "gis.tickets",
-                "description": "Token ability: ANY(`gis:read`). Required permissions: ANY(`map`, `bw`), ANY(`view_assigned_tickets`, `view_all_tickets`).",
-                "summary": "Get tickets as GeoJSON FeatureCollection with unit location.\nQuery params: bbox, priority, status",
-                "tags": [
-                    "Gis"
-                ],
-                "parameters": [
-                    {
-                        "name": "priority",
-                        "in": "query",
-                        "schema": {
-                            "type": [
-                                "string",
-                                "null"
-                            ],
-                            "enum": [
-                                "low",
-                                "normal",
-                                "urgent",
-                                null
-                            ]
-                        }
-                    },
-                    {
-                        "name": "status",
-                        "in": "query",
-                        "schema": {
-                            "type": [
-                                "string",
-                                "null"
-                            ],
-                            "enum": [
-                                "created",
-                                "forwarded",
-                                "accepted",
-                                "completed",
-                                "rejected",
-                                null
-                            ]
-                        }
-                    },
-                    {
-                        "name": "bbox",
-                        "in": "query",
-                        "description": "Bounding box filter as `minLon,minLat,maxLon,maxLat` in WGS84 degrees (longitude -180..180, latitude -90..90; requires minLon < maxLon).",
-                        "schema": {
-                            "type": [
-                                "string",
-                                "null"
-                            ]
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "type": "object",
-                                    "properties": {
-                                        "type": {
-                                            "type": "string",
-                                            "const": "FeatureCollection"
-                                        },
-                                        "features": {
-                                            "type": "array",
-                                            "items": {
-                                                "type": "object",
-                                                "properties": {
-                                                    "type": {
-                                                        "type": "string",
-                                                        "const": "Feature"
-                                                    },
-                                                    "id": {
-                                                        "type": "integer"
-                                                    },
-                                                    "geometry": {
-                                                        "type": [
-                                                            "object",
-                                                            "null"
-                                                        ],
-                                                        "properties": {
-                                                            "type": {
-                                                                "type": "string",
-                                                                "const": "Point"
-                                                            },
-                                                            "coordinates": {
-                                                                "type": "array",
-                                                                "prefixItems": [
-                                                                    {
-                                                                        "type": "number"
-                                                                    },
-                                                                    {
-                                                                        "type": "number"
-                                                                    }
-                                                                ],
-                                                                "minItems": 2,
-                                                                "maxItems": 2
-                                                            }
-                                                        },
-                                                        "required": [
-                                                            "type",
-                                                            "coordinates"
-                                                        ]
-                                                    },
-                                                    "properties": {
-                                                        "type": "object",
-                                                        "properties": {
-                                                            "id": {
-                                                                "type": "integer"
-                                                            },
-                                                            "ticket_code": {
-                                                                "type": "string"
-                                                            },
-                                                            "title": {
-                                                                "type": "string"
-                                                            },
-                                                            "priority": {
-                                                                "type": "string"
-                                                            },
-                                                            "status": {
-                                                                "type": "string"
-                                                            },
-                                                            "unit": {
-                                                                "type": [
-                                                                    "object",
-                                                                    "null"
-                                                                ],
-                                                                "properties": {
-                                                                    "id": {
-                                                                        "type": "integer"
-                                                                    },
-                                                                    "name": {
-                                                                        "type": "string"
-                                                                    }
-                                                                },
-                                                                "required": [
-                                                                    "id",
-                                                                    "name"
-                                                                ]
-                                                            }
-                                                        },
-                                                        "required": [
-                                                            "id",
-                                                            "ticket_code",
-                                                            "title",
-                                                            "priority",
-                                                            "status",
-                                                            "unit"
-                                                        ]
-                                                    }
-                                                },
-                                                "required": [
-                                                    "type",
-                                                    "id",
-                                                    "geometry",
-                                                    "properties"
-                                                ]
-                                            }
-                                        }
-                                    },
-                                    "required": [
-                                        "type",
-                                        "features"
-                                    ]
-                                }
-                            }
-                        },
-                        "headers": {
-                            "Cache-Control": {
-                                "description": "Always `private, no-store, max-age=0` because API payloads are PII-bearing.",
-                                "schema": {
-                                    "type": "string"
-                                }
-                            },
-                            "X-Request-Id": {
-                                "description": "Correlation id for this request, echoed in application logs.",
-                                "schema": {
-                                    "type": "string"
-                                }
-                            }
-                        }
-                    },
-                    "429": {
-                        "description": "Too many requests",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "type": "object",
-                                    "properties": {
-                                        "message": {
-                                            "type": "string",
-                                            "description": "Error overview."
-                                        }
-                                    },
-                                    "required": [
-                                        "message"
-                                    ]
-                                }
-                            }
-                        },
-                        "headers": {
-                            "Cache-Control": {
-                                "description": "Always `private, no-store, max-age=0` because API payloads are PII-bearing.",
-                                "schema": {
-                                    "type": "string"
-                                }
-                            },
-                            "Retry-After": {
-                                "description": "Seconds until the next request is allowed.",
-                                "schema": {
-                                    "type": "integer"
-                                }
-                            },
-                            "X-RateLimit-Limit": {
-                                "description": "Maximum requests allowed in the current window.",
-                                "schema": {
-                                    "type": "integer"
-                                }
-                            },
-                            "X-RateLimit-Remaining": {
-                                "description": "Requests remaining in the current window.",
-                                "schema": {
-                                    "type": "integer"
-                                }
-                            },
-                            "X-RateLimit-Reset": {
-                                "description": "Unix timestamp when the rate limit window resets.",
-                                "schema": {
-                                    "type": "integer"
-                                }
-                            }
-                        }
-                    },
-                    "401": {
-                        "$ref": "#/components/responses/Unauthorized"
-                    },
-                    "403": {
-                        "$ref": "#/components/responses/Forbidden"
-                    },
-                    "422": {
-                        "$ref": "#/components/responses/ValidationError"
-                    }
-                },
-                "x-required-abilities": [
-                    {
-                        "any": [
-                            "gis:read"
-                        ]
-                    }
-                ],
-                "x-required-permissions": [
-                    {
-                        "any": [
-                            "map",
-                            "bw"
-                        ]
-                    },
-                    {
-                        "any": [
-                            "view_assigned_tickets",
-                            "view_all_tickets"
-                        ]
-                    }
-                ]
-            }
-        },
         "/gis/stats": {
             "get": {
                 "operationId": "gis.stats",
@@ -2036,8 +2036,7 @@
                                             "minimum": 0
                                         },
                                         "open_tickets": {
-                                            "type": "integer",
-                                            "minimum": 0
+                                            "type": "integer"
                                         }
                                     },
                                     "required": [
@@ -9945,6 +9944,169 @@
                 ]
             }
         },
+        "/reports/tickets": {
+            "get": {
+                "operationId": "report.tickets",
+                "description": "Token ability: ANY(`reports:read`). Required permission: ANY(`manage_personnel`).",
+                "tags": [
+                    "Report"
+                ],
+                "parameters": [
+                    {
+                        "name": "days",
+                        "in": "query",
+                        "description": "Length of the by-day window in days (1-365). Defaults to 30.",
+                        "schema": {
+                            "type": "integer",
+                            "default": 30,
+                            "minimum": 1,
+                            "maximum": 365
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "total": {
+                                            "type": "integer"
+                                        },
+                                        "by_status": {
+                                            "type": "object",
+                                            "additionalProperties": {
+                                                "type": "integer"
+                                            }
+                                        },
+                                        "by_priority": {
+                                            "type": "object",
+                                            "additionalProperties": {
+                                                "type": "integer"
+                                            }
+                                        },
+                                        "by_day": {
+                                            "type": "array",
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "day": {
+                                                        "type": "string"
+                                                    },
+                                                    "count": {
+                                                        "type": "integer"
+                                                    }
+                                                },
+                                                "required": [
+                                                    "day",
+                                                    "count"
+                                                ]
+                                            }
+                                        }
+                                    },
+                                    "required": [
+                                        "total",
+                                        "by_status",
+                                        "by_priority",
+                                        "by_day"
+                                    ]
+                                }
+                            }
+                        },
+                        "headers": {
+                            "Cache-Control": {
+                                "description": "Always `private, no-store, max-age=0` because API payloads are PII-bearing.",
+                                "schema": {
+                                    "type": "string"
+                                }
+                            },
+                            "X-Request-Id": {
+                                "description": "Correlation id for this request, echoed in application logs.",
+                                "schema": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "429": {
+                        "description": "Too many requests",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": {
+                                            "type": "string",
+                                            "description": "Error overview."
+                                        }
+                                    },
+                                    "required": [
+                                        "message"
+                                    ]
+                                }
+                            }
+                        },
+                        "headers": {
+                            "Cache-Control": {
+                                "description": "Always `private, no-store, max-age=0` because API payloads are PII-bearing.",
+                                "schema": {
+                                    "type": "string"
+                                }
+                            },
+                            "Retry-After": {
+                                "description": "Seconds until the next request is allowed.",
+                                "schema": {
+                                    "type": "integer"
+                                }
+                            },
+                            "X-RateLimit-Limit": {
+                                "description": "Maximum requests allowed in the current window.",
+                                "schema": {
+                                    "type": "integer"
+                                }
+                            },
+                            "X-RateLimit-Remaining": {
+                                "description": "Requests remaining in the current window.",
+                                "schema": {
+                                    "type": "integer"
+                                }
+                            },
+                            "X-RateLimit-Reset": {
+                                "description": "Unix timestamp when the rate limit window resets.",
+                                "schema": {
+                                    "type": "integer"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/Unauthorized"
+                    },
+                    "403": {
+                        "$ref": "#/components/responses/Forbidden"
+                    },
+                    "422": {
+                        "$ref": "#/components/responses/ValidationError"
+                    }
+                },
+                "x-required-abilities": [
+                    {
+                        "any": [
+                            "reports:read"
+                        ]
+                    }
+                ],
+                "x-required-permissions": [
+                    {
+                        "any": [
+                            "manage_personnel"
+                        ]
+                    }
+                ]
+            }
+        },
         "/reports/units": {
             "get": {
                 "operationId": "report.units",
@@ -10142,169 +10304,6 @@
                                         "overdue",
                                         "by_day",
                                         "by_unit"
-                                    ]
-                                }
-                            }
-                        },
-                        "headers": {
-                            "Cache-Control": {
-                                "description": "Always `private, no-store, max-age=0` because API payloads are PII-bearing.",
-                                "schema": {
-                                    "type": "string"
-                                }
-                            },
-                            "X-Request-Id": {
-                                "description": "Correlation id for this request, echoed in application logs.",
-                                "schema": {
-                                    "type": "string"
-                                }
-                            }
-                        }
-                    },
-                    "429": {
-                        "description": "Too many requests",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "type": "object",
-                                    "properties": {
-                                        "message": {
-                                            "type": "string",
-                                            "description": "Error overview."
-                                        }
-                                    },
-                                    "required": [
-                                        "message"
-                                    ]
-                                }
-                            }
-                        },
-                        "headers": {
-                            "Cache-Control": {
-                                "description": "Always `private, no-store, max-age=0` because API payloads are PII-bearing.",
-                                "schema": {
-                                    "type": "string"
-                                }
-                            },
-                            "Retry-After": {
-                                "description": "Seconds until the next request is allowed.",
-                                "schema": {
-                                    "type": "integer"
-                                }
-                            },
-                            "X-RateLimit-Limit": {
-                                "description": "Maximum requests allowed in the current window.",
-                                "schema": {
-                                    "type": "integer"
-                                }
-                            },
-                            "X-RateLimit-Remaining": {
-                                "description": "Requests remaining in the current window.",
-                                "schema": {
-                                    "type": "integer"
-                                }
-                            },
-                            "X-RateLimit-Reset": {
-                                "description": "Unix timestamp when the rate limit window resets.",
-                                "schema": {
-                                    "type": "integer"
-                                }
-                            }
-                        }
-                    },
-                    "401": {
-                        "$ref": "#/components/responses/Unauthorized"
-                    },
-                    "403": {
-                        "$ref": "#/components/responses/Forbidden"
-                    },
-                    "422": {
-                        "$ref": "#/components/responses/ValidationError"
-                    }
-                },
-                "x-required-abilities": [
-                    {
-                        "any": [
-                            "reports:read"
-                        ]
-                    }
-                ],
-                "x-required-permissions": [
-                    {
-                        "any": [
-                            "manage_personnel"
-                        ]
-                    }
-                ]
-            }
-        },
-        "/reports/tickets": {
-            "get": {
-                "operationId": "report.tickets",
-                "description": "Token ability: ANY(`reports:read`). Required permission: ANY(`manage_personnel`).",
-                "tags": [
-                    "Report"
-                ],
-                "parameters": [
-                    {
-                        "name": "days",
-                        "in": "query",
-                        "description": "Length of the by-day window in days (1-365). Defaults to 30.",
-                        "schema": {
-                            "type": "integer",
-                            "default": 30,
-                            "minimum": 1,
-                            "maximum": 365
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "type": "object",
-                                    "properties": {
-                                        "total": {
-                                            "type": "integer"
-                                        },
-                                        "by_status": {
-                                            "type": "object",
-                                            "additionalProperties": {
-                                                "type": "integer"
-                                            }
-                                        },
-                                        "by_priority": {
-                                            "type": "object",
-                                            "additionalProperties": {
-                                                "type": "integer"
-                                            }
-                                        },
-                                        "by_day": {
-                                            "type": "array",
-                                            "items": {
-                                                "type": "object",
-                                                "properties": {
-                                                    "day": {
-                                                        "type": "string"
-                                                    },
-                                                    "count": {
-                                                        "type": "integer"
-                                                    }
-                                                },
-                                                "required": [
-                                                    "day",
-                                                    "count"
-                                                ]
-                                            }
-                                        }
-                                    },
-                                    "required": [
-                                        "total",
-                                        "by_status",
-                                        "by_priority",
-                                        "by_day"
                                     ]
                                 }
                             }

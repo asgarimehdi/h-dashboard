@@ -45,6 +45,9 @@ uses(InteractsWithTestSetup::class);
 beforeEach(function () {
     $this->seed(PermissionSeeder::class);
     $this->seedLookupTables();
+    // #2411: this contract pins per-component authorization for every page,
+    // including the Ticket/Zabbix components; re-enable them explicitly.
+    config(['features.tickets' => true, 'features.zabbix' => true]);
 });
 
 /**

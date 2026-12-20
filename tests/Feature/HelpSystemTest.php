@@ -27,6 +27,9 @@ uses(TestCase::class, RefreshDatabase::class, InteractsWithTestSetup::class);
 beforeEach(function () {
     $this->seedLookupTables();
     Session::flush();
+    // #2411: legacy help-section tests exercise the Ticket/Zabbix sections;
+    // preview edition filtering is asserted in PreviewEditionTest.
+    config(['features.tickets' => true, 'features.zabbix' => true]);
 });
 
 function makeHelpUser(): User

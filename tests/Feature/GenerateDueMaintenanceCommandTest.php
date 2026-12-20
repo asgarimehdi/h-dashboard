@@ -20,6 +20,13 @@ class GenerateDueMaintenanceCommandTest extends TestCase
     use InteractsWithTestSetup;
     use RefreshDatabase;
 
+    protected function setUp(): void
+    {
+        parent::setUp();
+        // #2411: legacy suite exercises the Tickets-enabled surface.
+        config(['features.tickets' => true]);
+    }
+
     protected function tearDown(): void
     {
         Carbon::setTestNow();

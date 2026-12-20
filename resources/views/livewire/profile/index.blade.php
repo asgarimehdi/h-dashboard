@@ -33,11 +33,15 @@ return new class extends Component
         $userId = auth()->id();
         $accessibleIds = app(AccessService::class)->accessibleUnitIds();
 
-        $this->totalTickets = Ticket::where('user_id', $userId)->accessible()->count();
-        $this->completedTickets = Ticket::where('user_id', $userId)->accessible()->where('status', 'completed')->count();
-        // Issue #2347 (F-5): canonical open definition — created/forwarded/accepted
-        // and not archived. Rejected and archived tickets are closed, not pending.
-        $this->pendingTickets = Ticket::where('user_id', $userId)->accessible()->open()->count();
+        // #2411: ticket stats are absent in the preview edition — skip the
+        // Ticket queries and keep the public counters at zero.
+        if (\App\Support\Features::ticketsEnabled()) {
+            $this->totalTickets = Ticket::where('user_id', $userId)->accessible()->count();
+            $this->completedTickets = Ticket::where('user_id', $userId)->accessible()->where('status', 'completed')->count();
+            // Issue #2347 (F-5): canonical open definition — created/forwarded/accepted
+            // and not archived. Rejected and archived tickets are closed, not pending.
+            $this->pendingTickets = Ticket::where('user_id', $userId)->accessible()->open()->count();
+        }
 
         // Issue #893: these two counts used to be `Todo::accessible()` alone, so
         // the profile page reported every todo in the unit as the viewer's own —
@@ -61,6 +65,10 @@ return new class extends Component
 
     public function getUserTicketsProperty()
     {
+        if (! \App\Support\Features::ticketsEnabled()) {
+            return new \Illuminate\Pagination\LengthAwarePaginator([], 0, 10, 1, ['pageName' => 'tickets_page']);
+        }
+
         return Ticket::where('user_id', auth()->id())
             ->accessible()
             ->with('unit')
@@ -91,6 +99,9 @@ return new class extends Component
             ->paginate(15, pageName: 'activities_page');
     }
 }; ?>
+@php
+    $ticketsEnabled = \App\Support\Features::ticketsEnabled();
+@endphp
 
 <div dir="rtl">
     {{-- Header --}}
@@ -142,7 +153,8 @@ return new class extends Component
     </x-card>
 
     {{-- Stats Cards --}}
-    <div class="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-6">
+    <div class="grid {{ $ticketsEnabled ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-1 sm:grid-cols-2' }} gap-4 mb-6">
+        @if($ticketsEnabled)
         <x-stat
             title="کل تیکت‌ها"
             value="{{ number_format($totalTickets) }}"
@@ -164,6 +176,7 @@ return new class extends Component
             color="text-warning"
             description="تیکت‌های فعال"
         />
+        @endif
         <x-stat
             title="وظایف"
             value="{{ $completedTodos }}/{{ $totalTodos }}"
@@ -174,9 +187,10 @@ return new class extends Component
     </div>
 
     {{-- Tabs Section --}}
-    <div x-data="{ activeTab: 'tickets' }">
+    <div x-data="{ activeTab: '{{ $ticketsEnabled ? 'tickets' : 'todos' }}' }">
         {{-- Tab Navigation --}}
         <div class="tabs tabs-boxed mb-4 bg-base-200 p-1 rounded-lg">
+            @if($ticketsEnabled)
             <a class="tab flex-1 gap-2 transition-all"
                :class="{ 'tab-active bg-base-100 shadow-sm font-bold': activeTab === 'tickets' }"
                @click="activeTab = 'tickets'">
@@ -184,6 +198,7 @@ return new class extends Component
                 تیکت‌ها
                 <x-badge :value="$totalTickets" class="badge-sm badge-info" />
             </a>
+            @endif
             <a class="tab flex-1 gap-2 transition-all"
                :class="{ 'tab-active bg-base-100 shadow-sm font-bold': activeTab === 'todos' }"
                @click="activeTab = 'todos'">
@@ -199,7 +214,8 @@ return new class extends Component
             </a>
         </div>
 
-        {{-- Tickets Tab --}}
+        {{-- Tickets Tab — #2411: hidden with Tickets --}}
+        @if($ticketsEnabled)
         <div x-show="activeTab === 'tickets'" x-transition>
             <x-card shadow>
                 <h3 class="font-bold text-sm mb-4 flex items-center gap-2">
@@ -265,6 +281,7 @@ return new class extends Component
                 @endif
             </x-card>
         </div>
+        @endif
 
         {{-- Todos Tab --}}
         <div x-show="activeTab === 'todos'" x-transition>

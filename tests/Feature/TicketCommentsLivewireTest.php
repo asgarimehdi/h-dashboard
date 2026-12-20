@@ -36,6 +36,8 @@ class TicketCommentsLivewireTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        // #2411: legacy suite exercises the Tickets-enabled surface.
+        config(['features.tickets' => true]);
         $this->seedLookupTables();
         // #1662: `addComment`/`addReply` now re-check the `create_ticket`
         // permission the API route already requires, so the fixture user

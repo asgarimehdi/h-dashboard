@@ -18,6 +18,8 @@ use Tests\TestCase;
 uses(TestCase::class, RefreshDatabase::class, InteractsWithTestSetup::class, InteractsWithAtomicToggles::class);
 
 beforeEach(function () {
+    // #2411: legacy suite exercises the Zabbix-enabled surface.
+    config(['features.zabbix' => true]);
     $this->seed(PermissionSeeder::class);
     $this->seedLookupTables();
 

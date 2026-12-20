@@ -5,7 +5,7 @@
             جستجوی کلی
         </h4>
         <p class="text-sm text-base-content/70 leading-relaxed">
-            در این صفحه می‌توانید در تمام محتوای سیستم جستجو کنید: تیکت‌ها، کاربران، واحدها و وظایف.
+            در این صفحه می‌توانید در تمام محتوای سیستم جستجو کنید: @if(\App\Support\Features::ticketsEnabled())تیکت‌ها، @endifکاربران، واحدها و وظایف.
         </p>
     </div>
 
@@ -21,6 +21,7 @@
         </ul>
     </div>
 
+    @if(\App\Support\Features::ticketsEnabled())
     <div class="border-t border-base-200 pt-6">
         <h4 class="font-bold text-base mb-3 flex items-center gap-2">
             <x-icon name="o-ticket" class="w-5 h-5 text-secondary" />
@@ -28,6 +29,7 @@
         </h4>
         <p class="text-sm text-base-content/70">جستجو در عنوان و کد تیکت‌ها. با کلیک به صفحه صندوق ورودی هدایت می‌شوید.</p>
     </div>
+    @endif
 
     <div class="border-t border-base-200 pt-6">
         <h4 class="font-bold text-base mb-3 flex items-center gap-2">

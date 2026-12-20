@@ -28,6 +28,7 @@ new class extends Component
      */
     public function boot(): void
     {
+        \App\Support\Features::ensureTicketsEnabled();
         $this->authorize('create_ticket');
     }
 

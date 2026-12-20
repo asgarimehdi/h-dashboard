@@ -18,6 +18,15 @@ class ScheduledJobInfrastructureTest extends TestCase
 {
     use RefreshDatabase;
 
+    protected function setUp(): void
+    {
+        parent::setUp();
+        // #2411: the legacy schedule contract below includes the Zabbix job;
+        // the preview schedule (no SyncZabbixJob) is pinned in
+        // PreviewEditionTest.
+        config(['features.zabbix' => true]);
+    }
+
     /**
      * Boot the console application the way `schedule:run` does.
      *

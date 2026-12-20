@@ -18,6 +18,8 @@ class ItNetworkTrafficLivewireTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        // #2411: legacy suite exercises the Zabbix-enabled surface.
+        config(['features.zabbix' => true]);
         $this->seed(PermissionSeeder::class);
         $this->seedLookupTables();
     }
@@ -148,6 +150,16 @@ class ItNetworkTrafficLivewireTest extends TestCase
         ])
             ->assertStatus(200)
             ->assertSet('initialDuration', 1800);
+    }
+
+    public function test_mount_is_not_found_when_zabbix_is_disabled(): void
+    {
+        config(['features.zabbix' => false]);
+
+        Livewire::test('it.network-traffic-chart', [
+            'outItemId' => 'out_1',
+            'inItemId' => 'in_1',
+        ])->assertNotFound();
     }
 
     public function test_missing_series_safe_with_different_ids(): void

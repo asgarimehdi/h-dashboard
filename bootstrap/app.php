@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\ReadinessController;
+use App\Http\Middleware\EnsureFeatureEnabled;
 use App\Http\Middleware\NoStoreApiResponses;
 use App\Http\Middleware\NoStoreAuthenticatedResponses;
 use App\Http\Middleware\RequestId;
@@ -11,6 +12,7 @@ use App\Http\Middleware\ValidateUnitContext;
 use App\Jobs\SyncZabbixJob;
 use App\Support\ApiError;
 use App\Support\CacheHeaders;
+use App\Support\Features;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Foundation\Application;
@@ -118,10 +120,14 @@ return Application::configure(basePath: dirname(__DIR__))
             ->dailyAt('06:00')
             ->withoutOverlapping(120);
 
-        // Zabbix sync — every 5 minutes (dispatched as queued job)
-        $schedule->job(new SyncZabbixJob)
-            ->everyFiveMinutes()
-            ->withoutOverlapping(10);
+        // Zabbix sync — every 5 minutes (dispatched as queued job).
+        // #2411: the preview edition disables Zabbix; do not register the
+        // polling job there. Re-enable with FEATURE_ZABBIX=true.
+        if (Features::zabbixEnabled()) {
+            $schedule->job(new SyncZabbixJob)
+                ->everyFiveMinutes()
+                ->withoutOverlapping(10);
+        }
 
         // Issue #2333: evaluate config/monitoring.php thresholds and write the
         // scheduler heartbeat row. Every five minutes keeps the stale-heartbeat
@@ -141,6 +147,7 @@ return Application::configure(basePath: dirname(__DIR__))
             'unit_context' => ValidateUnitContext::class,
             'abilities' => CheckAbilities::class,
             'ability' => CheckForAnyAbility::class,
+            'feature' => EnsureFeatureEnabled::class,
         ]);
         $middleware->web(append: [
             // #1004: the mechanism behind Auth::logoutOtherDevices(). It keeps

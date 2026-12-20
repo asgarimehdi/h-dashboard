@@ -59,6 +59,8 @@ class ReportsPayloadCacheTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        // #2411: legacy suite exercises the Tickets-enabled surface.
+        config(['features.tickets' => true]);
         // A frozen clock keeps the Jalali default range and "today" stable.
         $this->travelTo(Carbon::parse('2026-10-31 10:00:00'));
         $this->seed(PermissionSeeder::class);

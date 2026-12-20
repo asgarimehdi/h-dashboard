@@ -6,6 +6,7 @@ use App\Models\DailyReport;
 use App\Models\Ticket;
 use App\Models\Unit;
 use App\Services\AccessService;
+use App\Support\Features;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 
@@ -68,12 +69,18 @@ class GenerateDailyReports extends Command
         // still excludes NULL in either form.
         $units = Unit::query()->whereIn('id', $unitIds)->get()->keyBy('id');
 
-        $ticketCounts = DB::table('tickets')
-            ->select('unit_id', DB::raw('count(*) as aggregate'))
-            ->whereIn('unit_id', $unitIds)
-            ->whereRaw(Ticket::openSql())
-            ->groupBy('unit_id')
-            ->pluck('aggregate', 'unit_id');
+        // #2411: the preview edition has no Tickets feature. Keep the shared
+        // daily report and todo count, bypass only the ticket contribution.
+        $ticketsEnabled = Features::ticketsEnabled();
+
+        $ticketCounts = $ticketsEnabled
+            ? DB::table('tickets')
+                ->select('unit_id', DB::raw('count(*) as aggregate'))
+                ->whereIn('unit_id', $unitIds)
+                ->whereRaw(Ticket::openSql())
+                ->groupBy('unit_id')
+                ->pluck('aggregate', 'unit_id')
+            : collect();
 
         $todoCounts = DB::table('todos')
             ->select('unit_id', DB::raw('count(*) as aggregate'))
@@ -94,7 +101,9 @@ class GenerateDailyReports extends Command
             $openTickets = (int) ($ticketCounts[$unitId] ?? 0);
             $openTodos = (int) ($todoCounts[$unitId] ?? 0);
 
-            $summary = "Unit {$unit->name}: {$openTickets} open tickets, {$openTodos} open todos.";
+            $summary = $ticketsEnabled
+                ? "Unit {$unit->name}: {$openTickets} open tickets, {$openTodos} open todos."
+                : "Unit {$unit->name}: {$openTodos} open todos.";
 
             if ($dryRun) {
                 $this->line("  [dry-run] {$summary}");

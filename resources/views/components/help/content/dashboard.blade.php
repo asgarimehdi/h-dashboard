@@ -5,7 +5,7 @@
             داشبورد مدیریت اطلاعات سلامت
         </h4>
         <p class="text-sm text-base-content/70 leading-relaxed">
-            داشبورد اصلی نمای کلی از وضعیت سیستم را ارائه می‌دهد. در این صفحه آمار کلی کاربران، پرسنل، واحدها، تیکت‌ها، وظایف و نقش‌ها نمایش داده می‌شود.
+            داشبورد اصلی نمای کلی از وضعیت سیستم را ارائه می‌دهد. در این صفحه آمار کلی کاربران، پرسنل، واحدها، @if(\App\Support\Features::ticketsEnabled())تیکت‌ها، @endifوظایف و نقش‌ها نمایش داده می‌شود.
         </p>
     </div>
 
@@ -15,10 +15,14 @@
             نمودارها و آمارها
         </h4>
         <ul class="space-y-2 text-sm text-base-content/70">
+            @if(\App\Support\Features::ticketsEnabled())
             <li class="flex gap-2"><x-icon name="o-check" class="w-4 h-4 text-success flex-shrink-0 mt-0.5" /> <strong>روند تیکت‌ها (۳۰ روز اخیر):</strong> نمودار مساحی تعداد تیکت‌های ثبت‌شده در هر روز</li>
             <li class="flex gap-2"><x-icon name="o-check" class="w-4 h-4 text-success flex-shrink-0 mt-0.5" /> <strong>وضعیت تیکت‌ها:</strong> نمودار دایره‌ای توزیع تیکت‌ها بر اساس وضعیت (جدید، در حال پردازش، تکمیل شده، ارجاع شده، رد شده)</li>
+            @endif
             <li class="flex gap-2"><x-icon name="o-check" class="w-4 h-4 text-success flex-shrink-0 mt-0.5" /> <strong>وضعیت وظایف:</strong> نرخ تکمیل وظایف با نوار پیشرفت و آمار تفصیلی</li>
+            @if(\App\Support\Features::ticketsEnabled())
             <li class="flex gap-2"><x-icon name="o-check" class="w-4 h-4 text-success flex-shrink-0 mt-0.5" /> <strong>ارتباط تیکت و وظایف:</strong> درصد وظایفی که حداقل یک تیکت مرتبط دارند</li>
+            @endif
         </ul>
     </div>
 
@@ -28,10 +32,11 @@
             خلاصه امروز
         </h4>
         <p class="text-sm text-base-content/70 leading-relaxed">
-            تعداد تیکت‌های جدید، وظایف جدید و کل فعالیت‌های امروز را یک نگاه مشاهده کنید.
+            تعداد @if(\App\Support\Features::ticketsEnabled())تیکت‌های جدید، @endifوظایف جدید و کل فعالیت‌های امروز را یک نگاه مشاهده کنید.
         </p>
     </div>
 
+    @if(\App\Support\Features::ticketsEnabled())
     <div class="border-t border-base-200 pt-6">
         <h4 class="font-bold text-base mb-3 flex items-center gap-2">
             <x-icon name="o-chart-bar" class="w-5 h-5 text-primary" />
@@ -45,6 +50,7 @@
             <li class="flex gap-2 col-span-2"><span class="badge badge-info badge-sm">میانگین حل (روز)</span> میانگین زمان حل تیکت‌های تکمیل شده</li>
         </ul>
     </div>
+    @endif
 
     <div class="border-t border-base-200 pt-6">
         <h4 class="font-bold text-base mb-3 flex items-center gap-2">

@@ -17,6 +17,8 @@ use Tests\TestCase;
 uses(TestCase::class, RefreshDatabase::class, InteractsWithTestSetup::class);
 
 beforeEach(function () {
+    // #2411: legacy page-render contract includes the Zabbix IT pages.
+    config(['features.zabbix' => true]);
     $this->seed(PermissionSeeder::class);
 
     $this->seedLookupTables();

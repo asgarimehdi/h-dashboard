@@ -21,6 +21,8 @@ covers(Todo::class);
 uses(TestCase::class, RefreshDatabase::class, InteractsWithTestSetup::class);
 
 beforeEach(function () {
+    // #2411: legacy suite exercises the enabled modules.
+    config(['features.tickets' => true]);
     $this->seed(PermissionSeeder::class);
 
     $this->seedLookupTables();
