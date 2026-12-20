@@ -127,6 +127,28 @@ describe('maryChoices selected label rendering (#2408)', () => {
     expect(choices.selection).toEqual([1, 3]);
     expect(choices.selectedOptions.map((o) => choices.optionLabel(o))).toEqual(['نقش یک', 'نقش سه']);
   });
+  it('removes a chip without reopening the list', () => {
+    const options = [
+      { id: 1, label: 'نقش یک' },
+      { id: 2, label: 'نقش دو' },
+    ];
+    const choices = makeChoices({ options, selection: [1, 2] });
+    const focus = vi.fn();
+    const dispatchEvent = vi.fn();
+    choices.$refs = { searchInput: { focus, dispatchEvent } };
+    choices.focused = false;
+
+    // The chip remove icon calls toggle(value, true): keepOpen must leave a
+    // closed list closed and must not refocus the search input (whose @focus
+    // calls focus() and reopens the list over the save button) (#2408).
+    choices.toggle(2, true);
+
+    expect(choices.selection).toEqual([1]);
+    expect(choices.focused).toBe(false);
+    expect(focus).not.toHaveBeenCalled();
+    expect(dispatchEvent).toHaveBeenCalledWith(expect.objectContaining({ detail: { value: [1] } }));
+    expect(choices.selectedOptions.map((o) => choices.optionLabel(o))).toEqual(['نقش یک']);
+  });
 });
 
 describe('maryChoices multi selection', () => {

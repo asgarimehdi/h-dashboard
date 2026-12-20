@@ -26,7 +26,11 @@ use Illuminate\View\Component;
  * lesson); the `||`/`&&` class and required expressions become
  * method calls; the selected-chip label `option?.{{ $optionLabel }}` becomes
  * `optionLabel(option)` because the CSP expression parser rejects optional
- * chaining (#2408); and the `x-html` selection slot becomes a plain-JS
+ * chaining (#2408); the chip remove icon is `@click.stop="toggle(value, true)"`
+ * so removing a chip does not bubble to the container label's `@click="focus()"`
+ * nor refocus the search input (its `@focus="focus()"`), which would re-open
+ * the options list over the form's save button (#2408); and the `x-html`
+ * selection slot becomes a plain-JS
  * innerHTML copy from the hidden per-option source spans
  * (`renderSelectionSlots()`), because `x-html` is banned in the CSP
  * build. `@click.outside`, `@keyup`, `@keydown`, `x-model`, and the
@@ -261,7 +265,7 @@ class CspChoicesOffline extends Component
                                                             @endif
 
                                                             @if(!$isDisabled() && !$isReadonly())
-                                                                <x-mary-icon @click="toggle(option.{{ $optionValue }})" x-show="canRemove()" name="o-x-mark" class="w-4 h-4 hover:text-error" />
+                                                                <x-mary-icon @click.stop="toggle(option.{{ $optionValue }}, true)" x-show="canRemove()" name="o-x-mark" class="w-4 h-4 hover:text-error" />
                                                             @endif
                                                         </span>
                                                     </template>

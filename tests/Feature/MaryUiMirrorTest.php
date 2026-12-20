@@ -195,7 +195,7 @@ class MaryUiMirrorTest extends TestCase
                     '<span x-text="optionLabel(option)"></span>',
                 ]],
                 ['op' => 'replace', 'line' => '<x-mary-icon @click="toggle(option.{{ $optionValue }})" x-show="!isReadonly && !isDisabled && !isSingle" name="o-x-mark" class="w-4 h-4 hover:text-error" />', 'count' => 1, 'with' => [
-                    '<x-mary-icon @click="toggle(option.{{ $optionValue }})" x-show="canRemove()" name="o-x-mark" class="w-4 h-4 hover:text-error" />',
+                    '<x-mary-icon @click.stop="toggle(option.{{ $optionValue }}, true)" x-show="canRemove()" name="o-x-mark" class="w-4 h-4 hover:text-error" />',
                 ]],
                 ['op' => 'replace', 'line' => '<span :class="(focused || !isSelectionEmpty) && \'hidden\'" class="text-base-content/40">', 'count' => 1, 'with' => [
                     '<span :class="placeholderClass()"  class="text-base-content/40">',
