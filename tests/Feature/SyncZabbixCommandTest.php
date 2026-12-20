@@ -31,6 +31,8 @@ uses(TestCase::class, RefreshDatabase::class);
 // stored nothing).
 
 beforeEach(function () {
+    // #2411: legacy suite exercises the Zabbix-enabled surface.
+    config(['features.zabbix' => true]);
     $this->seed(PermissionSeeder::class);
     Cache::flush();
     config()->set('services.zabbix.out_item_id', null);

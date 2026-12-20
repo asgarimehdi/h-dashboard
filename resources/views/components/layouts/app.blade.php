@@ -197,6 +197,10 @@
             {{-- #957: برچسب‌دار کردن نشانهٔ ناوبری. بدون `aria-label` چند
                  ناوبری روی صفحه برای صفحه‌خوان یکسان و بی‌نام می‌شوند. --}}
             <nav aria-label="منوی اصلی">
+                @php
+                    $ticketsEnabled = \App\Support\Features::ticketsEnabled();
+                    $zabbixEnabled = \App\Support\Features::zabbixEnabled();
+                @endphp
                 {{-- #1220: جفت‌رنگ آیتم فعال باید از یک خانوادهٔ توکن بیاید.
                      daisyUI برای `[aria-current="page"]` متن را با
                      `--menu-active-fg` (= `--color-neutral-content`) رنگ می‌کند،
@@ -250,7 +254,9 @@
                 </x-menu-sub>
                 @endcan
 
-                {{-- مدیریت تیکت‌ها --}}
+                {{-- مدیریت تیکت‌ها — #2411: absent in the preview edition; the
+                     shared calendar (/todo) stays available on its own. --}}
+                @if ($ticketsEnabled)
                 @canany(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'calendar'])
                 <x-menu-sub title="مدیریت تیکت‌ها" icon="o-ticket">
                     @can('create_ticket')
@@ -267,6 +273,11 @@
                     @endcan
                 </x-menu-sub>
                 @endcanany
+                @else
+                @can('calendar')
+                <x-menu-item title="تقویم" icon="o-calendar-days" link="/todo" wire:navigate />
+                @endcan
+                @endif
 
                 {{-- مدیریت سازمان --}}
                 @canany(['organization', 'kargozini', 'view_hr_dashboard', 'manage_org_chart', 'manage_personnel'])
@@ -317,8 +328,13 @@
                      کش سرور → `op-cache` (فقط local)، ابزارها (`/tools`) → `manage_users`.
                      تاریخچه: قبلاً کل گروه زیر `bw` بود، پس دارندهٔ `map` بدون `bw`
                      صفحه‌ها را پنهان می‌دید و دارندهٔ `bw` بدون `map` با ۴۰۳ روبه‌رو می‌شد. --}}
-                @canany(['map', 'bw', 'manage_zabbix', 'op-cache', 'manage_users'])
+                @php
+                    $toolsGroupVisible = ($zabbixEnabled && auth()->user()?->canAny(['map', 'bw', 'manage_zabbix']))
+                        || auth()->user()?->canAny(['op-cache', 'manage_users']);
+                @endphp
+                @if ($toolsGroupVisible)
                 <x-menu-sub title="ابزارهای مدیریتی" icon="o-wrench-screwdriver">
+                    @if ($zabbixEnabled)
                     @canany(['map', 'bw'])
                     <x-menu-item title="شبکه‌ها" icon="o-globe-alt" link="/it/networks" wire:navigate />
                     <x-menu-item title="وایرلس‌ها" icon="o-signal" link="/it/wireless" wire:navigate />
@@ -326,6 +342,7 @@
                     @can('manage_zabbix')
                     <x-menu-item title="مدیریت دستگاه‌های زبیکس" icon="o-server-stack" link="/it/zabbix-devices" wire:navigate />
                     @endcan
+                    @endif
                     {{-- `op-cache` gate: /op route only exists when app()->isLocal() (routes/web.php). --}}
                     @can('op-cache')
                     @if (app()->isLocal())
@@ -344,7 +361,7 @@
                     @endrole
                     @endcan
                 </x-menu-sub>
-                @endcanany
+                @endif
 
                 {{-- سخت‌افزار — /hardware و /maintenance هر دو پشت `manage_hardware`؛
                      قبلاً داخل گروه IT بودند و دارندگان manage_hardware بدون `bw` آن‌ها را نمی‌دیدند. --}}
@@ -364,7 +381,9 @@
                     <x-menu-item title="گزارش پرسنل" icon="o-users" link="/reports/persons" wire:navigate />
                     <x-menu-item title="گزارش وظایف" icon="o-check-circle" link="/reports/todos" wire:navigate />
                     <x-menu-item title="نقاط فاقد مرز" icon="o-no-symbol" link="/reports/map-no-boundary" wire:navigate />
+                    @if ($ticketsEnabled)
                     <x-menu-item title="گزارش تیکت‌ها" icon="o-ticket" link="/reports/tickets" wire:navigate />
+                    @endif
                     @endcan
                     @can('manage_users')
                     <x-menu-item title="گزارش فعالیت" icon="o-clock" link="/activity-log" wire:navigate />
@@ -389,12 +408,15 @@
 
                 <x-menu-separator />
 
-                {{-- راهنما و پشتیبانی --}}
+                {{-- راهنما و پشتیبانی — both entries create tickets, so hide the
+                     whole submenu when Tickets is disabled (#2411). --}}
+                @if ($ticketsEnabled)
                 <x-menu-separator />
                 <x-menu-sub title="راهنما و پشتیبانی" icon="o-question-mark-circle">
                     <x-menu-item title="گزارش خطا" icon="o-beaker" link="/tickets/new?category=bug" wire:navigate />
                     <x-menu-item title="تماس با پشتیبانی" icon="o-chat-bubble-left-right" link="/tickets/new?category=support" wire:navigate />
                 </x-menu-sub>
+                @endif
 
                 {{-- حساب کاربری --}}
                 <x-menu-item title="پروفایل من" icon="o-user-circle" link="/profile" wire:navigate />

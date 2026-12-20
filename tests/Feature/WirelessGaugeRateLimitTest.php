@@ -36,6 +36,8 @@ class WirelessGaugeRateLimitTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        // #2411: legacy suite exercises the Zabbix-enabled surface.
+        config(['features.zabbix' => true]);
         $this->seed(PermissionSeeder::class);
         $this->seedLookupTables();
         $this->seed(ZabbixDeviceSeeder::class);

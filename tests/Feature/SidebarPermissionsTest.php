@@ -70,6 +70,10 @@ class SidebarPermissionsTest extends TestCase
         parent::setUp();
         $this->seed(PermissionSeeder::class);
         $this->withoutVite();
+        // #2411: legacy permission-map contract exercises the Ticket and
+        // Zabbix surfaces too; re-enable them explicitly. Preview defaults are
+        // pinned by PreviewEditionTest.
+        config(['features.tickets' => true, 'features.zabbix' => true]);
     }
 
     /**

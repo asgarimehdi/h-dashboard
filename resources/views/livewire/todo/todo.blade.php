@@ -149,9 +149,11 @@ return new class extends Component
         $accessService = app(AccessService::class);
         $accessibleIds = $accessService->accessibleUnitIds($user);
 
+        $ticketsEnabled = \App\Support\Features::ticketsEnabled();
+
         // Build cache key from accessible IDs + date range + user context (Issue #389).
         // Issue #1290: the service owns the version and hashes the extra axis.
-        return app(CacheInvalidationServiceInterface::class)->remember('calendar', \App\Support\ScopeCacheKey::hash($accessibleIds), function () use ($accessibleIds) {
+        return app(CacheInvalidationServiceInterface::class)->remember('calendar', \App\Support\ScopeCacheKey::hash($accessibleIds), function () use ($accessibleIds, $ticketsEnabled) {
             // Base query with date range filtering for performance.
             // Null-unit contract (#838): a null-unit todo belongs to its creator —
             // listed only to the creator, never to every calendar holder.
@@ -162,20 +164,25 @@ return new class extends Component
                         ->orWhere(fn ($qq) => $qq->whereNull('unit_id')->where('user_id', $userId));
                 });
 
-            // تیکت‌ها.
+            // تیکت‌ها — #2411: bypass the ticket contribution in the preview
+            // edition; the shared todo calendar keeps working unchanged.
             // #847: `task_title` leaked a todo the viewer cannot reach. This
             // page is gated by `calendar` alone — not a ticket permission at
             // all — so it was the cheapest read in the whole chain. The scope
             // goes on the eager-load itself, so an out-of-scope task arrives as
             // `null` and the title is never emitted. A null-unit todo belongs
             // to its creator (#838 contract).
-            $taskScope = fn ($q) => $q->whereIn('unit_id', $accessibleIds)
-                ->orWhere(fn ($q) => $q->whereNull('unit_id')->where('user_id', \Illuminate\Support\Facades\Auth::id()));
+            $ticketQuery = null;
 
-            $ticketQuery = Ticket::accessible()
-                ->whereHas('task')
-                ->with(['task' => $taskScope])
-                ->open();
+            if ($ticketsEnabled) {
+                $taskScope = fn ($q) => $q->whereIn('unit_id', $accessibleIds)
+                    ->orWhere(fn ($q) => $q->whereNull('unit_id')->where('user_id', \Illuminate\Support\Facades\Auth::id()));
+
+                $ticketQuery = Ticket::accessible()
+                    ->whereHas('task')
+                    ->with(['task' => $taskScope])
+                    ->open();
+            }
 
             // Apply date range filter when available
             if ($this->calendarStart) {
@@ -188,11 +195,15 @@ return new class extends Component
                     $q->where(fn ($point) => $point->whereNull('end_at')->where('start_at', '>=', $windowStart))
                         ->orWhere('end_at', '>=', $windowStart);
                 });
-                $ticketQuery->where('created_at', '>=', $this->calendarStart);
+                if ($ticketQuery !== null) {
+                    $ticketQuery->where('created_at', '>=', $this->calendarStart);
+                }
             }
             if ($this->calendarEnd) {
                 $todoQuery->where('start_at', '<=', $this->calendarEnd);
-                $ticketQuery->where('created_at', '<=', $this->calendarEnd);
+                if ($ticketQuery !== null) {
+                    $ticketQuery->where('created_at', '<=', $this->calendarEnd);
+                }
             }
 
             // #1839: the unfiltered (or half-open) path has no date bound at
@@ -202,7 +213,9 @@ return new class extends Component
             // indexed); the windowed path is untouched.
             if (! $this->calendarStart || ! $this->calendarEnd) {
                 $todoQuery->orderBy('start_at')->take(500);
-                $ticketQuery->orderBy('created_at')->take(500);
+                if ($ticketQuery !== null) {
+                    $ticketQuery->orderBy('created_at')->take(500);
+                }
             }
 
             // وظایف
@@ -226,38 +239,41 @@ return new class extends Component
                 })->toArray();
 
             // تیکت‌ها
-            $ticketEvents = $ticketQuery
-                // #1839: only the mapped columns; `content` (TEXT up to 20000)
-                // is never read. `created_at` feeds `start`; `task_id` matches
-                // the eager load above.
-                ->select(['id', 'subject', 'ticket_code', 'status', 'priority', 'task_id', 'created_at'])
-                ->get()
-                ->map(function ($ticket) {
-                    $priorityColors = ['urgent' => '#ef4444', 'normal' => '#f59e0b', 'low' => '#6b7280'];
-                    $priorityLabels = Ticket::PRIORITY_LABELS;
+            $ticketEvents = $ticketQuery === null
+                ? []
+                : $ticketQuery
+                    // #1839: only the mapped columns; `content` (TEXT up to 20000)
+                    // is never read. `created_at` feeds `start`; `task_id` matches
+                    // the eager load above.
+                    ->select(['id', 'subject', 'ticket_code', 'status', 'priority', 'task_id', 'created_at'])
+                    ->get()
+                    ->map(function ($ticket) {
+                        $priorityColors = ['urgent' => '#ef4444', 'normal' => '#f59e0b', 'low' => '#6b7280'];
+                        $priorityLabels = Ticket::PRIORITY_LABELS;
 
-                    return [
-                        'id' => 'ticket-'.$ticket->id,
-                        'title' => '🎫 '.$ticket->subject,
-                        'start' => $ticket->created_at,
-                        'color' => $priorityColors[$ticket->priority] ?? '#f59e0b',
-                        'allDay' => false,
-                        'extendedProps' => [
-                            'type' => 'ticket',
-                            'ticket_code' => $ticket->ticket_code,
-                            'status' => $ticket->status_name,
-                            'priority' => $priorityLabels[$ticket->priority] ?? 'عادی',
-                            'task_id' => $ticket->task?->id,
-                            'task_title' => $ticket->task?->title,
-                        ],
-                    ];
-                })->toArray();
+                        return [
+                            'id' => 'ticket-'.$ticket->id,
+                            'title' => '🎫 '.$ticket->subject,
+                            'start' => $ticket->created_at,
+                            'color' => $priorityColors[$ticket->priority] ?? '#f59e0b',
+                            'allDay' => false,
+                            'extendedProps' => [
+                                'type' => 'ticket',
+                                'ticket_code' => $ticket->ticket_code,
+                                'status' => $ticket->status_name,
+                                'priority' => $priorityLabels[$ticket->priority] ?? 'عادی',
+                                'task_id' => $ticket->task?->id,
+                                'task_title' => $ticket->task?->title,
+                            ],
+                        ];
+                    })->toArray();
 
             return array_merge($todoEvents, $ticketEvents);
         }, 2, [
             'user' => $user->id,
             'start' => $this->calendarStart ?? 'all',
             'end' => $this->calendarEnd ?? 'all',
+            'tickets' => $ticketsEnabled,
         ]);
     }
 
@@ -702,6 +718,9 @@ return new class extends Component
         return in_array($todo->unit_id, $accessibleIds);
     }
 }; ?>
+@php
+    $ticketsEnabled = \App\Support\Features::ticketsEnabled();
+@endphp
 
 <div>
     <x-header title="تقویم سازمانی" separator progress-indicator>
@@ -722,6 +741,7 @@ return new class extends Component
             <div class="w-3 h-3 rounded-full bg-[#10b981]"></div>
             <span class="text-xs">وظیفه انجام شده</span>
         </div>
+        @if($ticketsEnabled)
         <div class="flex items-center gap-1.5">
             <div class="w-3 h-3 rounded-full bg-[#ef4444]"></div>
             <span class="text-xs">تیکت فوری</span>
@@ -734,6 +754,7 @@ return new class extends Component
             <div class="w-3 h-3 rounded-full bg-[#6b7280]"></div>
             <span class="text-xs">تیکت کم‌اهمیت</span>
         </div>
+        @endif
     </div>
 
     <x-card shadow>

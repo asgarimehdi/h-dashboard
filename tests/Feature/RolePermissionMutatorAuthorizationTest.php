@@ -41,6 +41,8 @@ uses(TestCase::class, RefreshDatabase::class);
 uses(InteractsWithTestSetup::class);
 
 beforeEach(function () {
+    // #2411: legacy suite exercises the Tickets-enabled surface.
+    config(['features.tickets' => true]);
     $this->seed(PermissionSeeder::class);
     $this->seedLookupTables();
 });

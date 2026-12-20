@@ -604,11 +604,13 @@ return new class extends Component
             'parent_id' => $this->parent_id,
         ];
 
+        $ticketsEnabled = \App\Support\Features::ticketsEnabled();
         if ($this->editingId) {
             // #1679: a field this actor may not write is OMITTED, not
             // overwritten with a default — `update()` then leaves the stored
             // value untouched. Same boundary as toggleTicketCapability() below.
-            if (auth()->user()->can('manage_unit_tickets')) {
+            // #2411: the ticket capability is not writable while Tickets is disabled.
+            if ($ticketsEnabled && auth()->user()->can('manage_unit_tickets')) {
                 $data['can_receive_tickets'] = (bool) $this->can_receive_tickets;
             }
         } else {
@@ -616,7 +618,8 @@ return new class extends Component
             // receiving unit, whatever the payload says (the #1246 doctrine:
             // the server ignores the payload; hiding the input is not a guard).
             $data['can_receive_tickets'] = (bool) (
-                auth()->user()->can('manage_unit_tickets')
+                $ticketsEnabled
+                && auth()->user()->can('manage_unit_tickets')
                 && $this->can_receive_tickets
             );
         }
@@ -968,20 +971,31 @@ return new class extends Component
 
     public function headers(): array
     {
-        return [
+        $headers = [
             ['key' => 'id', 'label' => '#', 'class' => 'w-1 hidden 2xl:table-cell'],
             ['key' => 'name', 'label' => 'نام', 'class' => 'w-40'],
             ['key' => 'description', 'label' => 'توضیحات', 'class' => 'w-8 hidden 2xl:table-cell'],
             ['key' => 'unit_type_name', 'label' => 'نوع واحد', 'class' => 'w-50 hidden sm:table-cell'],
             ['key' => 'region_name', 'label' => 'منطقه', 'class' => 'w-8 hidden sm:table-cell'],
             ['key' => 'parent_name', 'label' => 'واحد بالادستی', 'class' => 'w-20 hidden xl:table-cell'],
-            ['key' => 'can_receive_tickets', 'label' => 'پذیرش تیکت', 'class' => 'w-5 hidden lg:table-cell'],
-            ['key' => 'is_active', 'label' => 'وضعیت', 'class' => 'w-5 hidden lg:table-cell'],
         ];
+
+        // #2411: the ticket-capability column is absent in the preview edition.
+        if (\App\Support\Features::ticketsEnabled()) {
+            $headers[] = ['key' => 'can_receive_tickets', 'label' => 'پذیرش تیکت', 'class' => 'w-5 hidden lg:table-cell'];
+        }
+
+        $headers[] = ['key' => 'is_active', 'label' => 'وضعیت', 'class' => 'w-5 hidden lg:table-cell'];
+
+        return $headers;
     }
 
     public function toggleTicketCapability($unitId): void
     {
+        // #2411: fail closed while Tickets is disabled (Livewire update
+        // bypasses route middleware).
+        \App\Support\Features::ensureTicketsEnabled();
+
         // Issue #2288 (#2265 audit, finding 2): the page itself is gated by
         // `organization` on `/units`; revoking it must stop this write even on
         // an open tab (`/livewire/update` runs no route middleware).
@@ -1109,7 +1123,7 @@ return new class extends Component
                               @click="$wire.modal = true" />
                     <x-ui.icon-button name="حذف واحد" icon="o-trash"
                               wire:click="deleteUnit({{ $unit->id }})"
-                              wire:confirm="حذف واحد تنها وقتی انجام می‌شود که هیچ پرسنل، سخت‌افزار، وظیفه، تیکت یا حساب کاربری‌ای به آن وابسته نباشد؛ در غیر این صورت حذف رد می‌شود و دلیل آن اعلام می‌گردد. اگر قصد بازنشستگی واحد را دارید، به‌جای حذف آن را غیرفعال کنید. مطمئن هستید؟"
+                              wire:confirm="حذف واحد تنها وقتی انجام می‌شود که هیچ پرسنل، سخت‌افزار، وظیفه،{{ \App\Support\Features::ticketsEnabled() ? ' تیکت' : '' }} یا حساب کاربری‌ای به آن وابسته نباشد؛ در غیر این صورت حذف رد می‌شود و دلیل آن اعلام می‌گردد. اگر قصد بازنشستگی واحد را دارید، به‌جای حذف آن را غیرفعال کنید. مطمئن هستید؟"
                               spinner
                               class="btn-ghost btn-sm text-error" />
                 </div>
@@ -1132,7 +1146,7 @@ return new class extends Component
                 <button wire:click="setInactive({{ $unit->id }}, {{ $unit->is_active ? 'false' : 'true' }})"
                         wire:confirm="{{ $unit->is_active
                             ? 'این واحد و تمام زیرمجموعه‌های فعال آن از دید مدیران بالادستی حذف می‌شود. اطلاعات آن حفظ می‌شود و هر زمان می‌توانید دوباره آن را فعال کنید. مطمئن هستید؟'
-                            : 'این واحد دوباره در دسترس مدیران بالادستی و در مسیرهای تیکت قرار می‌گیرد. مطمئن هستید؟' }}"
+                            : 'این واحد دوباره در دسترس مدیران بالادستی'.(\App\Support\Features::ticketsEnabled() ? ' و در مسیرهای تیکت' : '').' قرار می‌گیرد. مطمئن هستید؟' }}"
                         class="btn btn-ghost btn-sm"
                         title="{{ $unit->is_active ? 'غیرفعال کردن واحد' : 'فعال کردن واحد' }}">
                     @if($unit->is_active)
@@ -1185,6 +1199,7 @@ return new class extends Component
                 </div>
             @endif
 
+            @if(\App\Support\Features::ticketsEnabled())
             <div class="col-span-2">
                 @can('manage_unit_tickets')
                     <x-toggle wire:model="can_receive_tickets" label="پذیرش تیکت"
@@ -1197,6 +1212,7 @@ return new class extends Component
                     </p>
                 @endcan
             </div>
+            @endif
 
             <div class="col-span-2 flex justify-end space-x-2">
                 <x-button type="submit" label="{{ $editingId ? 'به‌روزرسانی' : 'ذخیره' }}" icon="o-check"

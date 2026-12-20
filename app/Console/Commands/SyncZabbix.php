@@ -5,6 +5,7 @@ namespace App\Console\Commands;
 use App\Jobs\SyncZabbixJob;
 use App\Models\ZabbixSyncLog;
 use App\Services\Zabbix\ZabbixClient;
+use App\Support\Features;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Cache;
 
@@ -16,6 +17,14 @@ class SyncZabbix extends Command
 
     public function handle(ZabbixClient $zabbix): int
     {
+        // #2411: the preview edition disables Zabbix. Exit before touching the
+        // Zabbix API, cache or sync log; re-enable with FEATURE_ZABBIX=true.
+        if (! Features::zabbixEnabled()) {
+            $this->warn('Zabbix feature is disabled (FEATURE_ZABBIX=false). Skipping sync.');
+
+            return 0;
+        }
+
         $this->info('Syncing Zabbix metrics...');
 
         $outItemId = config('services.zabbix.out_item_id');

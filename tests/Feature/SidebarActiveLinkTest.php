@@ -56,6 +56,9 @@ class SidebarActiveLinkTest extends TestCase
         parent::setUp();
         $this->seed(PermissionSeeder::class);
         $this->withoutVite();
+        // #2411: full sidebar contract incl. Tickets/Zabbix; preview absence is
+        // asserted in PreviewEditionTest.
+        config(['features.tickets' => true, 'features.zabbix' => true]);
 
         // `manage_diseases` گروه بیماری‌ها و `admin` آیتم بک‌آپ را رندر می‌کند؛
         // بدون این دو، تست drift آن لینک‌ها را در DOM نمی‌بیند.

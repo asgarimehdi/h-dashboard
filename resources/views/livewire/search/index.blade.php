@@ -88,7 +88,8 @@ return new class extends Component
         // role_or_permission middleware is NOT re-applied on
         // POST /livewire/update (#892), so updatedQuery()/search() stays
         // reachable from an already-serialized snapshot without this check.
-        $canViewTickets = $user->canAny(['view_assigned_tickets', 'view_all_tickets']);
+        $canViewTickets = \App\Support\Features::ticketsEnabled()
+            && $user->canAny(['view_assigned_tickets', 'view_all_tickets']);
         $canViewUsers = $user->can('manage_users');
         // #2337: units and todos branches must match the route gates of their
         // destination pages (`organization`, `calendar`), or non-holders see
@@ -263,6 +264,9 @@ return new class extends Component
         return '/monitoring?search='.rawurlencode((string) ($ticket['ticket_code'] ?? ''));
     }
 }; ?>
+@php
+    $ticketsEnabled = \App\Support\Features::ticketsEnabled();
+@endphp
 
 <div dir="rtl">
     <x-header title="جستجوی کلی" separator progress-indicator>
@@ -291,7 +295,8 @@ return new class extends Component
                     {{ $totalCount }} نتیجه یافت شد
                 </div>
 
-                {{-- تیکت‌ها --}}
+                {{-- تیکت‌ها — #2411: hidden with Tickets --}}
+                @if($ticketsEnabled)
                 @canany(['view_assigned_tickets', 'view_all_tickets'])
                 @if(count($results['tickets']))
                     <div class="mb-6">
@@ -324,6 +329,7 @@ return new class extends Component
                     </div>
                 @endif
                 @endcanany
+                @endif
 
                 {{-- کاربران --}}
                 @can('manage_users')
@@ -420,7 +426,7 @@ return new class extends Component
         @else
             <div class="text-center py-12">
                 <x-icon name="o-magnifying-glass-circle" class="w-16 h-16 mx-auto text-base-content/20 mb-4" />
-                <p class="text-lg text-base-content/50">جستجو در تیکت‌ها، کاربران، واحدها و کارهای روزانه</p>
+                <p class="text-lg text-base-content/50">{{ $ticketsEnabled ? 'جستجو در تیکت‌ها، کاربران، واحدها و کارهای روزانه' : 'جستجو در کاربران، واحدها و کارهای روزانه' }}</p>
                 <p class="text-sm text-base-content/30 mt-2">حداقل ۲ کاراکتر تایپ کنید</p>
             </div>
         @endif

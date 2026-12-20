@@ -415,8 +415,9 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
         });
     });
 
-    // Zabbix / Traffic API routes — ability:traffic:read (Issue #690)
-    Route::middleware(['ability:traffic:read', 'role_or_permission:map|bw'])->group(function () {
+    // Zabbix / Traffic API routes — ability:traffic:read (Issue #690).
+    // #2411: both endpoints are absent in the preview edition (404).
+    Route::middleware(['feature:zabbix', 'ability:traffic:read', 'role_or_permission:map|bw'])->group(function () {
         Route::get('/zabbix/traffic', [TrafficController::class, 'index']);
         Route::get('/zabbix/multi-latest', [MultiLatestValueController::class, 'index']);
     });
@@ -468,7 +469,7 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
     // binding, and neither route would ever reach its handler. `assignees` has
     // an extra segment and does not collide. The write verbs on `/tickets/{ticket}`
     // are unaffected because they match different methods than the read GET.
-    Route::middleware('abilities:tickets:write')->group(function () {
+    Route::middleware(['feature:tickets', 'abilities:tickets:write'])->group(function () {
         Route::get('/tickets/target-units', [TicketController::class, 'targetUnits'])
             ->middleware('permission:create_ticket');
         Route::get('/tickets/meta', [TicketController::class, 'meta'])
@@ -522,7 +523,7 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
     // Only the redundant read ability came off. Every `permission:*` gate stays
     // exactly where it was, so no write becomes newly permitted — and each
     // handler is `UnitScopedRequest`-based and re-checks the unit itself.
-    Route::middleware('ability:tickets:read')->group(function () {
+    Route::middleware(['feature:tickets', 'ability:tickets:read'])->group(function () {
         Route::get('/tickets', [TicketController::class, 'index'])
             ->middleware('role_or_permission:view_assigned_tickets|view_all_tickets');
         Route::get('/tickets/{ticket}', [TicketController::class, 'show'])
@@ -539,7 +540,7 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
     });
 
     // Ticket Comments — reads: ability:tickets:read (Issue #690)
-    Route::middleware('ability:tickets:read')->group(function () {
+    Route::middleware(['feature:tickets', 'ability:tickets:read'])->group(function () {
         Route::get('/tickets/{ticket}/comments', [TicketCommentController::class, 'index'])
             ->middleware('role_or_permission:view_assigned_tickets|view_all_tickets')
             ->where('ticket', '[0-9]{1,18}');
@@ -558,7 +559,7 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
     // destroy accept `create_ticket|manage_unit_tickets` because the author
     // rule lives in the controller (#2246) and #1867's manage-only holders
     // must keep their access.
-    Route::middleware('abilities:tickets:write')->group(function () {
+    Route::middleware(['feature:tickets', 'abilities:tickets:write'])->group(function () {
         Route::post('/tickets/{ticket}/comments', [TicketCommentController::class, 'store'])
             ->middleware('permission:create_ticket')
             ->where('ticket', '[0-9]{1,18}');
@@ -581,10 +582,13 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
     });
 
     // Report API routes — ability:reports:read (Issue #690)
+    Route::middleware(['feature:tickets', 'ability:reports:read', 'role_or_permission:manage_personnel'])->group(function () {
+        Route::get('/reports/tickets', [ReportController::class, 'tickets']);
+    });
+
     Route::middleware(['ability:reports:read', 'role_or_permission:manage_personnel'])->group(function () {
         Route::get('/reports/units', [ReportController::class, 'units']);
         Route::get('/reports/todos', [ReportController::class, 'todos']);
-        Route::get('/reports/tickets', [ReportController::class, 'tickets']);
     });
 
     // Person API routes — ability:persons:read (Issue #690)
@@ -681,6 +685,14 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
     //
     // #1743: this group is no longer a uniform gate — the two DATA endpoints
     // also require the permission that already guards the same data elsewhere.
+    // #2411: the ticket layer is absent in the preview edition (404 before
+    // the ability/role gates so a disabled module fails closed uniformly).
+    Route::prefix('gis')->middleware(['feature:tickets', 'ability:gis:read', 'role_or_permission:map|bw'])->group(function () {
+        Route::get('/tickets', [GisController::class, 'tickets'])
+            ->middleware('role_or_permission:view_assigned_tickets|view_all_tickets')
+            ->name('api.gis.tickets');
+    });
+
     Route::prefix('gis')->middleware(['ability:gis:read', 'role_or_permission:map|bw'])->group(function () {
         Route::get('/units', [GisController::class, 'units'])->name('api.gis.units');
 
@@ -691,9 +703,6 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
         Route::get('/hardware', [GisController::class, 'hardware'])
             ->middleware('role_or_permission:manage_hardware')
             ->name('api.gis.hardware');
-        Route::get('/tickets', [GisController::class, 'tickets'])
-            ->middleware('role_or_permission:view_assigned_tickets|view_all_tickets')
-            ->name('api.gis.tickets');
         Route::get('/stats', [GisController::class, 'stats'])->name('api.gis.stats');
         Route::get('/clusters', [GisController::class, 'clusters'])->name('api.gis.clusters');
 

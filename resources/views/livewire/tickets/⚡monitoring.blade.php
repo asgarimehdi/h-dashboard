@@ -66,6 +66,7 @@ new class extends Component
     // on the full page load, never on `/livewire/update`, so it is re-checked here.
     public function boot(): void
     {
+        \App\Support\Features::ensureTicketsEnabled();
         $this->authorize('view_all_tickets');
     }
 

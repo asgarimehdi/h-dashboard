@@ -20,6 +20,8 @@ covers(TicketComment::class);
 uses(TestCase::class, RefreshDatabase::class, InteractsWithTestSetup::class);
 
 beforeEach(function () {
+    // #2411: legacy suite exercises the Tickets-enabled surface.
+    config(['features.tickets' => true]);
     $this->seed(PermissionSeeder::class);
 
     // The seeder only creates permissions; the admin ROLE is created on demand

@@ -19,6 +19,7 @@ return new class extends Component {
     // `/livewire/update`; mirror it with canAny here.
     public function boot(): void
     {
+        \App\Support\Features::ensureZabbixEnabled();
         abort_unless(auth()->user()?->canAny(['map', 'bw']), 403);
     }
 

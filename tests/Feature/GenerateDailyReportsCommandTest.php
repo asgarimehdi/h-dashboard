@@ -48,6 +48,8 @@ class GenerateDailyReportsCommandTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        // #2411: legacy suite exercises the enabled modules.
+        config(['features.tickets' => true]);
 
         DB::listen(fn ($query) => $this->statements[] = $query->sql);
     }

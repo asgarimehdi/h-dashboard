@@ -5,6 +5,7 @@ namespace App\Jobs;
 use App\Models\ZabbixSyncLog;
 use App\Services\Zabbix\ZabbixClient;
 use App\Services\Zabbix\ZabbixResult;
+use App\Support\Features;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -32,6 +33,12 @@ class SyncZabbixJob implements ShouldQueue
 
     public function handle(ZabbixClient $zabbix): void
     {
+        // #2411: Zabbix is absent from the preview edition — never poll or
+        // record sync rows while disabled. Re-enable with FEATURE_ZABBIX=true.
+        if (! Features::zabbixEnabled()) {
+            return;
+        }
+
         $outItemId = config('services.zabbix.out_item_id');
         $inItemId = config('services.zabbix.in_item_id');
 

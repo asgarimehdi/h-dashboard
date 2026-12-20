@@ -40,6 +40,7 @@ new class extends Component
      */
     public function boot(): void
     {
+        \App\Support\Features::ensureTicketsEnabled();
         $this->authorize('view_assigned_tickets');
     }
 

@@ -17,23 +17,27 @@
         </h4>
         <div class="grid grid-cols-2 gap-2 text-sm">
             <span class="badge badge-outline">manage_hardware</span> <span class="text-base-content/70">شناسنامه سخت‌افزار و زمان‌بندی تعمیرات (CRUD + AI)</span>
-            <span class="badge badge-outline">manage_zabbix</span> <span class="text-base-content/70">مدیریت دستگاه‌های مانیتورینگ زبیکس</span>
+            @if(\App\Support\Features::zabbixEnabled())
+            <span class="badge badge-outline">manage_zabbix</span> <span class="text-base-content/70">مدیریت دستگاه‌های مانیتورینگ زیبکس</span>
+            @endif
             <span class="badge badge-outline">map</span> <span class="text-base-content/70">نقشه‌ها و داشبورد GIS</span>
-            <span class="badge badge-outline">bw</span> <span class="text-base-content/70">آنالیز شبکه (صفحات شبکه‌ها و وایرلس‌ها)</span>
+            <span class="badge badge-outline">bw</span> <span class="text-base-content/70">{{ \App\Support\Features::zabbixEnabled() ? 'آنالیز شبکه (صفحات شبکه‌ها و وایرلس‌ها)' : 'آنالیز شبکه' }}</span>
             <span class="badge badge-outline">op-cache</span> <span class="text-base-content/70">دسترسی به کش سرور (فقط خارج از production)</span>
         </div>
     </div>
 
     <div class="border-t border-base-200 pt-6">
         <h4 class="font-bold text-base mb-3 flex items-center gap-2">
-            <x-icon name="o-ticket" class="w-5 h-5 text-warning" />
-            تیکتینگ و وظایف
+            <x-icon name="{{ \App\Support\Features::ticketsEnabled() ? 'o-ticket' : 'o-calendar' }}" class="w-5 h-5 text-warning" />
+            {{ \App\Support\Features::ticketsEnabled() ? 'تیکتینگ و وظایف' : 'وظایف و تقویم' }}
         </h4>
         <div class="grid grid-cols-2 gap-2 text-sm">
+            @if(\App\Support\Features::ticketsEnabled())
             <span class="badge badge-outline">create_ticket</span> <span class="text-base-content/70">ثبت تیکت جدید</span>
             <span class="badge badge-outline">view_assigned_tickets</span> <span class="text-base-content/70">مشاهده تیکت‌های ارجاع‌شده به خود</span>
             <span class="badge badge-outline">view_all_tickets</span> <span class="text-base-content/70">مانیتورینگ کل تیکت‌ها</span>
             <span class="badge badge-outline">manage_unit_tickets</span> <span class="text-base-content/70">مدیریت و ارجاع تیکت‌های واحد</span>
+            @endif
             <span class="badge badge-outline">calendar</span> <span class="text-base-content/70">تقویم کارها (وظایف)</span>
         </div>
     </div>

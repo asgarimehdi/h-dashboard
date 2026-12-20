@@ -34,7 +34,9 @@
                 <tr><td class="font-mono">depth</td><td>خیر</td><td>سطح؛ اگر بیاید باید با تعداد بخش‌های مسیر یکی باشد</td></tr>
                 <tr><td class="font-mono">status</td><td>خیر</td><td>فعال / غیرفعال</td></tr>
                 <tr><td class="font-mono">is_active</td><td>خیر</td><td>true/false یا ۱/۰ (بر status اولویت دارد)</td></tr>
+                @if(\App\Support\Features::ticketsEnabled())
                 <tr><td class="font-mono">can_receive_tickets</td><td>خیر</td><td>true/false — پذیرش تیکت</td></tr>
+                @endif
                 <tr><td class="font-mono">description</td><td>خیر</td><td>توضیحات (حداکثر ۲۰٬۰۰۰ کاراکتر)</td></tr>
                 <tr><td class="font-mono">lat / lng</td><td>خیر</td><td>مختصات جغرافیایی</td></tr>
                 <tr><td class="font-mono">id</td><td>خیر</td><td>نادیده گرفته می‌شود؛ شناسه سیستمی از فایل پذیرفته نمی‌شود</td></tr>

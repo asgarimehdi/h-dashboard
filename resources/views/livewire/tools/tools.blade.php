@@ -27,6 +27,7 @@ return new class extends Component
     public function mount(): void
     {
         $this->authorize('manage_users');
+        $ticketsEnabled = \App\Support\Features::ticketsEnabled();
         $accessibleIds = app(\App\Services\AccessService::class)->accessibleUnitIds();
         $userIds = User::query()
             ->withTrashed()
@@ -45,30 +46,39 @@ return new class extends Component
         // Async window, accepted with the 1-minute bound: the purge jobs run
         // after the bump + re-read, so the pre-job counts stay cached until
         // the TTL lapses.
-        $this->stats = app(\App\Services\CacheInvalidationServiceInterface::class)->remember('tools_stats', \App\Support\ScopeCacheKey::hash($accessibleIds), function () use ($accessibleIds, $userIds) {
+        $this->stats = app(\App\Services\CacheInvalidationServiceInterface::class)->remember('tools_stats', \App\Support\ScopeCacheKey::hash($accessibleIds), function () use ($accessibleIds, $userIds, $ticketsEnabled) {
             return [
                 // Issue #929: archived tickets stay `completed`, so they are
                 // excluded here by `whereNull('archived_at')`, not by status.
-                'old_tickets' => Ticket::whereIn('unit_id', $accessibleIds)
-                    ->where('status', 'completed')
-                    ->whereNull('archived_at')
-                    ->where('completed_at', '<', now()->subDays(30))
-                    ->count(),
+                // #2411: ticket stats are bypassed in the preview edition.
+                'old_tickets' => $ticketsEnabled
+                    ? Ticket::whereIn('unit_id', $accessibleIds)
+                        ->where('status', 'completed')
+                        ->whereNull('archived_at')
+                        ->where('completed_at', '<', now()->subDays(30))
+                        ->count()
+                    : 0,
                 'old_activities' => ActivityLog::whereIn('user_id', $userIds)
                     ->where('created_at', '<', now()->subDays(90))
                     ->count(),
                 'old_notifications' => Notification::whereIn('user_id', $userIds)
                     ->where('created_at', '<', now()->subDays(7))
                     ->count(),
-                'total_tickets' => Ticket::whereIn('unit_id', $accessibleIds)->count(),
+                'total_tickets' => $ticketsEnabled
+                    ? Ticket::whereIn('unit_id', $accessibleIds)->count()
+                    : 0,
                 'total_activities' => ActivityLog::whereIn('user_id', $userIds)->count(),
                 'total_notifications' => Notification::whereIn('user_id', $userIds)->count(),
             ];
-        }, 1, ['units' => \App\Support\ScopeCacheKey::hash($accessibleIds), 'users' => \App\Support\ScopeCacheKey::hash($userIds)]);
+        }, 1, ['units' => \App\Support\ScopeCacheKey::hash($accessibleIds), 'users' => \App\Support\ScopeCacheKey::hash($userIds), 'tickets' => $ticketsEnabled]);
     }
 
     public function archiveTickets(): void
     {
+        // #2411: fail closed when Tickets is disabled (Livewire update
+        // bypasses route middleware).
+        \App\Support\Features::ensureTicketsEnabled();
+
         // Issue #892: the route gate (`role_or_permission:manage_users`) does
         // not run on `/livewire/update`, so this mutator re-checks the same
         // permission mount() uses. It must come FIRST — the org-wide update
@@ -155,6 +165,9 @@ return new class extends Component
     }
 };
 ?>
+@php
+    $ticketsEnabled = \App\Support\Features::ticketsEnabled();
+@endphp
 
 <div>
     <x-header title="🔧 ابزارهای مدیریتی" separator progress-indicator>
@@ -168,14 +181,17 @@ return new class extends Component
 
     {{-- آمار --}}
     <div class="grid grid-cols-2 md:grid-cols-3 gap-4 mb-6">
+        @if($ticketsEnabled)
         <x-stat title="تیکت‌های تکمیل شده قدیمی (۳۰+ روز)" value="{{ $stats['old_tickets'] }}" icon="o-archive-box" color="text-warning" />
+        @endif
         <x-stat title="لاگ‌های قدیمی (۹۰+ روز)" value="{{ $stats['old_activities'] }}" icon="o-document-text" color="text-info" />
         <x-stat title="اعلان‌های قدیمی (۷+ روز)" value="{{ $stats['old_notifications'] }}" icon="o-bell" color="text-primary" />
     </div>
 
     {{-- ابزارها --}}
-    <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
-        {{-- آرشیو تیکت‌ها --}}
+    <div class="grid grid-cols-1 {{ $ticketsEnabled ? 'md:grid-cols-3' : 'md:grid-cols-2' }} gap-4">
+        {{-- آرشیو تیکت‌ها — #2411: hidden with Tickets --}}
+        @if($ticketsEnabled)
         <x-card shadow>
             <div class="card-body">
                 <h2 class="card-title text-sm">📦 آرشیو تیکت‌ها</h2>
@@ -186,6 +202,7 @@ return new class extends Component
                 </x-form>
             </div>
         </x-card>
+        @endif
 
         {{-- پاک‌سازی لاگ‌ها --}}
         <x-card shadow>

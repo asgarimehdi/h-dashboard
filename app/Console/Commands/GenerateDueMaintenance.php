@@ -4,6 +4,7 @@ namespace App\Console\Commands;
 
 use App\Models\MaintenanceSchedule;
 use App\Models\Ticket;
+use App\Support\Features;
 use Illuminate\Console\Command;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -17,6 +18,15 @@ class GenerateDueMaintenance extends Command
 
     public function handle(): int
     {
+        // #2411: maintenance generates Tickets, and the preview edition has no
+        // Ticket feature. Leave schedules and data untouched (do not advance
+        // next_due_at) and exit cleanly; re-enable with FEATURE_TICKETS=true.
+        if (! Features::ticketsEnabled()) {
+            $this->warn('Tickets feature is disabled (FEATURE_TICKETS=false). Skipping maintenance ticket generation.');
+
+            return 0;
+        }
+
         $dryRun = (bool) $this->option('dry-run');
 
         $dueWhere = function ($q) {

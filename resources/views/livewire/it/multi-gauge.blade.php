@@ -24,6 +24,7 @@ return new class extends Component {
         string $frequencyUnit = 'MHz',
         string $responseTimeUnit = 'ms'
     ): void {
+        \App\Support\Features::ensureZabbixEnabled();
         $this->signalItemId = $signalItemId;
         $this->frequencyItemId = $frequencyItemId;
         $this->responseTimeItemId = $responseTimeItemId;

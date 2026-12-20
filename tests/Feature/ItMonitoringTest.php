@@ -16,6 +16,8 @@ covers(ZabbixService::class);
 uses(TestCase::class, RefreshDatabase::class);
 
 beforeEach(function () {
+    // #2411: legacy suite exercises the Zabbix-enabled surface.
+    config(['features.zabbix' => true]);
     $this->seed(PermissionSeeder::class);
     $this->unit = Unit::create(['name' => 'واحد تست']);
     $this->user = User::factory()->create();
