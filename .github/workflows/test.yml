@@ -2,7 +2,7 @@ name: Tests
 
 on:
   pull_request:
-    branches: [main, beta, test]
+    branches: [main, beta, test, preview]
   # #2341 F1: merged beta must be verified even when no PR is open. A merge
   # combination of two independently green PRs (or a newly published advisory)
   # otherwise sits undetected until the next PR or a manual dispatch. The job
