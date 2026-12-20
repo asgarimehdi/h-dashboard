@@ -19,6 +19,13 @@ Health Dashboard is a Laravel application for managing hospital/healthcare cente
 - HR dashboard with org charts and analytics
 - Bilingual UI (RTL Persian/English)
 
+> **Presentation edition (`preview` branch):** Tickets and Zabbix are disabled
+> by default via `FEATURE_TICKETS=false` and `FEATURE_ZABBIX=false`. Every web,
+> API and Livewire path of a disabled module returns 404, and its menu/help/
+> widget entries and scheduled jobs are absent; code, tables and permissions
+> stay intact. Set a flag to `true` and run `php artisan config:clear` to
+> re-enable it — see `install-guid.md` §6.
+
 ### Tech Stack
 
 | Component | Technology |
