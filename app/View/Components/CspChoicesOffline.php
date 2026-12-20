@@ -24,7 +24,9 @@ use Illuminate\View\Component;
  * evaluates to `undefined`); the options array rides in an inert
  * JSON block (a data attribute truncates, see the tree-picker
  * lesson); the `||`/`&&` class and required expressions become
- * method calls; and the `x-html` selection slot becomes a plain-JS
+ * method calls; the selected-chip label `option?.{{ $optionLabel }}` becomes
+ * `optionLabel(option)` because the CSP expression parser rejects optional
+ * chaining (#2408); and the `x-html` selection slot becomes a plain-JS
  * innerHTML copy from the hidden per-option source spans
  * (`renderSelectionSlots()`), because `x-html` is banned in the CSP
  * build. `@click.outside`, `@keyup`, `@keydown`, `x-model`, and the
@@ -255,7 +257,7 @@ class CspChoicesOffline extends Component
                                                             @if($selection)
                                                                 <span data-selection-slot :data-option-value="option.{{ $optionValue }}"></span>
                                                             @else
-                                                                <span x-text="option?.{{ $optionLabel }}"></span>
+                                                                <span x-text="optionLabel(option)"></span>
                                                             @endif
 
                                                             @if(!$isDisabled() && !$isReadonly())

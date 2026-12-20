@@ -166,6 +166,7 @@ class MaryUiMirrorTest extends TestCase
                 'canRemove',
                 'placeholderClass',
                 'searchRequired',
+                'optionLabel',
             ],
             'ops' => [
                 ['op' => 'replace', 'line' => '<div x-data="{ focused: false, selection: @entangle($attributes->wire(\'model\')) }">', 'count' => 1, 'with' => [
@@ -189,6 +190,9 @@ class MaryUiMirrorTest extends TestCase
                 ]],
                 ['op' => 'replace', 'line' => '/^<span x-html=/', 'count' => 1, 'with' => [
                     '<span data-selection-slot :data-option-value="option.{{ $optionValue }}"></span>',
+                ]],
+                ['op' => 'replace', 'line' => '<span x-text="option?.{{ $optionLabel }}"></span>', 'count' => 1, 'with' => [
+                    '<span x-text="optionLabel(option)"></span>',
                 ]],
                 ['op' => 'replace', 'line' => '<x-mary-icon @click="toggle(option.{{ $optionValue }})" x-show="!isReadonly && !isDisabled && !isSingle" name="o-x-mark" class="w-4 h-4 hover:text-error" />', 'count' => 1, 'with' => [
                     '<x-mary-icon @click="toggle(option.{{ $optionValue }})" x-show="canRemove()" name="o-x-mark" class="w-4 h-4 hover:text-error" />',

@@ -415,6 +415,18 @@ export function registerMaryComponents(Alpine) {
       return this.$el.dataset.optionLabel || 'label';
     },
 
+    /** @param {any} option */
+    optionLabel(option) {
+      if (!option) return '';
+      const label = option[this.optionLabelKey()];
+      return label == null ? '' : String(label);
+    },
+
+    // The selected chip label is rendered through `x-text="optionLabel(option)"`.
+    // The old `option?.label` expression used optional chaining, which Livewire's
+    // CSP-safe Alpine parser tokenises as `?` + `.` and rejects, leaving only the
+    // remove icon in the chip (#2408). Keep the expression a bare method call.
+
     selectAll() {
       this.selection = this.options.map((i) => i[this.optionValueKey()]);
       this.dispatchChangeEvent({ value: this.selection });

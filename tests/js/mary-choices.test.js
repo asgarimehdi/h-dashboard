@@ -47,6 +47,58 @@ describe('maryChoices single selection', () => {
   });
 });
 
+describe('maryChoices selected label rendering (#2408)', () => {
+  it('resolves the visible label for the server-rendered option-label key', () => {
+    const options = [
+      { id: 1, name: 'admin', label: 'مدیر سامانه' },
+      { id: 2, name: 'operator', label: 'اپراتور' },
+    ];
+    const choices = makeChoices({ options, selection: [1, 2] });
+    choices.$el.dataset.optionLabel = 'label';
+
+    expect(choices.selectedOptions.map((o) => choices.optionLabel(o))).toEqual(['مدیر سامانه', 'اپراتور']);
+  });
+
+  it('uses the configured option-label key for permission name options', () => {
+    const options = [
+      { id: 1, name: 'manage_users', label: 'مدیریت کاربران' },
+      { id: 2, name: 'manage_roles', label: 'مدیریت نقش‌ها' },
+    ];
+    const choices = makeChoices({ options, selection: ['manage_roles'] });
+    choices.$el.dataset.optionValue = 'name';
+    choices.$el.dataset.optionLabel = 'label';
+
+    expect(choices.selectedOptions.map((o) => choices.optionLabel(o))).toEqual(['مدیریت نقش‌ها']);
+  });
+
+  it('renders an empty label instead of throwing for an unresolved selection', () => {
+    const choices = makeChoices({ options: [{ id: 1, label: 'A' }], selection: [1, 3] });
+
+    expect(choices.optionLabel(undefined)).toBe('');
+    expect(choices.optionLabel({ id: 2 })).toBe('');
+  });
+
+  it('shows the label immediately after adding and keeps other labels after removing', () => {
+    const options = [
+      { id: 1, label: 'نقش یک' },
+      { id: 2, label: 'نقش دو' },
+      { id: 3, label: 'نقش سه' },
+    ];
+    const choices = makeChoices({ options, selection: [1, 2] });
+    choices.$refs = {
+      searchInput: { focus: () => {}, dispatchEvent: () => {} },
+    };
+
+    choices.toggle(3);
+    expect(choices.selection).toEqual([1, 2, 3]);
+    expect(choices.selectedOptions.map((o) => choices.optionLabel(o))).toEqual(['نقش یک', 'نقش دو', 'نقش سه']);
+
+    choices.toggle(2);
+    expect(choices.selection).toEqual([1, 3]);
+    expect(choices.selectedOptions.map((o) => choices.optionLabel(o))).toEqual(['نقش یک', 'نقش سه']);
+  });
+});
+
 describe('maryChoices multi selection', () => {
   it('maps each selected value to its option, keeping order', () => {
     const options = [
