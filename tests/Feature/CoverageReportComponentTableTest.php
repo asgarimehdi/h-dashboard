@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use FilesystemIterator;
+use Illuminate\Support\Facades\File;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use Tests\TestCase;
@@ -501,10 +502,41 @@ class CoverageReportComponentTableTest extends TestCase
 
         $this->assertSame($expected, $listedNames, 'the no-behavioural-test list drifted from the JSON');
 
-        $this->assertNotEmpty(
-            $expected,
-            'nothing is zero-behavioural anymore: keep the warning (it proves smoke-only is visible)'
+        // #2411 added the last missing behavioural tests, so this repository
+        // now has zero smoke-only components. Prove the warning list still
+        // surfaces one with a synthetic fixture, so an empty list cannot hide
+        // a broken smoke-only report path.
+        $fixture = storage_path('framework/testing/livewire-smoke-fixture-'.getmypid());
+        File::deleteDirectory($fixture);
+        File::ensureDirectoryExists($fixture.'/resources/views/livewire/demo');
+        File::put(
+            $fixture.'/resources/views/livewire/demo/smoke.blade.php',
+            "<?php\n\nuse Livewire\\Component;\n\nreturn new class extends Component {\n    public function mount(): void {}\n};\n?>\n<div>smoke</div>\n"
         );
+        File::ensureDirectoryExists($fixture.'/tests/Feature');
+        File::put(
+            $fixture.'/tests/Feature/SmokeDemoTest.php',
+            "<?php\n\nnamespace Tests\\Feature;\n\nuse Livewire\\Livewire;\nuse Tests\\TestCase;\n\nclass SmokeDemoTest extends TestCase\n{\n    public function test_smoke_only(): void\n    {\n        Livewire::test('demo.smoke')->assertStatus(200);\n    }\n}\n"
+        );
+
+        try {
+            require_once base_path('scripts/livewire-coverage.php');
+
+            $text = lc_render_text(lc_analyze($fixture));
+
+            $this->assertStringContainsString(
+                'Components with no behavioural test: 1 of 1',
+                $text,
+                'the smoke-only counter disappeared from the report'
+            );
+            $this->assertStringContainsString(
+                '  - demo.smoke (1 public methods; 1 attributed references, 0 behavioural)',
+                $text,
+                'a smoke-only component is no longer listed under the warning'
+            );
+        } finally {
+            File::deleteDirectory($fixture);
+        }
     }
 
     /**

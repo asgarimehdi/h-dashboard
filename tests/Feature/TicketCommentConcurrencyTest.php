@@ -38,6 +38,13 @@ class TicketCommentConcurrencyTest extends TestCase
     /** @var array<int, string> */
     protected $connectionsToTransact = [];
 
+    protected function setUp(): void
+    {
+        parent::setUp();
+        // #2411: legacy suite exercises the Tickets-enabled surface.
+        config(['features.tickets' => true]);
+    }
+
     /**
      * @return array{
      *   user: User,

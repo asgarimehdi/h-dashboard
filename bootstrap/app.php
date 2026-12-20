@@ -1,12 +1,12 @@
 <?php
 
 use App\Http\Controllers\ReadinessController;
+use App\Http\Middleware\EnsureFeatureEnabled;
 use App\Http\Middleware\NoStoreApiResponses;
 use App\Http\Middleware\NoStoreAuthenticatedResponses;
 use App\Http\Middleware\RequestId;
 use App\Http\Middleware\SafeSubstituteBindings;
 use App\Http\Middleware\SecurityHeaders;
-use App\Http\Middleware\EnsureFeatureEnabled;
 use App\Http\Middleware\ValidateSessionEpoch;
 use App\Http\Middleware\ValidateUnitContext;
 use App\Jobs\SyncZabbixJob;

@@ -29,6 +29,8 @@ class DashboardPriorityBucketsTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        // #2411: legacy suite exercises the Tickets-enabled surface.
+        config(['features.tickets' => true]);
         $this->seed(PermissionSeeder::class);
         $this->seedLookupTables();
     }

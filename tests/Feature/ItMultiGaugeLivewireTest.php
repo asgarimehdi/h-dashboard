@@ -14,8 +14,8 @@ class ItMultiGaugeLivewireTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-    // #2411: legacy suite exercises the Zabbix-enabled surface.
-    config(['features.zabbix' => true]);
+        // #2411: legacy suite exercises the Zabbix-enabled surface.
+        config(['features.zabbix' => true]);
         $this->seed(PermissionSeeder::class);
     }
 
@@ -168,6 +168,17 @@ class ItMultiGaugeLivewireTest extends TestCase
             ->assertStatus(200)
             ->assertSet('min', 0.0)
             ->assertSet('max', 0.0);
+    }
+
+    public function test_mount_is_not_found_when_zabbix_is_disabled(): void
+    {
+        config(['features.zabbix' => false]);
+
+        Livewire::test('it.multi-gauge', [
+            'signalItemId' => 'signal.item.1',
+            'frequencyItemId' => 'freq.item.1',
+            'responseTimeItemId' => 'rt.item.1',
+        ])->assertNotFound();
     }
 
     public function test_missing_optional_props_default(): void
