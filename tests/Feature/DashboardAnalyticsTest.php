@@ -174,7 +174,15 @@ class DashboardAnalyticsTest extends TestCase
     public function test_user_without_hr_permission_receives_no_hr_payload_at_all(): void
     {
         $unit = Unit::factory()->create(['name' => 'ستاد']);
+        // Same scope, two permission levels: warm the HR cache as a holder
+        // first, so a permission-blind cache would hand the aggregates to the
+        // non-holder below.
+        $hrHolder = $this->memberOf($unit, ['view_hr_dashboard']);
         $user = $this->memberOf($unit);
+
+        $this->actingAs($hrHolder);
+        Session::put('current_unit_id', $unit->id);
+        Livewire::test('dashboard')->assertOk();
 
         $this->actingAs($user);
         Session::put('current_unit_id', $unit->id);
@@ -299,6 +307,30 @@ class DashboardAnalyticsTest extends TestCase
         $this->assertStringContainsString('در محدوده دسترسی شما پرسنلی ثبت نشده است', $html);
         $this->assertStringNotContainsString('dashboardHrStatusChart', $html);
         $this->assertStringContainsString('dashboardOrgTypeChart', $html);
+    }
+
+    public function test_chart_payload_carries_no_person_identifiers(): void
+    {
+        $unit = Unit::factory()->create(['name' => 'ستاد']);
+        $user = $this->memberOf($unit, ['view_hr_dashboard']);
+
+        Person::factory()->create([
+            'n_code' => '9988776655',
+            'f_name' => 'نام‌یکتا',
+            'l_name' => 'خانوادگی',
+            'u_id' => $unit->id,
+        ]);
+
+        $this->actingAs($user);
+        Session::put('current_unit_id', $unit->id);
+
+        $html = Livewire::test('dashboard')->assertOk()->html();
+        $json = json_encode($this->analyticsPayload($html), JSON_UNESCAPED_UNICODE);
+
+        foreach (['9988776655', 'نام‌یکتا', 'خانوادگی'] as $identifier) {
+            $this->assertStringNotContainsString($identifier, (string) $json);
+            $this->assertStringNotContainsString($identifier, $html);
+        }
     }
 
     public function test_analytics_add_no_ticket_or_zabbix_query(): void

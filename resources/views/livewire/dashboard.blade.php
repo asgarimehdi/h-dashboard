@@ -64,6 +64,15 @@ return new class extends Component
 
     public bool $emptyScope = false;
 
+    /**
+     * Organization-structure counts for the main dashboard (#2417): units by
+     * real `UnitType` name plus the active/inactive split. Unit-level aggregate
+     * only — no personnel data — so it ships in the snapshot for every user.
+     *
+     * @var array<string, mixed>
+     */
+    public array $orgStructure = [];
+
     public function mount(): void
     {
         $settings = auth()->user()->settings ?? [];
@@ -263,6 +272,40 @@ return new class extends Component
         $this->lowTickets = $details['lowTickets'];
         $this->overdueTickets = $details['overdueTickets'];
         $this->avgResolutionDays = $details['avgResolutionDays'];
+
+        // Organization structure (#2417). Computed here with the scope already
+        // resolved in mount(), so the render path pays no extra AccessService
+        // resolution (AccessServiceMemoizationTest). `report_units` is bumped
+        // by both Unit and UnitType writes.
+        /** @var array<string, mixed> $orgStructure */
+        $orgStructure = $cache->remember('report_units', $scopeKey, function () use ($accessibleIds) {
+            if ($accessibleIds === []) {
+                return ['total' => 0, 'active' => 0, 'inactive' => 0, 'byType' => []];
+            }
+
+            $byType = DB::table('units')
+                ->leftJoin('unit_types', 'unit_types.id', '=', 'units.unit_type_id')
+                ->whereIn('units.id', $accessibleIds)
+                ->selectRaw('unit_types.name AS name, COUNT(*) AS total')
+                ->groupBy('unit_types.name')
+                ->orderByDesc('total')
+                ->get()
+                ->map(fn ($row): array => [
+                    'name' => $row->name !== null && $row->name !== '' ? (string) $row->name : 'بدون نوع',
+                    'total' => (int) $row->total,
+                ])->all();
+
+            $total = DB::table('units')->whereIn('id', $accessibleIds)->count();
+            $active = DB::table('units')->whereIn('id', $accessibleIds)->where('is_active', true)->count();
+
+            return [
+                'total' => $total,
+                'active' => $active,
+                'inactive' => max(0, $total - $active),
+                'byType' => $byType,
+            ];
+        }, 5, ['segment' => 'main_dashboard_org']);
+        $this->orgStructure = $orgStructure;
     }
 
     /**
@@ -533,59 +576,6 @@ return new class extends Component
         );
 
         return $summary;
-    }
-
-    /**
-     * Organization structure for the main dashboard (#2417).
-     *
-     * Unit counts only — never personnel data — so every authenticated user
-     * may see it, and it is scoped to `accessibleUnitIds()` exactly like the
-     * other dashboard aggregates. `unit_type_id` is the real FK; an untyped
-     * unit falls into a «بدون نوع» bucket instead of an invented level.
-     * Cached under `unit_hierarchy` (bumped by Unit/UnitType writes).
-     *
-     * @return array<string, mixed>
-     */
-    public function getOrgStructureProperty(): array
-    {
-        $accessibleIds = app(AccessService::class)->accessibleUnitIds();
-
-        /** @var array<string, mixed> $structure */
-        $structure = app(\App\Services\CacheInvalidationServiceInterface::class)->remember(
-            'unit_hierarchy',
-            \App\Support\ScopeCacheKey::hash($accessibleIds),
-            function () use ($accessibleIds): array {
-                if ($accessibleIds === []) {
-                    return ['total' => 0, 'active' => 0, 'inactive' => 0, 'byType' => []];
-                }
-
-                $byType = DB::table('units')
-                    ->leftJoin('unit_types', 'unit_types.id', '=', 'units.unit_type_id')
-                    ->whereIn('units.id', $accessibleIds)
-                    ->selectRaw('unit_types.name AS name, COUNT(*) AS total')
-                    ->groupBy('unit_types.name')
-                    ->orderByDesc('total')
-                    ->get()
-                    ->map(fn ($row): array => [
-                        'name' => $row->name !== null && $row->name !== '' ? (string) $row->name : 'بدون نوع',
-                        'total' => (int) $row->total,
-                    ])->all();
-
-                $total = DB::table('units')->whereIn('id', $accessibleIds)->count();
-                $active = DB::table('units')->whereIn('id', $accessibleIds)->where('is_active', true)->count();
-
-                return [
-                    'total' => $total,
-                    'active' => $active,
-                    'inactive' => max(0, $total - $active),
-                    'byType' => $byType,
-                ];
-            },
-            5,
-            ['segment' => 'main_dashboard_org'],
-        );
-
-        return $structure;
     }
 }; ?>
 @php
@@ -869,7 +859,6 @@ return new class extends Component
     @php
         $canViewHr = auth()->user()?->can('view_hr_dashboard') ?? false;
         $hrSummary = $canViewHr ? $this->hrSummary : [];
-        $orgStructure = $this->orgStructure;
         $analyticsPayload = ['org' => $orgStructure];
         if ($canViewHr) {
             $analyticsPayload['hr'] = $hrSummary;
