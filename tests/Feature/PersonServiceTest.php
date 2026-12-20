@@ -9,6 +9,7 @@ use App\Models\User;
 use App\Services\CacheInvalidationServiceInterface;
 use App\Services\PersonDeletionOutcome;
 use App\Services\PersonService;
+use App\Services\PersonUpdateOutcome;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
@@ -65,8 +66,14 @@ class PersonServiceTest extends TestCase
         $cache = app(CacheInvalidationServiceInterface::class);
         $versionBefore = $cache->getVersion('unit_hierarchy');
 
-        app(PersonService::class)->update($this->person, ['f_name' => 'رضا']);
-        app(PersonService::class)->update($this->person, ['f_name' => 'رضا', 'u_id' => $this->unitA->id]);
+        $this->assertSame(
+            PersonUpdateOutcome::Updated,
+            app(PersonService::class)->update($this->person, ['f_name' => 'رضا'], [$this->unitA->id])
+        );
+        $this->assertSame(
+            PersonUpdateOutcome::Updated,
+            app(PersonService::class)->update($this->person, ['f_name' => 'رضا', 'u_id' => $this->unitA->id], [$this->unitA->id])
+        );
 
         $this->assertSame('رضا', $this->person->fresh()->f_name);
         $this->assertSame($this->unitA->id, $this->user->fresh()->primaryUnit()?->id);
@@ -76,7 +83,10 @@ class PersonServiceTest extends TestCase
 
     public function test_update_transfer_moves_primary_unit(): void
     {
-        app(PersonService::class)->update($this->person, ['u_id' => $this->unitB->id]);
+        $this->assertSame(
+            PersonUpdateOutcome::Updated,
+            app(PersonService::class)->update($this->person, ['u_id' => $this->unitB->id], [$this->unitA->id, $this->unitB->id])
+        );
 
         $this->assertSame($this->unitB->id, $this->person->fresh()->u_id);
         $this->assertSame($this->unitB->id, $this->user->fresh()->primaryUnit()?->id);
@@ -109,7 +119,7 @@ class PersonServiceTest extends TestCase
         );
 
         try {
-            app(PersonService::class)->update($this->person, ['u_id' => $this->unitB->id]);
+            app(PersonService::class)->update($this->person, ['u_id' => $this->unitB->id], [$this->unitA->id, $this->unitB->id]);
             $this->fail('pivot write was expected to fail');
         } catch (QueryException) {
             // expected
@@ -123,6 +133,82 @@ class PersonServiceTest extends TestCase
             'user_id' => $this->user->id,
             'unit_id' => $this->unitB->id,
         ]);
+    }
+
+    public function test_update_refuses_when_the_locked_row_is_out_of_scope(): void
+    {
+        // Simulate a concurrent transfer that committed after the model was
+        // bound: the stale model still says unitA, the locked row says unitB.
+        DB::table('persons')->where('id', $this->person->id)->update(['u_id' => $this->unitB->id]);
+
+        $outcome = app(PersonService::class)->update($this->person, ['f_name' => 'رضا'], [$this->unitA->id]);
+
+        $this->assertSame(PersonUpdateOutcome::OutOfScope, $outcome);
+        $this->assertSame('علی', $this->person->fresh()->f_name);
+        $this->assertSame($this->unitB->id, $this->person->fresh()->u_id);
+        $this->assertSame($this->unitA->id, $this->user->fresh()->primaryUnit()?->id);
+        $this->assertSame(1, DB::table('user_units')->where('user_id', $this->user->id)->count());
+    }
+
+    public function test_update_refuses_a_destination_unit_out_of_scope(): void
+    {
+        $outcome = app(PersonService::class)->update(
+            $this->person,
+            ['u_id' => $this->unitB->id, 'f_name' => 'رضا'],
+            [$this->unitA->id],
+        );
+
+        $this->assertSame(PersonUpdateOutcome::DestinationOutOfScope, $outcome);
+        $this->assertSame('علی', $this->person->fresh()->f_name);
+        $this->assertSame($this->unitA->id, $this->person->fresh()->u_id);
+        $this->assertSame($this->unitA->id, $this->user->fresh()->primaryUnit()?->id);
+        $this->assertSame(1, DB::table('user_units')->where('user_id', $this->user->id)->count());
+    }
+
+    public function test_update_returns_deleted_when_the_row_vanished_before_the_lock(): void
+    {
+        $person = Person::create([
+            'n_code' => (string) fake()->unique()->numerify('##########'),
+            'f_name' => 'علی',
+            'l_name' => 'احمدی',
+            't_id' => $this->person->t_id,
+            'e_id' => $this->person->e_id,
+            's_id' => $this->person->s_id,
+            'r_id' => $this->person->r_id,
+            'u_id' => $this->unitA->id,
+        ]);
+
+        DB::table('persons')->where('id', $person->id)->delete();
+
+        $this->assertSame(
+            PersonUpdateOutcome::Deleted,
+            app(PersonService::class)->update($person, ['f_name' => 'رضا'], [$this->unitA->id])
+        );
+    }
+
+    public function test_update_refuses_when_n_code_changed_under_the_lock(): void
+    {
+        $oldNCode = (string) fake()->unique()->numerify('##########');
+        $newNCode = (string) fake()->unique()->numerify('##########');
+        $person = Person::create([
+            'n_code' => $oldNCode,
+            'f_name' => 'علی',
+            'l_name' => 'احمدی',
+            't_id' => $this->person->t_id,
+            'e_id' => $this->person->e_id,
+            's_id' => $this->person->s_id,
+            'r_id' => $this->person->r_id,
+            'u_id' => $this->unitA->id,
+        ]);
+
+        DB::table('persons')->where('id', $person->id)->update(['n_code' => $newNCode]);
+
+        $this->assertSame(
+            PersonUpdateOutcome::NCodeChanged,
+            app(PersonService::class)->update($person, ['f_name' => 'رضا'], [$this->unitA->id])
+        );
+        $this->assertSame($newNCode, $person->fresh()->n_code);
+        $this->assertSame('علی', $person->fresh()->f_name);
     }
 
     public function test_delete_rechecks_scope_before_deleting(): void

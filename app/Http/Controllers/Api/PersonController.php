@@ -2,19 +2,25 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Exceptions\UnitWriteScopeException;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\UnitScopedRequest;
 use App\Models\Person;
+use App\Models\Unit;
+use App\Models\User;
 use App\Rules\PerPage;
 use App\Rules\StrictInteger;
+use App\Services\AccessService;
 use App\Services\PersonDeletionOutcome;
 use App\Services\PersonService;
+use App\Services\PersonUpdateOutcome;
 use App\Support\ApiError;
 use App\Support\PersonRules;
 use App\Traits\PersianNormalizer;
 use Dedoc\Scramble\Attributes\QueryParameter;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Support\Facades\DB;
 
 class PersonController extends Controller
 {
@@ -166,11 +172,38 @@ class PersonController extends Controller
             return response()->json(['message' => 'Unit not accessible.'], 403);
         }
 
+        // #2400: the snapshot check above is only a fast path. A concurrent
+        // reparent can move the destination unit out of scope before the
+        // insert; lock the destination row (UnitReparentService locks the same
+        // row), then re-check the fresh uncached scope before creating.
+        //
         // Issue #1880: deliberately NOT projected. `create()` only carries the
         // submitted attributes, so DB-generated columns (`*_folded`) cannot
         // appear here — verified against the live model. The regression test
         // pins this so a future `->refresh()`/`fresh()` on this path is caught.
-        $person = Person::create($validated);
+        $actor = $request->user();
+        $actor = $actor instanceof User ? $actor : null;
+
+        try {
+            $person = DB::transaction(function () use ($validated, $actor): Person {
+                $unitId = (int) $validated['u_id'];
+
+                $lockedUnit = Unit::query()
+                    ->whereKey($unitId)
+                    ->lockForUpdate()
+                    ->first();
+
+                $freshScope = app(AccessService::class)->freshUncachedAccessibleUnitIds($actor);
+
+                if ($lockedUnit === null || ! in_array($unitId, $freshScope, true)) {
+                    throw UnitWriteScopeException::unit($unitId);
+                }
+
+                return Person::create($validated);
+            });
+        } catch (UnitWriteScopeException $e) {
+            return response()->json(['message' => $e->apiMessage()], 403);
+        }
 
         return response()->json([
             'success' => true,
@@ -206,7 +239,28 @@ class PersonController extends Controller
             return response()->json(['message' => 'Unit not accessible.'], 403);
         }
 
-        app(PersonService::class)->update($person, $validated);
+        // #2400: the scope checks above stay as fast paths; the service
+        // re-checks the locked row and the destination unit for the same 403s.
+        $outcome = app(PersonService::class)->update($person, $validated, $accessibleIds);
+
+        if ($outcome === PersonUpdateOutcome::Deleted) {
+            return ApiError::notFound();
+        }
+
+        if ($outcome === PersonUpdateOutcome::OutOfScope) {
+            return response()->json(['message' => 'Person not accessible.'], 403);
+        }
+
+        if ($outcome === PersonUpdateOutcome::NCodeChanged) {
+            return response()->json([
+                'message' => 'n_code cannot be changed.',
+                'errors' => ['n_code' => ['n_code cannot be changed.']],
+            ], 422);
+        }
+
+        if ($outcome === PersonUpdateOutcome::DestinationOutOfScope) {
+            return response()->json(['message' => 'Unit not accessible.'], 403);
+        }
 
         $data = Person::query()
             ->select(self::PERSON_COLUMNS)

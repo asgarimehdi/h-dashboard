@@ -22,31 +22,82 @@ use Illuminate\Support\Facades\DB;
 final class PersonService
 {
     /**
+     * #2400: the pre-lock scope check is only a snapshot. Re-read the person
+     * under `FOR UPDATE`, re-check the current and destination units against
+     * the caller's scope, and write the locked row. The `persons` row lock is
+     * taken before `setPrimaryUnit()` locks the linked `users` row, preserving
+     * the persons -> users order shared with delete().
+     *
      * @param  array<string, mixed>  $attributes  validated person attributes
+     * @param  list<int>  $accessibleUnitIds
      */
-    public function update(Person $person, array $attributes): Person
+    public function update(Person $person, array $attributes, array $accessibleUnitIds): PersonUpdateOutcome
     {
-        DB::transaction(function () use ($person, $attributes): void {
-            $person->update($attributes);
+        $outcome = PersonUpdateOutcome::Deleted;
+        $locked = null;
 
-            if (! $person->wasChanged('u_id')) {
+        DB::transaction(function () use ($person, $attributes, $accessibleUnitIds, &$outcome, &$locked): void {
+            $locked = Person::query()
+                ->whereKey($person->getKey())
+                ->lockForUpdate()
+                ->first();
+
+            if ($locked === null) {
+                $outcome = PersonUpdateOutcome::Deleted;
+
                 return;
             }
 
-            // setPrimaryUnit() keeps the one-primary invariant (#1803); its own
-            // transaction nests as a savepoint here.
-            $person->user?->setPrimaryUnit((int) $person->u_id);
+            $accessible = array_map('intval', $accessibleUnitIds);
+
+            if (! in_array((int) $locked->u_id, $accessible, true)) {
+                $outcome = PersonUpdateOutcome::OutOfScope;
+
+                return;
+            }
+
+            // #959: the controller compares n_code with the route-bound model.
+            // If a concurrent writer changed it before this lock, the row's
+            // n_code must still reach the same 422 refusal — never let the
+            // echoed old value overwrite the new one.
+            if ((string) $locked->n_code !== (string) $person->n_code) {
+                $outcome = PersonUpdateOutcome::NCodeChanged;
+
+                return;
+            }
+
+            if (array_key_exists('u_id', $attributes)
+                && $attributes['u_id'] !== null
+                && ! in_array((int) $attributes['u_id'], $accessible, true)) {
+                $outcome = PersonUpdateOutcome::DestinationOutOfScope;
+
+                return;
+            }
+
+            $locked->update($attributes);
+
+            if ($locked->wasChanged('u_id')) {
+                // setPrimaryUnit() keeps the one-primary invariant (#1803); its
+                // own transaction nests as a savepoint here.
+                $locked->user?->setPrimaryUnit((int) $locked->u_id);
+            }
+
+            $outcome = PersonUpdateOutcome::Updated;
         });
+
+        if ($outcome !== PersonUpdateOutcome::Updated || $locked === null) {
+            return $outcome;
+        }
 
         // Issue #1277 (see users/index.blade.php): AFTER commit. Person::saved
         // bumps `unit_hierarchy` inside the transaction, so a concurrent reader
         // can cache the pre-commit pivot under the new version; this second bump
         // makes that entry unreachable.
-        if ($person->wasChanged('u_id') && ($user = $person->user)) {
+        if ($locked->wasChanged('u_id') && ($user = $locked->user)) {
             app(AccessService::class)->clearCache($user);
         }
 
-        return $person;
+        return $outcome;
     }
 
     /**
