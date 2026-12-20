@@ -136,6 +136,16 @@ REDIS_HOST=127.0.0.1
 REDIS_PORT=6379
 REDIS_PASSWORD=<same-as-dev>
 
+# ── Presentation edition feature switches (#2411) ──
+# Tickets and Zabbix are disabled by default on the presentation edition:
+# disabled modules answer 404 on web, API and Livewire, hide their menu/help
+# /widget entries and register no scheduled jobs. Code, tables and permissions
+# are kept — set a flag to true and run `php artisan config:clear` to
+# re-enable that module.
+FEATURE_TICKETS=false
+FEATURE_ZABBIX=false
+
+# Zabbix API (IT Monitoring) — only synced while FEATURE_ZABBIX=true.
 ZABBIX_URL=http://127.0.0.1:8443/api_jsonrpc.php
 ZABBIX_TOKEN=
 # Traffic item IDs — numeric Zabbix "itemid" for outbound / inbound interfaces.

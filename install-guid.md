@@ -198,6 +198,9 @@ REDIS_HOST=127.0.0.1
 REDIS_PORT=6379
 REDIS_PASSWORD=<password from compose env>
 
+FEATURE_TICKETS=false      # presentation edition default; true re-enables Tickets
+FEATURE_ZABBIX=false       # presentation edition default; true re-enables Zabbix
+
 ZABBIX_URL=http://127.0.0.1:8443/api_jsonrpc.php
 ZABBIX_TOKEN=...
 ZABBIX_OUT_ITEM_ID=...    # Zabbix itemid — outbound interface
@@ -232,6 +235,16 @@ BACKUP_OFFHOST_PATH=backups
 either unset the sync records a failed run and the dashboard sync banner flags
 it. The `/it/networks` and `/it/wireless` widgets read the item IDs registered
 in `zabbix_devices` instead (#1621).
+
+**Presentation edition switches (#2411).** `FEATURE_TICKETS` and
+`FEATURE_ZABBIX` default to `false` on the `preview` branch. A disabled module
+answers 404 on every web, API and Livewire path (not merely hidden links), hides
+its menu/help/widget entries, and registers no scheduled jobs (`zabbix:sync`
+is a no-op, `maintenance:generate-due` skips ticket generation, daily reports
+carry no ticket counts). `ZABBIX_*` settings stay dormant while Zabbix is off.
+Code, tables and permissions are kept: set `FEATURE_TICKETS=true` /
+`FEATURE_ZABBIX=true` and run `php artisan config:clear` (or `optimize`) to
+re-enable a module.
 
 **Logging and retention (#2277).** `.env.example.pgsql` ships the production
 profile shown above: the `daily` channel writes `storage/logs/laravel-YYYY-MM-DD.log`
@@ -477,7 +490,7 @@ second worker picks the same job up and the work runs twice.
 
 | Service | Connection | Serves | `retry_after` | `--timeout` |
 |---|---|---|---|---|
-| `h-dashboard-queue` | `redis` | Zabbix sync, notifications | 90s | 60s |
+| `h-dashboard-queue` | `redis` | Zabbix sync (when enabled), notifications | 90s | 60s |
 | `h-dashboard-queue-maintenance` | `redis-maintenance` | activity-log + notification retention | 360s | 300s |
 | `h-dashboard-queue-reports` | `redis-reports` | daily reports | 660s | 600s |
 
@@ -541,7 +554,8 @@ sudo systemctl enable --now h-dashboard-queue h-dashboard-queue-maintenance h-da
 ```
 
 Scheduler cron (`crontab -e` as the app user) — runs recurring todos, due
-maintenance, archives, daily reports, Zabbix sync:
+maintenance, archives, daily reports, Zabbix sync (the sync is registered only
+while `FEATURE_ZABBIX=true`):
 
 ```cron
 * * * * * cd /home/dashboard/h-dashboard && php artisan schedule:run >> storage/logs/scheduler.log 2>&1
@@ -670,8 +684,10 @@ failure this section exists to prevent.
 ### 13.1 Report-only soak — before handoff (minutes, not weeks)
 
 Log in and walk the pages the CI gate covers — `/login`, `/dashboard`, `/map`,
-`/maps/route2`, `/hr-dashboard`, `/tickets/inbox`, plus `/todo`,
-`/reports/tickets`, `/units` and `/settings` — then read the report backlog:
+`/maps/route2`, `/hr-dashboard`, plus `/todo`, `/units` and `/settings`; when the
+deployment keeps the modules enabled (`FEATURE_TICKETS=true` /
+`FEATURE_ZABBIX=true`) also `/tickets/inbox`, `/reports/tickets`,
+`/it/networks` — then read the report backlog:
 
 ```bash
 grep 'csp-report' storage/logs/laravel-*.log | tail -n 50
