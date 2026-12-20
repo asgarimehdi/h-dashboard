@@ -404,6 +404,189 @@ return new class extends Component
             'cache' => $cache,
         ];
     }
+
+    /**
+     * Aggregated HR summary for the main dashboard (#2417).
+     *
+     * Fail-closed: a user without `view_hr_dashboard` gets `[]` — no query
+     * runs, and because the value is a computed property (never a public
+     * Livewire property) nothing can ride the component snapshot. The Blade
+     * section and the chart JSON are gated on the same permission.
+     *
+     * Scope: every query is filtered by `accessibleUnitIds()`; `whereIn([])`
+     * compiles to `0 = 1`, so an empty scope yields zeros, never an
+     * unrestricted count (#1872).
+     *
+     * Cache: the `hr_stats` namespace (bumped by Person/Unit/UnitType
+     * writes), keyed by the accessible-unit SET, with a `segment` that keeps
+     * it disjoint from /hr-dashboard's own entry. Aggregates only — no
+     * names, national codes or other PII.
+     *
+     * @return array<string, mixed>
+     */
+    public function getHrSummaryProperty(): array
+    {
+        if (! auth()->user()?->can('view_hr_dashboard')) {
+            return [];
+        }
+
+        $accessibleIds = app(AccessService::class)->accessibleUnitIds();
+
+        /** @var array<string, mixed> $summary */
+        $summary = app(\App\Services\CacheInvalidationServiceInterface::class)->remember(
+            'hr_stats',
+            \App\Support\ScopeCacheKey::hash($accessibleIds),
+            function () use ($accessibleIds): array {
+                $statusLabels = ['active' => 'فعال', 'inactive' => 'غیرفعال', 'retired' => 'بازنشسته'];
+
+                $byStatus = [];
+                $statusCounts = [];
+                $total = 0;
+                $statusRows = DB::table('persons')
+                    ->whereIn('u_id', $accessibleIds)
+                    ->selectRaw('status, COUNT(*) AS total')
+                    ->groupBy('status')
+                    ->get();
+                foreach ($statusRows as $row) {
+                    $key = (string) $row->status;
+                    $count = (int) $row->total;
+                    $total += $count;
+                    $statusCounts[$key] = $count;
+                    $byStatus[] = ['key' => $key, 'name' => $statusLabels[$key] ?? $key, 'total' => $count];
+                }
+
+                // Employment type — nullable FK, so its null bucket is real data.
+                $byEstekhdam = DB::table('persons')
+                    ->leftJoin('estekhdams', 'estekhdams.id', '=', 'persons.e_id')
+                    ->whereIn('persons.u_id', $accessibleIds)
+                    ->selectRaw('estekhdams.name AS name, COUNT(*) AS total')
+                    ->groupBy('estekhdams.name')
+                    ->orderByDesc('total')
+                    ->get()
+                    ->map(fn ($row): array => [
+                        'name' => $row->name !== null && $row->name !== '' ? (string) $row->name : 'نامشخص',
+                        'total' => (int) $row->total,
+                    ])->all();
+
+                // Per-unit headcount. Grouped by id so two units sharing a name
+                // stay separate; the view caps the categories, the remainder is
+                // rolled into one «سایر واحدها» bucket (never dropped).
+                $byUnitRows = DB::table('persons')
+                    ->join('units', 'units.id', '=', 'persons.u_id')
+                    ->whereIn('persons.u_id', $accessibleIds)
+                    ->selectRaw('units.id AS id, units.name AS name, COUNT(*) AS total')
+                    ->groupBy('units.id', 'units.name')
+                    ->orderByDesc('total')
+                    ->get()
+                    ->map(fn ($row): array => ['name' => (string) $row->name, 'total' => (int) $row->total])
+                    ->all();
+
+                // Position — nullable FK, same null-bucket contract.
+                $bySematRows = DB::table('persons')
+                    ->leftJoin('semats', 'semats.id', '=', 'persons.s_id')
+                    ->whereIn('persons.u_id', $accessibleIds)
+                    ->selectRaw('semats.name AS name, COUNT(*) AS total')
+                    ->groupBy('semats.name')
+                    ->orderByDesc('total')
+                    ->get()
+                    ->map(fn ($row): array => [
+                        'name' => $row->name !== null && $row->name !== '' ? (string) $row->name : 'بدون سمت',
+                        'total' => (int) $row->total,
+                    ])->all();
+
+                // Coverage: accessible units that hold at least one person.
+                $totalUnits = DB::table('units')->whereIn('id', $accessibleIds)->count();
+                $unitsWithPersonnel = DB::table('persons')
+                    ->whereIn('u_id', $accessibleIds)
+                    ->distinct()
+                    ->count('u_id');
+                $unitsWithoutPersonnel = max(0, $totalUnits - $unitsWithPersonnel);
+
+                $unitOtherRows = array_slice($byUnitRows, 10);
+                $sematOtherRows = array_slice($bySematRows, 8);
+
+                return [
+                    'total' => $total,
+                    'active' => $statusCounts['active'] ?? 0,
+                    'retired' => $statusCounts['retired'] ?? 0,
+                    'byStatus' => $byStatus,
+                    'byEstekhdam' => $byEstekhdam,
+                    'byUnit' => array_slice($byUnitRows, 0, 10),
+                    'unitOther' => [
+                        'units' => count($unitOtherRows),
+                        'total' => array_sum(array_column($unitOtherRows, 'total')),
+                    ],
+                    'bySemat' => array_slice($bySematRows, 0, 8),
+                    'sematOther' => [
+                        'groups' => count($sematOtherRows),
+                        'total' => array_sum(array_column($sematOtherRows, 'total')),
+                    ],
+                    'unitsWithPersonnel' => $unitsWithPersonnel,
+                    'unitsWithoutPersonnel' => $unitsWithoutPersonnel,
+                    'coveragePercent' => $totalUnits > 0
+                        ? (int) round($unitsWithPersonnel / $totalUnits * 100)
+                        : 0,
+                ];
+            },
+            5,
+            ['segment' => 'main_dashboard_hr'],
+        );
+
+        return $summary;
+    }
+
+    /**
+     * Organization structure for the main dashboard (#2417).
+     *
+     * Unit counts only — never personnel data — so every authenticated user
+     * may see it, and it is scoped to `accessibleUnitIds()` exactly like the
+     * other dashboard aggregates. `unit_type_id` is the real FK; an untyped
+     * unit falls into a «بدون نوع» bucket instead of an invented level.
+     * Cached under `unit_hierarchy` (bumped by Unit/UnitType writes).
+     *
+     * @return array<string, mixed>
+     */
+    public function getOrgStructureProperty(): array
+    {
+        $accessibleIds = app(AccessService::class)->accessibleUnitIds();
+
+        /** @var array<string, mixed> $structure */
+        $structure = app(\App\Services\CacheInvalidationServiceInterface::class)->remember(
+            'unit_hierarchy',
+            \App\Support\ScopeCacheKey::hash($accessibleIds),
+            function () use ($accessibleIds): array {
+                if ($accessibleIds === []) {
+                    return ['total' => 0, 'active' => 0, 'inactive' => 0, 'byType' => []];
+                }
+
+                $byType = DB::table('units')
+                    ->leftJoin('unit_types', 'unit_types.id', '=', 'units.unit_type_id')
+                    ->whereIn('units.id', $accessibleIds)
+                    ->selectRaw('unit_types.name AS name, COUNT(*) AS total')
+                    ->groupBy('unit_types.name')
+                    ->orderByDesc('total')
+                    ->get()
+                    ->map(fn ($row): array => [
+                        'name' => $row->name !== null && $row->name !== '' ? (string) $row->name : 'بدون نوع',
+                        'total' => (int) $row->total,
+                    ])->all();
+
+                $total = DB::table('units')->whereIn('id', $accessibleIds)->count();
+                $active = DB::table('units')->whereIn('id', $accessibleIds)->where('is_active', true)->count();
+
+                return [
+                    'total' => $total,
+                    'active' => $active,
+                    'inactive' => max(0, $total - $active),
+                    'byType' => $byType,
+                ];
+            },
+            5,
+            ['segment' => 'main_dashboard_org'],
+        );
+
+        return $structure;
+    }
 }; ?>
 @php
     $ticketsEnabled = \App\Support\Features::ticketsEnabled();
@@ -677,6 +860,134 @@ return new class extends Component
         </div>
     </x-card>
     @endif
+
+    {{-- #2417: dashboard analytics. `hr` exists in the payload ONLY for a
+         `view_hr_dashboard` holder — a user without it receives no HR value,
+         no HR query and no HR JSON at all (the computed property returns []).
+         Organization data is unit-level only and scoped like every other
+         dashboard aggregate. --}}
+    @php
+        $canViewHr = auth()->user()?->can('view_hr_dashboard') ?? false;
+        $hrSummary = $canViewHr ? $this->hrSummary : [];
+        $orgStructure = $this->orgStructure;
+        $analyticsPayload = ['org' => $orgStructure];
+        if ($canViewHr) {
+            $analyticsPayload['hr'] = $hrSummary;
+        }
+    @endphp
+
+    <script type="application/json" nonce="{{ Vite::cspNonce() }}" id="dashboard-analytics-data">@json($analyticsPayload)</script>
+
+    {{-- منابع انسانی — #2417: فقط برای دارنده‌ی view_hr_dashboard --}}
+    @if($canViewHr)
+    <section class="mb-6" aria-labelledby="dashboard-hr-heading">
+        <h2 id="dashboard-hr-heading" class="font-bold text-base mb-3 flex items-center gap-2">
+            <x-icon name="o-user-group" class="w-5 h-5 text-secondary" />
+            منابع انسانی
+        </h2>
+
+        @if(($hrSummary['total'] ?? 0) === 0)
+            <x-card shadow>
+                <div class="text-center py-8 text-base-content/40">
+                    <x-icon name="o-user-group" class="w-10 h-10 mx-auto mb-2" />
+                    <p class="text-sm">در محدوده دسترسی شما پرسنلی ثبت نشده است</p>
+                </div>
+            </x-card>
+        @else
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-4">
+                <x-stat
+                    title="پرسنل فعال"
+                    value="{{ number_format((int) ($hrSummary['active'] ?? 0)) }}"
+                    icon="o-user-circle"
+                    color="text-success"
+                    description="پرسنل با وضعیت فعال"
+                />
+                <x-stat
+                    title="بازنشسته"
+                    value="{{ number_format((int) ($hrSummary['retired'] ?? 0)) }}"
+                    icon="o-user-minus"
+                    color="text-warning"
+                    description="پرسنل بازنشسته"
+                />
+                <x-stat
+                    title="پوشش نیروی انسانی"
+                    value="{{ (int) ($hrSummary['coveragePercent'] ?? 0) }}٪"
+                    icon="o-building-office-2"
+                    color="text-info"
+                    description="{{ number_format((int) ($hrSummary['unitsWithoutPersonnel'] ?? 0)) }} واحد بدون پرسنل"
+                />
+            </div>
+
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <x-card shadow>
+                    <h3 class="font-bold text-sm mb-4">وضعیت پرسنل</h3>
+                    <div id="dashboardHrStatusChart" wire:ignore class="h-[240px]"></div>
+                </x-card>
+
+                <x-card shadow>
+                    <h3 class="font-bold text-sm mb-4">نوع استخدام</h3>
+                    @if(count($hrSummary['byEstekhdam'] ?? []) > 0)
+                        <div id="dashboardHrEmploymentChart" wire:ignore class="h-[240px]"></div>
+                    @else
+                        <p class="text-sm text-base-content/50 py-8 text-center">داده‌ای برای نمایش نیست</p>
+                    @endif
+                </x-card>
+
+                <x-card shadow>
+                    <h3 class="font-bold text-sm mb-4">پرسنل به تفکیک واحد</h3>
+                    @if(count($hrSummary['byUnit'] ?? []) > 0)
+                        <div id="dashboardHrUnitChart" wire:ignore class="h-[240px]"></div>
+                    @else
+                        <p class="text-sm text-base-content/50 py-8 text-center">داده‌ای برای نمایش نیست</p>
+                    @endif
+                </x-card>
+
+                <x-card shadow>
+                    <h3 class="font-bold text-sm mb-4">پرسنل به تفکیک سمت</h3>
+                    @if(count($hrSummary['bySemat'] ?? []) > 0)
+                        <div id="dashboardHrSematChart" wire:ignore class="h-[240px]"></div>
+                    @else
+                        <p class="text-sm text-base-content/50 py-8 text-center">داده‌ای برای نمایش نیست</p>
+                    @endif
+                </x-card>
+            </div>
+        @endif
+    </section>
+    @endif
+
+    {{-- ساختار سازمانی — #2417: آمار واحدهای قابل دسترس، بدون داده پرسنلی --}}
+    <section class="mb-6" aria-labelledby="dashboard-org-heading">
+        <h2 id="dashboard-org-heading" class="font-bold text-base mb-3 flex items-center gap-2">
+            <x-icon name="o-building-office-2" class="w-5 h-5 text-accent" />
+            ساختار سازمانی
+        </h2>
+
+        @if(($orgStructure['total'] ?? 0) === 0)
+            <x-card shadow>
+                <div class="text-center py-8 text-base-content/40">
+                    <x-icon name="o-building-office-2" class="w-10 h-10 mx-auto mb-2" />
+                    <p class="text-sm">واحدی در محدوده دسترسی شما ثبت نشده است</p>
+                </div>
+            </x-card>
+        @else
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <x-card shadow>
+                    <h3 class="font-bold text-sm mb-4">تعداد واحدها به تفکیک نوع</h3>
+                    <div id="dashboardOrgTypeChart" wire:ignore class="h-[240px]"></div>
+                </x-card>
+
+                <x-card shadow>
+                    @if($canViewHr)
+                        <h3 class="font-bold text-sm mb-4">پوشش پرسنلی واحدها</h3>
+                        <div id="dashboardOrgCoverageChart" wire:ignore class="h-[240px]"></div>
+                    @else
+                        <h3 class="font-bold text-sm mb-4">وضعیت فعال بودن واحدها</h3>
+                        <div id="dashboardOrgActiveChart" wire:ignore class="h-[240px]"></div>
+                    @endif
+                </x-card>
+            </div>
+        @endif
+    </section>
 
     {{-- آخرین فعالیت‌ها — #2339: هم‌گیت با صفحه‌ی activity-log (manage_users) --}}
     @can('manage_users')
