@@ -9678,6 +9678,9 @@
                     "422": {
                         "$ref": "#/components/responses/ValidationError"
                     },
+                    "404": {
+                        "$ref": "#/components/responses/NotFound"
+                    },
                     "429": {
                         "description": "Too many requests",
                         "content": {
@@ -9731,9 +9734,6 @@
                     },
                     "401": {
                         "$ref": "#/components/responses/Unauthorized"
-                    },
-                    "404": {
-                        "$ref": "#/components/responses/NotFound"
                     }
                 },
                 "x-required-abilities": [
