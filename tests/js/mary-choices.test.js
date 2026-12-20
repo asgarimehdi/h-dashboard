@@ -1,11 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { registerMaryComponents } from '../../resources/js/mary-components.js';
 
 // The component factory is registered through `Alpine.data()`; a minimal stub
-// captures it without mounting Alpine. `optionValueKey()` reads `$el.dataset`,
-// so every instance gets a bare element stand-in.
-function makeChoices({ single = false, options = [], selection = null } = {}) {
+// captures it without mounting Alpine. `init()` reads the options block and
+// caches the root element's data attributes on the instance, so the helper
+// supplies both through a stand-in root element.
+function makeChoices({ single = false, options = [], selection = null, optionValue = 'id', optionLabel = 'label' } = {}) {
   let factory;
   registerMaryComponents({
     data: (name, cb) => {
@@ -13,10 +14,17 @@ function makeChoices({ single = false, options = [], selection = null } = {}) {
     },
   });
 
+  vi.stubGlobal('document', { addEventListener: () => {} });
   const choices = factory();
-  choices.$el = { dataset: {} };
-  choices.isSingle = single;
-  choices.options = options;
+  choices.$el = {
+    dataset: { single: String(single), optionValue, optionLabel },
+    querySelector: () => ({ textContent: JSON.stringify(options) }),
+  };
+  choices.$watch = () => {};
+  choices.$nextTick = () => {};
+  choices.init();
+  vi.unstubAllGlobals();
+
   choices.selection = selection;
 
   return choices;
@@ -40,10 +48,30 @@ describe('maryChoices single selection', () => {
   });
 
   it('honours a custom option value key', () => {
-    const choices = makeChoices({ single: true, options: [{ value: 'a', label: 'A' }], selection: 'a' });
-    choices.$el.dataset.optionValue = 'value';
+    const choices = makeChoices({
+      single: true,
+      options: [{ value: 'a', label: 'A' }],
+      selection: 'a',
+      optionValue: 'value',
+    });
 
     expect(choices.selectedOptions).toEqual([{ value: 'a', label: 'A' }]);
+  });
+
+  it('keeps the root option keys when evaluated from a descendant element', () => {
+    const choices = makeChoices({
+      options: [{ id: 1, name: 'manage_roles', label: 'مدیریت نقش‌ها' }],
+      selection: ['manage_roles'],
+      optionValue: 'name',
+      optionLabel: 'label',
+    });
+
+    // Alpine evaluates selectedOptions on the x-for <template> and
+    // optionLabel() on the chip's <span>, whose `$el` has no option data.
+    choices.$el = { dataset: {} };
+
+    expect(choices.selectedOptions).toEqual([{ id: 1, name: 'manage_roles', label: 'مدیریت نقش‌ها' }]);
+    expect(choices.optionLabel(choices.selectedOptions[0])).toBe('مدیریت نقش‌ها');
   });
 });
 
@@ -53,8 +81,7 @@ describe('maryChoices selected label rendering (#2408)', () => {
       { id: 1, name: 'admin', label: 'مدیر سامانه' },
       { id: 2, name: 'operator', label: 'اپراتور' },
     ];
-    const choices = makeChoices({ options, selection: [1, 2] });
-    choices.$el.dataset.optionLabel = 'label';
+    const choices = makeChoices({ options, selection: [1, 2], optionLabel: 'label' });
 
     expect(choices.selectedOptions.map((o) => choices.optionLabel(o))).toEqual(['مدیر سامانه', 'اپراتور']);
   });
@@ -64,9 +91,12 @@ describe('maryChoices selected label rendering (#2408)', () => {
       { id: 1, name: 'manage_users', label: 'مدیریت کاربران' },
       { id: 2, name: 'manage_roles', label: 'مدیریت نقش‌ها' },
     ];
-    const choices = makeChoices({ options, selection: ['manage_roles'] });
-    choices.$el.dataset.optionValue = 'name';
-    choices.$el.dataset.optionLabel = 'label';
+    const choices = makeChoices({
+      options,
+      selection: ['manage_roles'],
+      optionValue: 'name',
+      optionLabel: 'label',
+    });
 
     expect(choices.selectedOptions.map((o) => choices.optionLabel(o))).toEqual(['مدیریت نقش‌ها']);
   });

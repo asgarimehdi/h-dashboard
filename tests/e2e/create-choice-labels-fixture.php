@@ -86,12 +86,12 @@ $eId = DB::table('estekhdams')->value('id');
 $sId = DB::table('semats')->value('id');
 $rId = DB::table('radifs')->value('id');
 
-$makeUser = function (string $tag, Role $assignedRole) use ($password, $tId, $eId, $sId, $rId): array {
+$makeUser = function (string $tag, Role $assignedRole, ?Unit $unit = null) use ($password, $tId, $eId, $sId, $rId): array {
     do {
         $nCode = '9'.str_pad((string) random_int(0, 999999999), 9, '0', STR_PAD_LEFT);
     } while (Person::where('n_code', $nCode)->exists());
 
-    $unit = Unit::create(['name' => 'E2E-'.$tag.'-'.$nCode]);
+    $unit ??= Unit::create(['name' => 'E2E-'.$tag.'-'.$nCode]);
     $person = Person::create([
         'n_code' => $nCode,
         'f_name' => 'E2E',
@@ -126,7 +126,10 @@ $makeUser = function (string $tag, Role $assignedRole) use ($password, $tId, $eI
 };
 
 $admin = $makeUser('ADMIN', $adminRole);
-$target = $makeUser('TARGET', $role);
+// #849 scopes /users to the actor's accessible units. Put the target in the
+// admin's unit so the freshly seeded single-unit admin can list it; giving the
+// admin a second membership would instead bounce login to /select-context.
+$target = $makeUser('TARGET', $role, $admin['unit']);
 $target['user']->givePermissionTo($gamma->name);
 
 echo json_encode([
