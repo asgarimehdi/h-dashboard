@@ -76,6 +76,29 @@ test('permissions search resets pagination to page one (issue #2338)', function 
         ->assertSee('دسترسی آلفا');
 });
 
+test('#2407: permissions listing starts with an empty search and no hidden password field', function () {
+    $this->user->givePermissionTo('manage_roles');
+
+    Permission::create(['name' => 'fresh_perm_a', 'label' => 'مجوز آلفا']);
+    Permission::create(['name' => 'fresh_perm_b', 'label' => 'مجوز بتا']);
+
+    $component = Livewire::actingAs($this->user)
+        ->test('permissions/index')
+        ->assertSet('search', '')
+        ->assertSee('مجوز آلفا')
+        ->assertSee('مجوز بتا')
+        ->assertSeeHtml('autocomplete="off"')
+        ->assertDontSeeHtml('type="password"');
+
+    $component->set('showPasswordConfirmModal', true)
+        ->assertSeeHtml('type="password"');
+
+    $component->set('showPasswordConfirmModal', false)
+        ->set('search', 'fresh_perm_a')
+        ->assertSee('مجوز آلفا')
+        ->assertDontSee('مجوز بتا');
+});
+
 // ======================================================================
 // #1921 — delegation ceiling on permissions.index
 // ======================================================================

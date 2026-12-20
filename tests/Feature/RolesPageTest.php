@@ -75,6 +75,29 @@ test('roles search resets pagination to page one (issue #2338)', function () {
         ->assertSee('نقش آلفا');
 });
 
+test('#2407: roles listing starts with an empty search and no hidden password field', function () {
+    $this->user->givePermissionTo('manage_roles');
+
+    Role::create(['name' => 'fresh_role_a', 'label' => 'نقش آلفا']);
+    Role::create(['name' => 'fresh_role_b', 'label' => 'نقش بتا']);
+
+    $component = Livewire::actingAs($this->user)
+        ->test('roles/index')
+        ->assertSet('search', '')
+        ->assertSee('نقش آلفا')
+        ->assertSee('نقش بتا')
+        ->assertSeeHtml('autocomplete="off"')
+        ->assertDontSeeHtml('type="password"');
+
+    $component->set('showPasswordConfirmModal', true)
+        ->assertSeeHtml('type="password"');
+
+    $component->set('showPasswordConfirmModal', false)
+        ->set('search', 'fresh_role_a')
+        ->assertSee('نقش آلفا')
+        ->assertDontSee('نقش بتا');
+});
+
 /*
  * ---------------------------------------------------------------------------
  * Issue #1607 — the delegation ceiling on roles.index

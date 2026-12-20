@@ -993,6 +993,8 @@ return new class extends Component
                 <x-input
                     placeholder="جستجو..."
                     wire:model.live.debounce="search"
+                    name="search"
+                    autocomplete="off"
                     clearable
                     icon="o-magnifying-glass"
                     class="w-full"
@@ -1190,13 +1192,19 @@ return new class extends Component
             این تغییر رمز عبور یا سطح دسترسی را تغییر می‌دهد. برای ادامه، رمز عبور حساب خود را دوباره وارد کنید.
         </p>
 
-        <x-input
-            label="رمز عبور"
-            type="password"
-            wire:model="confirmPassword"
-            icon="o-key"
-            autocomplete="current-password"
-        />
+        {{-- #2407: a hidden `type=password` field makes password managers
+             treat the listing as a login form and autofill the saved national
+             ID into the search box. Render it only while the step-up modal is
+             actually open. --}}
+        @if($showPasswordConfirmModal)
+            <x-input
+                label="رمز عبور"
+                type="password"
+                wire:model="confirmPassword"
+                icon="o-key"
+                autocomplete="current-password"
+            />
+        @endif
 
         @error('confirmPassword') <span class="text-error text-sm">{{ $message }}</span> @enderror
 

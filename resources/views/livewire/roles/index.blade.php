@@ -405,6 +405,8 @@ return new class extends Component
                 <x-input
                     placeholder="جستجو..."
                     wire:model.live.debounce="search"
+                    name="search"
+                    autocomplete="off"
                     clearable
                     icon="o-magnifying-glass"
                     class="w-full"
@@ -473,13 +475,18 @@ return new class extends Component
             این تغییر سطح دسترسی را افزایش می‌دهد. برای ادامه، رمز عبور حساب خود را دوباره وارد کنید.
         </p>
 
-        <x-input
-            label="رمز عبور"
-            type="password"
-            wire:model="confirmPassword"
-            icon="o-key"
-            autocomplete="current-password"
-        />
+        {{-- #2407: no hidden password input while this modal is closed — see
+             users/index for why (password-manager username autofill hits the
+             listing search box). --}}
+        @if($showPasswordConfirmModal)
+            <x-input
+                label="رمز عبور"
+                type="password"
+                wire:model="confirmPassword"
+                icon="o-key"
+                autocomplete="current-password"
+            />
+        @endif
 
         @error('confirmPassword') <span class="text-error text-sm">{{ $message }}</span> @enderror
 
