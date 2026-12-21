@@ -1162,6 +1162,35 @@ class TodoApiTest extends TestCase
             ]);
     }
 
+    public function test_creator_can_update_toggle_and_delete_own_null_unit_todo(): void
+    {
+        // #2424: the scope re-check on the locked row must preserve the
+        // null-unit contract (#838) — the creator still owns and can write a
+        // unit-less todo through every write path.
+        ['user' => $user] = $this->createUserWithUnit(['calendar']);
+        $todo = Todo::factory()->create([
+            'unit_id' => null,
+            'user_id' => $user->id,
+            'is_completed' => false,
+            'title' => 'وظیفه بدون واحد',
+        ]);
+        $token = $this->createApiToken($user, ['todos:read', 'todos:write']);
+
+        $updated = $this->apiPut("/api/todos/{$todo->id}", ['title' => 'عنوان تازه'], $token);
+        $updated->assertStatus(200);
+        $this->assertSame('عنوان تازه', $todo->fresh()?->title);
+
+        $toggled = $this->apiPost("/api/todos/{$todo->id}/toggle-complete", [], $token);
+        $toggled->assertStatus(200)
+            ->assertJson(['success' => true, 'data' => ['is_completed' => true]]);
+        $this->assertTrue((bool) $todo->fresh()?->is_completed);
+
+        $deleted = $this->apiDelete("/api/todos/{$todo->id}", $token);
+        $deleted->assertStatus(200)
+            ->assertJson(['success' => true, 'message' => 'Todo deleted successfully']);
+        $this->assertNull($todo->fresh());
+    }
+
     public function test_non_creator_cannot_view_null_unit_todo(): void
     {
         ['user' => $creator] = $this->createUserWithUnit(['calendar']);
