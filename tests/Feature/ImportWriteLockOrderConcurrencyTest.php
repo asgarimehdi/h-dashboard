@@ -360,6 +360,7 @@ PHP;
 
     public function test_units_import_confirm_and_concurrent_unit_delete_do_not_deadlock(): void
     {
+        $emptyLookupTables = $this->emptyLookupTables();
         $this->makeDir();
 
         $fixture = $this->createUnitsFixture();
@@ -436,7 +437,15 @@ PHP;
         } finally {
             $confirm?->stop(1);
             $deleter?->stop(1);
-            $this->cleanUpUnits($fixture, $token, $actor, $actorPerson);
+            $this->cleanUpUnits($fixture, $token, $actor, $actorPerson, $emptyLookupTables);
+        }
+
+        // Regression: PersonFactory commits one row per lookup table because
+        // this class opts out of the wrapping transaction. Leaving those four
+        // rows behind makes the next test in the worker see a non-empty
+        // database (BackupFullRestoreTest's empty-database restore, for one).
+        foreach ($emptyLookupTables as $table) {
+            $this->assertSame(0, DB::table($table)->count(), "Lookup table {$table} was left behind after the units concurrency test.");
         }
     }
 
@@ -622,12 +631,14 @@ PHP;
 
     /**
      * @param  array{root: Unit, child: Unit, root_type: UnitType, child_type: UnitType}  $fixture
+     * @param  list<string>  $emptyLookupTables
      */
     private function cleanUpUnits(
         array $fixture,
         string $token,
         ?User $actor = null,
         ?Person $actorPerson = null,
+        array $emptyLookupTables = [],
     ): void {
         DB::table('import_runs')->where('token', $token)->delete();
         DB::table('unit_type_relationships')->where('child_unit_type_id', $fixture['child_type']->id)->delete();
@@ -641,6 +652,10 @@ PHP;
 
         if ($actorPerson !== null) {
             $actorPerson->delete();
+        }
+
+        foreach ($emptyLookupTables as $table) {
+            DB::table($table)->delete();
         }
 
         cache()->flush();

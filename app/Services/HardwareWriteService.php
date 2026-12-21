@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\DB;
 
 /**
  * #2274 (audit #2266 F-03): the serialized hardware create/update write path.
+ * #2419: single delete joins the same lock-and-recheck path.
  *
  * `hardwares.n_code` has no FK to `persons.n_code` and hardware scope is derived
  * from `persons.u_id`. Without serialization, a person delete could pass its
@@ -86,6 +87,38 @@ final class HardwareWriteService
     }
 
     /**
+     * #2419: the serialized hardware delete path.
+     *
+     * `destroy()` used to check scope from a snapshot and then delete with no
+     * transaction at all. A person transfer or hardware re-point committed
+     * between that check and the DELETE could therefore remove a record that
+     * had just left the caller's scope. Locking the hardware row and then the
+     * current owner re-checks scope under the same locks `update()` uses, and
+     * runs the observer's `deleted` audit row in the same transaction.
+     *
+     * @param  list<int>  $accessibleUnitIds
+     */
+    public function delete(Hardware $hardware, array $accessibleUnitIds): void
+    {
+        DB::transaction(function () use ($hardware, $accessibleUnitIds): void {
+            $lockedHardware = Hardware::query()
+                ->whereKey($hardware->getKey())
+                ->lockForUpdate()
+                ->first();
+
+            if ($lockedHardware === null) {
+                throw HardwareWriteException::hardwareMissing();
+            }
+
+            $currentNCode = (string) $lockedHardware->n_code;
+
+            $this->lockAccessiblePersons([$currentNCode], $accessibleUnitIds, $currentNCode);
+
+            $lockedHardware->delete();
+        });
+    }
+
+    /**
      * Lock the person row for `$nCode` FOR UPDATE and re-check existence and
      * organizational scope. Must be called inside a transaction. Shared by
      * every direct writer of `hardwares.n_code` (audit rollback/restore and
@@ -145,12 +178,22 @@ final class HardwareWriteService
      * transaction. Used by the bulk importer, which writes many hardware rows
      * in one sheet-wide transaction.
      *
+     * #2419: when `$currentNCode` is given, failures for that row carry
+     * `forCurrentPerson: true` so the caller can answer "the hardware record
+     * left my scope" instead of "the destination person is invalid". A blank
+     * current n_code (no owner row to verify) fails closed instead of being
+     * silently skipped by the empty-term filter.
+     *
      * @param  list<string>  $nCodes
      * @param  list<int>  $accessibleUnitIds
      */
-    public function lockAccessiblePersons(array $nCodes, array $accessibleUnitIds): void
+    public function lockAccessiblePersons(array $nCodes, array $accessibleUnitIds, ?string $currentNCode = null): void
     {
         $nCodes = $this->normalizeNCodes($nCodes);
+
+        if ($currentNCode !== null && ! in_array($currentNCode, $nCodes, true)) {
+            throw HardwareWriteException::personMissing(true);
+        }
 
         if ($nCodes === []) {
             return;
@@ -167,13 +210,14 @@ final class HardwareWriteService
 
         foreach ($nCodes as $nCode) {
             $person = $persons->get($nCode);
+            $forCurrent = $currentNCode !== null && $nCode === $currentNCode;
 
             if ($person === null) {
-                throw HardwareWriteException::personMissing();
+                throw HardwareWriteException::personMissing($forCurrent);
             }
 
             if (! in_array((int) $person->u_id, $accessible, true)) {
-                throw HardwareWriteException::personOutOfScope();
+                throw HardwareWriteException::personOutOfScope($forCurrent);
             }
         }
     }

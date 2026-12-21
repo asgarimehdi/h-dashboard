@@ -408,6 +408,60 @@ class HardwareAuditControllerTest extends TestCase
         ]);
     }
 
+    public function test_rollback_n_code_rejects_missing_destination_person(): void
+    {
+        $original = $this->hardware->n_code;
+        $gone = Person::factory()->create(['u_id' => $this->unit->id]);
+        $this->hardware->update(['n_code' => $gone->n_code]);
+        $this->hardware->update(['n_code' => $original]);
+        $gone->delete();
+
+        $audit = HardwareAudit::where('hardware_id', $this->hardware->id)
+            ->where('action', 'updated')->latest('id')->firstOrFail();
+
+        $token = $this->createTokenForUser($this->user, ['hardware:read', 'hardware:write']);
+        $response = $this->apiPost(
+            "/api/hardware/{$this->hardware->id}/audits/{$audit->id}/rollback",
+            ['field' => 'n_code'],
+            $token
+        );
+
+        $response->assertStatus(422)
+            ->assertJsonPath('message', 'Person not found.');
+        $this->assertDatabaseHas('hardwares', ['id' => $this->hardware->id, 'n_code' => $original]);
+        $this->assertDatabaseMissing('hardware_audits', [
+            'hardware_id' => $this->hardware->id,
+            'action' => 'rollback',
+        ]);
+    }
+
+    public function test_rollback_n_code_rejects_out_of_scope_destination_person(): void
+    {
+        $original = $this->hardware->n_code;
+        $otherUnit = Unit::factory()->create();
+        $outside = Person::factory()->create(['u_id' => $otherUnit->id]);
+        $this->hardware->update(['n_code' => $outside->n_code]);
+        $this->hardware->update(['n_code' => $original]);
+
+        $audit = HardwareAudit::where('hardware_id', $this->hardware->id)
+            ->where('action', 'updated')->latest('id')->firstOrFail();
+
+        $token = $this->createTokenForUser($this->user, ['hardware:read', 'hardware:write']);
+        $response = $this->apiPost(
+            "/api/hardware/{$this->hardware->id}/audits/{$audit->id}/rollback",
+            ['field' => 'n_code'],
+            $token
+        );
+
+        $response->assertStatus(403)
+            ->assertJsonPath('message', 'Cannot restore hardware to a person in an inaccessible unit.');
+        $this->assertDatabaseHas('hardwares', ['id' => $this->hardware->id, 'n_code' => $original]);
+        $this->assertDatabaseMissing('hardware_audits', [
+            'hardware_id' => $this->hardware->id,
+            'action' => 'rollback',
+        ]);
+    }
+
     public function test_export_endpoint_returns_downloadable_file(): void
     {
         $this->hardware->update(['cpu' => 'Intel i9']);
