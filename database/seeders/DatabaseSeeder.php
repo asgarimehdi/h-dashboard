@@ -84,6 +84,13 @@ class DatabaseSeeder extends Seeder
             $this->call(TicketSeeder::class);
         }
 
+        // #2422: synthetic demo patients/cases for the disease map. The
+        // DiseaseSeeder catalogue and UnitSeeder units it depends on are in
+        // the reference batch above; isAllowed() keeps production reference-only.
+        if (DemoDiseaseDataSeeder::isAllowed()) {
+            $this->call(DemoDiseaseDataSeeder::class);
+        }
+
         $this->call([
             PersonUserSeeder::class,
             CenterBoundarySeeder::class,

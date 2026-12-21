@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\User;
 use Database\Seeders\ActivityLogSeeder;
 use Database\Seeders\DatabaseSeeder;
+use Database\Seeders\DemoDiseaseDataSeeder;
 use Database\Seeders\PermissionSeeder;
 use Database\Seeders\PersonUserFromDeviceSeeder;
 use Database\Seeders\RoleSeeder;
@@ -20,6 +21,7 @@ use Tests\TestCase;
 covers([
     ActivityLogSeeder::class,
     DatabaseSeeder::class,
+    DemoDiseaseDataSeeder::class,
     PersonUserFromDeviceSeeder::class,
     RoleSeeder::class,
     TicketSeeder::class,
@@ -35,9 +37,9 @@ covers([
  *
  * #2322 — the same fail-closed rule now covers every seeder that creates
  * staff accounts or demo operational rows (PersonUserFromDeviceSeeder,
- * TicketSeeder, TodoSeeder, ActivityLogSeeder), and RoleSeeder no longer
- * promotes user ids 1..3 in production. A production seed is reference data
- * only, on the first run and on every re-seed.
+ * TicketSeeder, TodoSeeder, ActivityLogSeeder, DemoDiseaseDataSeeder), and
+ * RoleSeeder no longer promotes user ids 1..3 in production. A production
+ * seed is reference data only, on the first run and on every re-seed.
  */
 class SeederGuardTest extends TestCase
 {
@@ -118,6 +120,7 @@ class SeederGuardTest extends TestCase
             TodoSeeder::class,
             ActivityLogSeeder::class,
             TicketSeeder::class,
+            DemoDiseaseDataSeeder::class,
         ];
 
         foreach ($seeders as $seeder) {
@@ -148,6 +151,8 @@ class SeederGuardTest extends TestCase
         $this->assertDatabaseCount('todos', 0);
         $this->assertDatabaseCount('tickets', 0);
         $this->assertDatabaseCount('activity_logs', 0);
+        $this->assertDatabaseCount('patients', 0);
+        $this->assertDatabaseCount('disease_cases', 0);
     }
 
     public function test_role_seeder_does_not_promote_user_ids_in_production(): void
@@ -217,6 +222,8 @@ class SeederGuardTest extends TestCase
         $this->assertGreaterThan(0, DB::table('tickets')->count(), 'تیکت‌های دموی seeder باید در غیر production ساخته شوند.');
         $this->assertGreaterThan(0, DB::table('todos')->count(), 'کارهای دموی seeder باید در غیر production ساخته شوند.');
         $this->assertGreaterThan(0, DB::table('activity_logs')->count(), 'لاگ‌های دموی seeder باید در غیر production ساخته شوند.');
+        $this->assertDatabaseCount('patients', DemoDiseaseDataSeeder::PATIENT_COUNT);
+        $this->assertDatabaseCount('disease_cases', DemoDiseaseDataSeeder::CASE_COUNT);
     }
 
     public function test_database_seeder_does_not_lock_reference_data_in_production(): void
@@ -243,6 +250,8 @@ class SeederGuardTest extends TestCase
         $this->assertDatabaseCount('task_activities', 0);
         $this->assertDatabaseCount('todos', 0);
         $this->assertDatabaseCount('activity_logs', 0);
+        $this->assertDatabaseCount('patients', 0);
+        $this->assertDatabaseCount('disease_cases', 0);
     }
 
     public function test_production_reseed_adds_no_staff_or_demo_operational_rows(): void
@@ -271,6 +280,7 @@ class SeederGuardTest extends TestCase
             TodoSeeder::class,
             ActivityLogSeeder::class,
             TicketSeeder::class,
+            DemoDiseaseDataSeeder::class,
         ] as $seeder) {
             try {
                 $this->artisan('db:seed', [
@@ -294,6 +304,8 @@ class SeederGuardTest extends TestCase
         $this->assertDatabaseCount('task_activities', 0);
         $this->assertDatabaseCount('todos', 0);
         $this->assertDatabaseCount('activity_logs', 0);
+        $this->assertDatabaseCount('patients', 0);
+        $this->assertDatabaseCount('disease_cases', 0);
         $this->assertSame(0, DB::table('model_has_roles')->count());
     }
 }
