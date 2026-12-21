@@ -179,7 +179,8 @@ class AccessService
      * member of no units) returns `[]`, which fails closed on every caller.
      *
      * Only call this from locked unit-scope write paths (`UnitReparentService::update`,
-     * `UnitDeletionService::delete`, `UnitController::store`, `PersonController::store`).
+     * `UnitDeletionService::delete`, `UnitController::store`, `PersonController::store`,
+     * and the task API writes in `TodoController::store`/`update`/`toggleComplete`/`destroy`, #2424).
      *
      * @return array<int, int>
      */

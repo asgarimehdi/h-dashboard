@@ -7,7 +7,10 @@ use App\Http\Requests\TodoIndexRequest;
 use App\Http\Requests\UnitScopedRequest;
 use App\Http\Resources\TodoResource;
 use App\Models\Todo;
+use App\Models\Unit;
+use App\Models\User;
 use App\Rules\StrictInteger;
+use App\Services\AccessService;
 use App\Support\ApiError;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
@@ -106,18 +109,40 @@ class TodoController extends Controller
             return response()->json(['message' => 'Unauthorized to create todo in this unit.'], 403);
         }
 
-        $todo = Todo::create([
-            'title' => $validated['title'],
-            'start_at' => $validated['start_at'],
-            'end_at' => $validated['end_at'] ?? null,
-            'is_completed' => $validated['is_completed'] ?? false,
-            'unit_id' => $unitId,
-            'user_id' => $user->id,
-        ]);
+        // #2424: the snapshot check above is only a fast path. A concurrent
+        // reparent/membership revocation can take the destination unit out of
+        // scope (or delete it) before the insert — the old code answered a raw
+        // `todos_unit_fk` violation (500) or wrote into an out-of-scope unit.
+        // Lock the destination row (UnitReparentService locks the same row),
+        // then re-check the fresh uncached scope before creating.
+        $actor = $user instanceof User ? $user : null;
+        $destinationId = (int) $unitId;
+
+        $result = DB::transaction(function () use ($validated, $actor, $destinationId, $user): Todo|string {
+            $lockedUnit = Unit::query()->whereKey($destinationId)->lockForUpdate()->first();
+            $freshScope = app(AccessService::class)->freshUncachedAccessibleUnitIds($actor);
+
+            if ($lockedUnit === null || ! in_array($destinationId, array_map('intval', $freshScope), true)) {
+                return 'out_of_scope';
+            }
+
+            return Todo::create([
+                'title' => $validated['title'],
+                'start_at' => $validated['start_at'],
+                'end_at' => $validated['end_at'] ?? null,
+                'is_completed' => $validated['is_completed'] ?? false,
+                'unit_id' => $destinationId,
+                'user_id' => $user->id,
+            ]);
+        });
+
+        if ($result === 'out_of_scope') {
+            return response()->json(['message' => 'Unauthorized to create todo in this unit.'], 403);
+        }
 
         return response()->json([
             'success' => true,
-            'data' => new TodoResource($todo->load('unit')),
+            'data' => new TodoResource($result->load('unit')),
         ], 201);
     }
 
@@ -154,11 +179,22 @@ class TodoController extends Controller
         // under a row lock inside the write transaction; reading the route-bound
         // model let two concurrent partial updates each pass against the same
         // stale counterpart and commit an inverted range together.
-        $result = DB::transaction(function () use ($todo, $validated): Todo|string {
+        $result = DB::transaction(function () use ($todo, $validated, $request): Todo|string {
             $locked = Todo::query()->whereKey($todo->getKey())->lockForUpdate()->first();
 
             if ($locked === null) {
                 return 'missing';
+            }
+
+            // #2424: the pre-lock snapshot check is only a fast path. Re-check
+            // the null-unit/scope contract on the LOCKED row with a fresh
+            // uncached scope, so a concurrent unit move (web edit #2345), unit
+            // reparent or membership revocation that committed while this
+            // request waited is seen before any write.
+            $freshScope = app(AccessService::class)->freshUncachedAccessibleUnitIds($request->user());
+
+            if (! $this->isLockedTodoAccessible($locked, $freshScope, (int) $request->user()->id)) {
+                return 'out_of_scope';
             }
 
             if (array_key_exists('start_at', $validated) || array_key_exists('end_at', $validated)) {
@@ -182,6 +218,10 @@ class TodoController extends Controller
             return $locked;
         });
 
+        if ($result === 'out_of_scope') {
+            return response()->json(['message' => 'Unauthorized to update this todo.'], 403);
+        }
+
         if ($result === 'missing') {
             return response()->json(['message' => 'Todo no longer exists.'], 422);
         }
@@ -204,7 +244,31 @@ class TodoController extends Controller
             return response()->json(['message' => 'Unauthorized to delete this todo.'], 403);
         }
 
-        $todo->delete();
+        // #2424: lock the row and re-check the fresh scope before deleting —
+        // the pre-lock snapshot can be stale after a unit move, reparent or
+        // membership revocation. A row deleted while we waited keeps the
+        // existing idempotent success response (it is already gone).
+        $result = DB::transaction(function () use ($request, $todo): string {
+            $locked = Todo::query()->whereKey($todo->getKey())->lockForUpdate()->first();
+
+            if ($locked === null) {
+                return 'missing';
+            }
+
+            $freshScope = app(AccessService::class)->freshUncachedAccessibleUnitIds($request->user());
+
+            if (! $this->isLockedTodoAccessible($locked, $freshScope, (int) $request->user()->id)) {
+                return 'out_of_scope';
+            }
+
+            $locked->delete();
+
+            return 'deleted';
+        });
+
+        if ($result === 'out_of_scope') {
+            return response()->json(['message' => 'Unauthorized to delete this todo.'], 403);
+        }
 
         return response()->json([
             'success' => true,
@@ -224,19 +288,37 @@ class TodoController extends Controller
         // derive the new value from the LOCKED read, write inside the same
         // transaction. The write goes through the model so `Todo::updated` still
         // fires (AppServiceProvider invalidates report_todos + dashboard).
-        $toggled = DB::transaction(function () use ($todo): bool {
-            $rows = DB::select('SELECT id, is_completed FROM todos WHERE id = ? FOR UPDATE', [$todo->id]);
+        //
+        // #2424: the locked read also carries `unit_id`/`user_id`, so the
+        // null-unit/scope contract is re-checked against the fresh uncached
+        // scope on the locked row, not the pre-lock route-bound snapshot.
+        $toggled = DB::transaction(function () use ($request, $todo): string {
+            $rows = DB::select(
+                'SELECT id, is_completed, unit_id, user_id FROM todos WHERE id = ? FOR UPDATE',
+                [$todo->id],
+            );
 
             if ($rows === []) {
-                return false;
+                return 'missing';
             }
 
-            $todo->update(['is_completed' => ! (bool) $rows[0]->is_completed]);
+            $locked = $rows[0];
+            $freshScope = app(AccessService::class)->freshUncachedAccessibleUnitIds($request->user());
 
-            return true;
+            if (! $this->isLockedTodoAccessible($locked, $freshScope, (int) $request->user()->id)) {
+                return 'out_of_scope';
+            }
+
+            $todo->update(['is_completed' => ! (bool) $locked->is_completed]);
+
+            return 'ok';
         });
 
-        if (! $toggled) {
+        if ($toggled === 'out_of_scope') {
+            return response()->json(['message' => 'Unauthorized to modify this todo.'], 403);
+        }
+
+        if ($toggled === 'missing') {
             return response()->json(['message' => 'Todo no longer exists.'], 422);
         }
 
@@ -244,6 +326,27 @@ class TodoController extends Controller
             'success' => true,
             'data' => new TodoResource($todo->load('unit')),
         ]);
+    }
+
+    /**
+     * #2424: the null-unit/unit-scope contract evaluated on the row a write
+     * has just locked — never on the route-bound snapshot that passed the
+     * pre-flight gate. Mirrors `Todo::scopeAccessibleTo()`: a null-unit row
+     * belongs to its creator, any other row needs its `unit_id` in the fresh
+     * uncached scope. Strict int comparison throughout; an empty scope fails
+     * closed.
+     *
+     * @param  array<int, int>  $freshScope
+     */
+    private function isLockedTodoAccessible(Todo|\stdClass $locked, array $freshScope, int $actorId): bool
+    {
+        $unitId = $locked->unit_id ?? null;
+
+        if ($unitId === null) {
+            return (int) ($locked->user_id ?? 0) === $actorId;
+        }
+
+        return in_array((int) $unitId, array_map('intval', $freshScope), true);
     }
 
     /**
