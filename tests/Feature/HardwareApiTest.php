@@ -349,6 +349,19 @@ class HardwareApiTest extends TestCase
         $this->assertDatabaseMissing('hardwares', ['id' => $hardware->id]);
     }
 
+    public function test_destroy_returns_403_when_owner_person_is_missing(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['manage_hardware']);
+        $hardware = Hardware::create(['n_code' => '9999999999', 'pc_name' => 'ORPHAN-PC']);
+
+        $token = $this->createApiToken($user, ['hardware:read', 'hardware:write']);
+        $response = $this->apiDelete("/api/hardware/{$hardware->id}", $token);
+
+        $response->assertStatus(403)
+            ->assertJsonPath('message', 'Hardware record not accessible.');
+        $this->assertDatabaseHas('hardwares', ['id' => $hardware->id]);
+    }
+
     /**
      * #2174: a non-numeric `{hardware}` segment must be rejected by the route
      * constraint (404), never reach implicit binding — PostgreSQL then fails the

@@ -267,7 +267,20 @@ class HardwareController extends Controller
     {
         $this->assertAccessible($request, $hardware);
 
-        $hardware->delete();
+        // #2419: lock the hardware row and its current owner, then re-check
+        // scope inside the transaction. The check above is only a snapshot; a
+        // concurrent transfer/re-point must not delete a record that has left
+        // the caller's scope. The observer's `deleted` audit row now commits or
+        // rolls back atomically with the delete.
+        try {
+            app(HardwareWriteService::class)->delete($hardware, $request->accessibleIds());
+        } catch (HardwareWriteException $e) {
+            if ($e->reason === HardwareWriteException::HARDWARE_MISSING) {
+                return ApiError::notFound();
+            }
+
+            return response()->json(['message' => 'Hardware record not accessible.'], 403);
+        }
 
         return response()->json(['success' => true, 'message' => 'حذف شد']);
     }
