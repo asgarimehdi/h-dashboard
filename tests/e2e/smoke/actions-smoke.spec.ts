@@ -132,9 +132,10 @@ test.describe('smoke — main journeys (actions, not just loads)', () => {
   });
 
   test('disease case create end-to-end (new patient + case)', async ({ page }) => {
-    // No cases are seeded, so the list leg cannot assert rows — the real
-    // journey is the create form: new patient inline (the kodMelli lookup
-    // finds nothing) → disease + diagnosed date → submit → the case lists.
+    // The real journey is the create form: new patient inline (the kodMelli
+    // lookup finds nothing) → disease + diagnosed date → submit → the case
+    // lists. Synthetic demo cases are seeded in non-production (#2422), so
+    // the list assertion targets the new patient's row, not the first row.
     await page.goto('/disease/create');
     await page.waitForLoadState('networkidle');
 
@@ -187,10 +188,14 @@ test.describe('smoke — main journeys (actions, not just loads)', () => {
       timeout: 10000,
     });
 
-    // The new case now lists on /disease.
+    // The new case now lists on /disease. Demo cases (#2422) are seeded in
+    // non-production and may sort above it, so find the row by the new
+    // patient's name instead of assuming the first row.
     await page.goto('/disease');
     await page.waitForLoadState('networkidle');
-    await expect(page.locator('table tbody tr').first()).toContainText('اسمک');
+    await expect(page.locator('table tbody tr', { hasText: 'اسمک' }).first()).toContainText(
+      'اسمک تست',
+    );
   });
 
   test('ticket create lands with a success toast', async ({ page }) => {
