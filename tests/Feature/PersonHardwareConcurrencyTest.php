@@ -251,6 +251,94 @@ $kernel->terminate($request, $response);
 touch($done.'.done');
 PHP;
 
+    private const API_DELETE_HARDWARE_CHILD = <<<'PHP'
+$base = $argv[1];
+require $base.'/vendor/autoload.php';
+$app = require $base.'/bootstrap/app.php';
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+
+$hardwareId = (int) $argv[2];
+$token = (string) $argv[3];
+$done = (string) $argv[4];
+
+file_put_contents($done.'.pid', (string) Illuminate\Support\Facades\DB::selectOne('select pg_backend_pid() as pid')->pid);
+
+$request = Illuminate\Http\Request::create(
+    '/api/hardware/'.$hardwareId,
+    'DELETE',
+    [], [], [],
+    [
+        'HTTP_AUTHORIZATION' => 'Bearer '.$token,
+        'HTTP_ACCEPT' => 'application/json',
+    ]
+);
+
+$kernel = $app->make(Illuminate\Contracts\Http\Kernel::class);
+$response = $kernel->handle($request);
+echo $response->getStatusCode(), "\n", $response->getContent();
+$kernel->terminate($request, $response);
+touch($done.'.done');
+PHP;
+
+    private const API_AUDIT_ROLLBACK_FIELD_CHILD = <<<'PHP'
+$base = $argv[1];
+require $base.'/vendor/autoload.php';
+$app = require $base.'/bootstrap/app.php';
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+
+$hardwareId = (int) $argv[2];
+$auditId = (int) $argv[3];
+$token = (string) $argv[4];
+$field = (string) $argv[5];
+$done = (string) $argv[6];
+
+file_put_contents($done.'.pid', (string) Illuminate\Support\Facades\DB::selectOne('select pg_backend_pid() as pid')->pid);
+
+$request = Illuminate\Http\Request::create(
+    '/api/hardware/'.$hardwareId.'/audits/'.$auditId.'/rollback',
+    'POST',
+    ['field' => $field],
+    [], [],
+    [
+        'HTTP_AUTHORIZATION' => 'Bearer '.$token,
+        'HTTP_ACCEPT' => 'application/json',
+    ]
+);
+
+$kernel = $app->make(Illuminate\Contracts\Http\Kernel::class);
+$response = $kernel->handle($request);
+echo $response->getStatusCode(), "\n", $response->getContent();
+$kernel->terminate($request, $response);
+touch($done.'.done');
+PHP;
+
+    private const PERSON_TRANSFER_CHILD = <<<'PHP'
+$base = $argv[1];
+require $base.'/vendor/autoload.php';
+$app = require $base.'/bootstrap/app.php';
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+
+$nCode = (string) $argv[2];
+$unitId = (int) $argv[3];
+$pause = (string) $argv[4];
+
+$db = Illuminate\Support\Facades\DB::connection();
+$db->beginTransaction();
+$db->table('persons')->where('n_code', $nCode)->lockForUpdate()->first();
+$db->table('persons')->where('n_code', $nCode)->update(['u_id' => $unitId]);
+touch($pause.'.paused');
+$deadline = microtime(true) + 30;
+while (! is_file($pause.'.proceed') && microtime(true) < $deadline) {
+    usleep(20_000);
+}
+if (! is_file($pause.'.proceed')) {
+    fwrite(STDERR, 'proceed timeout');
+    exit(4);
+}
+$db->commit();
+echo 'ok';
+PHP;
+
     private const LIVEWIRE_AUDIT_ROLLBACK_CHILD = <<<'PHP'
 $base = $argv[1];
 require $base.'/vendor/autoload.php';
@@ -523,7 +611,7 @@ PHP;
             $this->assertSame(0, $deleteResult->exitCode(), 'Delete child failed: '.$deleteResult->errorOutput());
             $this->assertSame(0, $rollbackResult->exitCode(), 'Rollback child failed: '.$rollbackResult->errorOutput());
             $this->assertSame('200', trim($deleteResult->output()));
-            $this->assertNotSame('200', trim($rollbackResult->output()), 'Audit rollback must not commit against a deleted person.');
+            $this->assertSame('422', trim($rollbackResult->output()), 'Audit rollback must refuse a deleted destination person.');
 
             $this->assertSame(0, $this->orphanHardwareCount($fixture['target']->n_code));
             $this->assertSame($fixture['actorPerson']->n_code, $hardware->fresh()->n_code);
@@ -777,6 +865,237 @@ PHP;
             $this->cleanUp($fixture, [$hardware->id]);
             $this->removeDir($dir);
         }
+    }
+
+    public function test_api_hardware_destroy_racing_person_transfer_is_refused(): void
+    {
+        $fixture = $this->createFixture();
+        $otherUnit = Unit::factory()->create();
+        $hardware = Hardware::create([
+            'n_code' => $fixture['target']->n_code,
+            'pc_name' => 'RACE_DESTROY_TARGET',
+            'shutdown' => false,
+            'mark' => false,
+        ]);
+        $hardwareId = $hardware->id;
+        $dir = $this->makeDir('api-destroy-race');
+        $processes = [];
+
+        try {
+            $transfer = Process::env($this->childEnvironment())->path(base_path())->timeout(60)->start([
+                PHP_BINARY, '-r', self::PERSON_TRANSFER_CHILD, base_path(), $fixture['target']->n_code, (string) $otherUnit->id, $dir.'/transfer',
+            ]);
+            $processes[] = $transfer;
+
+            $this->awaitFile($dir.'/transfer.paused', 'person transfer pause');
+
+            $delete = Process::env($this->childEnvironment())->path(base_path())->timeout(60)->start([
+                PHP_BINARY, '-r', self::API_DELETE_HARDWARE_CHILD, base_path(), (string) $hardwareId, $fixture['token'], $dir.'/delete',
+            ]);
+            $processes[] = $delete;
+
+            $this->awaitDoneOrWaitingOn($dir.'/delete', 'persons');
+
+            touch($dir.'/transfer.proceed');
+
+            $transferResult = $transfer->wait();
+            $deleteResult = $delete->wait();
+
+            $this->assertSame(0, $transferResult->exitCode(), 'Transfer child failed: '.$transferResult->errorOutput());
+            $this->assertSame(0, $deleteResult->exitCode(), 'Delete child failed: '.$deleteResult->errorOutput());
+
+            [$status, $body] = $this->childResponse($deleteResult->output());
+            $this->assertSame('403', $status);
+            $this->assertSame(['message' => 'Hardware record not accessible.'], $body);
+
+            $this->assertDatabaseHas('hardwares', ['id' => $hardwareId, 'n_code' => $fixture['target']->n_code]);
+            $this->assertSame(0, HardwareAudit::where('hardware_id', $hardwareId)->where('action', 'deleted')->count());
+        } finally {
+            $this->stopProcesses($processes);
+            $this->cleanUp($fixture, [$hardwareId]);
+            $otherUnit->delete();
+            $this->removeDir($dir);
+        }
+    }
+
+    public function test_api_hardware_destroy_succeeds_under_person_lock_contention(): void
+    {
+        $fixture = $this->createFixture();
+        $hardware = Hardware::create([
+            'n_code' => $fixture['target']->n_code,
+            'pc_name' => 'RACE_DESTROY_CONTENTION',
+            'shutdown' => false,
+            'mark' => false,
+        ]);
+        $hardwareId = $hardware->id;
+        $dir = $this->makeDir('api-destroy-contention');
+        $processes = [];
+
+        try {
+            $transfer = Process::env($this->childEnvironment())->path(base_path())->timeout(60)->start([
+                PHP_BINARY, '-r', self::PERSON_TRANSFER_CHILD, base_path(), $fixture['target']->n_code, (string) $fixture['unit']->id, $dir.'/transfer',
+            ]);
+            $processes[] = $transfer;
+
+            $this->awaitFile($dir.'/transfer.paused', 'person lock pause');
+
+            $delete = Process::env($this->childEnvironment())->path(base_path())->timeout(60)->start([
+                PHP_BINARY, '-r', self::API_DELETE_HARDWARE_CHILD, base_path(), (string) $hardwareId, $fixture['token'], $dir.'/delete',
+            ]);
+            $processes[] = $delete;
+
+            $this->awaitDoneOrWaitingOn($dir.'/delete', 'persons');
+
+            touch($dir.'/transfer.proceed');
+
+            $transferResult = $transfer->wait();
+            $deleteResult = $delete->wait();
+
+            $this->assertSame(0, $transferResult->exitCode(), 'Transfer child failed: '.$transferResult->errorOutput());
+            $this->assertSame(0, $deleteResult->exitCode(), 'Delete child failed: '.$deleteResult->errorOutput());
+
+            [$status, $body] = $this->childResponse($deleteResult->output());
+            $this->assertSame('200', $status);
+            $this->assertSame(['success' => true, 'message' => 'حذف شد'], $body);
+
+            $this->assertFalse(Hardware::whereKey($hardwareId)->exists());
+            $this->assertSame(1, HardwareAudit::where('hardware_id', $hardwareId)->where('action', 'deleted')->count());
+        } finally {
+            $this->stopProcesses($processes);
+            $this->cleanUp($fixture, [$hardwareId]);
+            $this->removeDir($dir);
+        }
+    }
+
+    public function test_api_audit_rollback_non_n_code_racing_person_transfer_is_refused(): void
+    {
+        $fixture = $this->createFixture();
+        $otherUnit = Unit::factory()->create();
+        $hardware = Hardware::create([
+            'n_code' => $fixture['target']->n_code,
+            'pc_name' => 'RACE_PC_OLD',
+            'shutdown' => false,
+            'mark' => false,
+        ]);
+        $hardware->update(['pc_name' => 'RACE_PC_NEW']);
+        $audit = HardwareAudit::where('hardware_id', $hardware->id)
+            ->where('action', 'updated')
+            ->latest('id')
+            ->firstOrFail();
+        $hardwareId = $hardware->id;
+        $dir = $this->makeDir('api-rollback-field-race');
+        $processes = [];
+
+        try {
+            $transfer = Process::env($this->childEnvironment())->path(base_path())->timeout(60)->start([
+                PHP_BINARY, '-r', self::PERSON_TRANSFER_CHILD, base_path(), $fixture['target']->n_code, (string) $otherUnit->id, $dir.'/transfer',
+            ]);
+            $processes[] = $transfer;
+
+            $this->awaitFile($dir.'/transfer.paused', 'person transfer pause');
+
+            $rollback = Process::env($this->childEnvironment())->path(base_path())->timeout(60)->start([
+                PHP_BINARY, '-r', self::API_AUDIT_ROLLBACK_FIELD_CHILD, base_path(), (string) $hardwareId, (string) $audit->id, $fixture['token'], 'pc_name', $dir.'/rollback',
+            ]);
+            $processes[] = $rollback;
+
+            $this->awaitDoneOrWaitingOn($dir.'/rollback', 'persons');
+
+            touch($dir.'/transfer.proceed');
+
+            $transferResult = $transfer->wait();
+            $rollbackResult = $rollback->wait();
+
+            $this->assertSame(0, $transferResult->exitCode(), 'Transfer child failed: '.$transferResult->errorOutput());
+            $this->assertSame(0, $rollbackResult->exitCode(), 'Rollback child failed: '.$rollbackResult->errorOutput());
+
+            [$status, $body] = $this->childResponse($rollbackResult->output());
+            $this->assertSame('403', $status);
+            $this->assertSame(['message' => 'Hardware record not accessible.'], $body);
+
+            $this->assertSame('RACE_PC_NEW', $hardware->fresh()->pc_name);
+            $this->assertSame(0, HardwareAudit::where('hardware_id', $hardwareId)->where('action', 'rollback')->count());
+        } finally {
+            $this->stopProcesses($processes);
+            $this->cleanUp($fixture, [$hardwareId]);
+            $otherUnit->delete();
+            $this->removeDir($dir);
+        }
+    }
+
+    public function test_api_audit_n_code_rollback_racing_person_transfer_refuses_out_of_scope_current_owner(): void
+    {
+        $fixture = $this->createFixture();
+        $otherUnit = Unit::factory()->create();
+        $hardware = Hardware::create([
+            'n_code' => $fixture['target']->n_code,
+            'pc_name' => 'RACE_NCODE_TARGET',
+            'shutdown' => false,
+            'mark' => false,
+        ]);
+        $audit = HardwareAudit::create([
+            'hardware_id' => $hardware->id,
+            'user_id' => $fixture['user']->id,
+            'action' => 'updated',
+            'changes' => [[
+                'field' => 'n_code',
+                'old' => $fixture['actorPerson']->n_code,
+                'new' => $fixture['target']->n_code,
+            ]],
+            'source' => 'api',
+        ]);
+        $hardwareId = $hardware->id;
+        $dir = $this->makeDir('api-rollback-ncode-race');
+        $processes = [];
+
+        try {
+            $transfer = Process::env($this->childEnvironment())->path(base_path())->timeout(60)->start([
+                PHP_BINARY, '-r', self::PERSON_TRANSFER_CHILD, base_path(), $fixture['target']->n_code, (string) $otherUnit->id, $dir.'/transfer',
+            ]);
+            $processes[] = $transfer;
+
+            $this->awaitFile($dir.'/transfer.paused', 'person transfer pause');
+
+            $rollback = Process::env($this->childEnvironment())->path(base_path())->timeout(60)->start([
+                PHP_BINARY, '-r', self::API_AUDIT_ROLLBACK_FIELD_CHILD, base_path(), (string) $hardwareId, (string) $audit->id, $fixture['token'], 'n_code', $dir.'/rollback',
+            ]);
+            $processes[] = $rollback;
+
+            $this->awaitDoneOrWaitingOn($dir.'/rollback', 'persons');
+
+            touch($dir.'/transfer.proceed');
+
+            $transferResult = $transfer->wait();
+            $rollbackResult = $rollback->wait();
+
+            $this->assertSame(0, $transferResult->exitCode(), 'Transfer child failed: '.$transferResult->errorOutput());
+            $this->assertSame(0, $rollbackResult->exitCode(), 'Rollback child failed: '.$rollbackResult->errorOutput());
+
+            [$status, $body] = $this->childResponse($rollbackResult->output());
+            $this->assertSame('403', $status);
+            $this->assertSame(['message' => 'Hardware record not accessible.'], $body);
+
+            $this->assertSame($fixture['target']->n_code, $hardware->fresh()->n_code);
+            $this->assertSame(0, HardwareAudit::where('hardware_id', $hardwareId)->where('action', 'rollback')->count());
+        } finally {
+            $this->stopProcesses($processes);
+            $this->cleanUp($fixture, [$hardwareId]);
+            $otherUnit->delete();
+            $this->removeDir($dir);
+        }
+    }
+
+    /**
+     * @return array{0: string, 1: array<mixed>}
+     */
+    private function childResponse(string $output): array
+    {
+        $parts = explode("\n", trim($output), 2);
+        $this->assertCount(2, $parts, 'Child did not emit status + body: '.$output);
+        $decoded = json_decode($parts[1], true);
+        $this->assertIsArray($decoded, 'Child body is not a JSON object: '.$parts[1]);
+
+        return [trim($parts[0]), $decoded];
     }
 
     private function hardwareImportCsv(string $nCode, string $pcName): string

@@ -240,6 +240,27 @@ test('a full backup of an empty database restores cleanly', function () {
     }
 });
 
+test('a full restore can be applied twice with the same archive', function () {
+    seedBackupGraph();
+
+    $archive = app(BackupService::class)->exportAll();
+    $manifest = $this->backupZipJson($archive->path, 'manifest.json');
+    $expectedRows = array_sum(array_column($manifest['tables'], 'rows'));
+
+    $first = app(RestoreService::class)->restoreArchive($archive->path);
+    $second = app(RestoreService::class)->restoreArchive($archive->path);
+
+    $unitsRows = collect($manifest['tables'])->firstWhere('table', 'units')['rows'];
+
+    expect($first->full)->toBeTrue()
+        ->and($second->full)->toBeTrue()
+        ->and($first->rowCount)->toBe($expectedRows)
+        ->and($second->rowCount)->toBe($expectedRows)
+        ->and(DB::table('units')->count())->toBe($unitsRows)
+        ->and(DB::table('hardwares')->where('n_code', '1234567890')->count())->toBe(1)
+        ->and(DB::table('hardware_audits')->where('user_id', 1001)->count())->toBe(1);
+});
+
 test('a full restore leaves the sequences ready for the next create', function () {
     seedBackupGraph();
 

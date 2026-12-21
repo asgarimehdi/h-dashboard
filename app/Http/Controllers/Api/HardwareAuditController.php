@@ -204,12 +204,19 @@ class HardwareAuditController extends Controller
                     return 'stale';
                 }
 
-                // #2274: locking hardware first then the destination person
-                // keeps update()'s lock order and serializes this write with
-                // PersonService::delete() (the pre-check above is a snapshot).
+                // #2419: lock the current owner (and, when restoring `n_code`,
+                // the destination) under the hardware lock for every field, not
+                // only `n_code`. The pre-check above and the snapshot at the
+                // top of this action are only fast paths; a transfer or
+                // re-point that commits in between must not let the rollback
+                // land on a record outside the caller's scope.
+                $currentNCode = (string) $locked->n_code;
+                $nCodes = [$currentNCode];
                 if ($request->field === 'n_code' && $restoredValue !== null) {
-                    app(HardwareWriteService::class)->lockAccessiblePerson((string) $restoredValue, $accessibleIds);
+                    $nCodes[] = (string) $restoredValue;
                 }
+
+                app(HardwareWriteService::class)->lockAccessiblePersons($nCodes, $accessibleIds, $currentNCode);
 
                 $locked->update([$request->field => $restoredValue]);
 
@@ -220,6 +227,10 @@ class HardwareAuditController extends Controller
                 return 'ok';
             });
         } catch (HardwareWriteException $e) {
+            if ($e->forCurrentPerson) {
+                return response()->json(['message' => 'Hardware record not accessible.'], 403);
+            }
+
             if ($e->reason === HardwareWriteException::PERSON_MISSING) {
                 return response()->json(['message' => 'Person not found.'], 422);
             }

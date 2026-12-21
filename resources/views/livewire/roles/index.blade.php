@@ -255,8 +255,18 @@ return new class extends Component
         // transaction after the shared authorization lock is held, so a
         // concurrent assignment or permission change cannot slip between the
         // snapshot and the rewrite.
-        \Illuminate\Support\Facades\DB::transaction(function () use ($role): void {
+        $roleId = (int) $role->getKey();
+
+        \Illuminate\Support\Facades\DB::transaction(function () use ($roleId): void {
             \App\Support\AuthorizationMutationLock::acquire();
+
+            // #2412: re-read the actor and role under the lock and re-take the
+            // delegation ceiling/name guards before touching any pivot.
+            $actor = User::query()->findOrFail($this->actor()->id);
+            $role = Role::with('permissions')->findOrFail($roleId);
+
+            RoleGuard::assertCanMutateRole($actor, $role, $this->name, $this->permissions);
+            RoleGuard::assertAdminRoleKeepsItsName($role, $this->name);
 
             $permissionsBefore = $role->permissions()->pluck('name')->sort()->values()->all();
             $holderIds = $role->users()->pluck('users.id')->all();
