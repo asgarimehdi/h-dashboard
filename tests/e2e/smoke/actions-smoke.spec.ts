@@ -188,14 +188,19 @@ test.describe('smoke — main journeys (actions, not just loads)', () => {
       timeout: 10000,
     });
 
-    // The new case now lists on /disease. Demo cases (#2422) are seeded in
-    // non-production and may sort above it, so find the row by the new
-    // patient's name instead of assuming the first row.
+    // The new case sorts behind the older seeded demo cases (#2422), so
+    // narrow the list by the new patient's national code instead of
+    // assuming the row is on the first page.
     await page.goto('/disease');
     await page.waitForLoadState('networkidle');
-    await expect(page.locator('table tbody tr', { hasText: 'اسمک' }).first()).toContainText(
-      'اسمک تست',
-    );
+
+    const search = waitForLivewire(page);
+    await page.locator('input[wire\\:model\\.live\\.debounce\\.500ms="search"]').fill(code);
+    await search;
+
+    const row = page.locator('table tbody tr', { hasText: code });
+    await expect(row).toHaveCount(1);
+    await expect(row).toContainText('اسمک تست');
   });
 
   test('ticket create lands with a success toast', async ({ page }) => {
