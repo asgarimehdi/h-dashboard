@@ -498,6 +498,17 @@ return new class extends Component
                 \App\Support\AuthorizationMutationLock::acquire();
                 $this->assertAssignedAuthorizationStillExists();
 
+                // #2412: the pre-transaction ceiling/scope checks are fast UX
+                // only. Re-take the decision inside the lock with freshly read
+                // rows, or a concurrent admin edit could make the submitted
+                // set amplify the actor's current privileges.
+                $actor = User::query()->findOrFail($this->actorId());
+                $this->assertUnitIdsInScope($this->unit_ids);
+
+                if (! empty($this->role_ids) || ! empty($this->user_permissions)) {
+                    RoleGuard::assertCanAssign($actor, null, $this->role_ids, $this->user_permissions);
+                }
+
                 $user = User::create([
                     'n_code' => $this->n_code,
                     'password' => $passwordHash,
@@ -614,13 +625,25 @@ return new class extends Component
                 // against `delete()`, which took the admins first; both paths
                 // now share `lockAdminSurvivorSet()`.
                 $user = User::withTrashed()->findOrFail($this->editing_user_id);
+                $actor = User::query()->findOrFail($this->actorId());
+
+                // #2412: re-take scope and ceiling inside the lock using fresh
+                // actor/target rows. The delta stays relative to the fresh
+                // target so an unchanged edit above the ceiling still saves.
+                $this->assertUserInScope($user);
+                $this->assertUnitIdsInScope($user->units()->pluck('units.id')->all());
+                $this->assertUnitIdsInScope($this->unit_ids);
+
+                if (! empty($this->role_ids) || ! empty($this->user_permissions)) {
+                    RoleGuard::assertCanAssign($actor, $user, $this->role_ids, $this->user_permissions);
+                }
 
                 $lockedUsers = RoleGuard::lockAdminSurvivorSet($user);
                 $user = $lockedUsers->first(
                     static fn (User $lockedRow): bool => $lockedRow->is($user)
                 ) ?? $user;
 
-                if ($user->hasRole('admin') && ! $this->actor()->hasRole('admin')) {
+                if ($user->hasRole('admin') && ! $actor->hasRole('admin')) {
                     abort(403, 'تنها مدیران می‌توانند کاربران مدیر را ویرایش کنند.');
                 }
 

@@ -223,15 +223,26 @@ return new class extends Component
             $this->verifyPasswordConfirmation();
         }
 
+        $permissionId = (int) $permission->getKey();
+
         try {
-            \Illuminate\Support\Facades\DB::transaction(function () use ($permission): void {
+            \Illuminate\Support\Facades\DB::transaction(function () use ($permissionId): void {
                 \App\Support\AuthorizationMutationLock::acquire();
+
+                // #2412: re-read the actor and permission under the lock and
+                // re-take both guards so a concurrent admin edit cannot race
+                // the pre-transaction snapshot.
+                $actor = \App\Models\User::query()->findOrFail($this->actor()->id);
+                $permission = Permission::query()->findOrFail($permissionId);
+
+                \App\Support\RoleGuard::assertCanMutatePermission($actor, $permission, $this->name);
+                \App\Support\RoleGuard::assertCriticalPermissionKeepsItsName($permission, $this->name);
 
                 // #2327: re-read the current name and holders INSIDE the
                 // transaction after the shared authorization lock is held, so
                 // a concurrent rename/assignment cannot be missed.
-                $currentName = Permission::query()->whereKey($permission->getKey())->value('name');
-                $revokesHolders = $currentName !== null && $currentName !== $this->name;
+                $currentName = $permission->name;
+                $revokesHolders = $currentName !== $this->name;
                 $holderIds = $revokesHolders ? $this->permissionHolderIds($permission) : [];
 
                 // #2238: lock the holders before the rename/delete-all, even
@@ -244,6 +255,9 @@ return new class extends Component
             $this->success("$this->name بروزرسانی شد ", 'با موفقیت', position: 'toast-bottom');
             $this->reset();
             $this->modal = false;
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $e) {
+            // #2412: an in-lock abort(403) must stay a 403, never a toast.
+            throw $e;
         } catch (\Exception $e) {
             $this->error('خطا در ویرایش', position: 'toast-bottom');
         }
