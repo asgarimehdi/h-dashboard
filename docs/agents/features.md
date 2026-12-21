@@ -10,6 +10,12 @@
 
 `ActivityLogService::write()` is the single insert path (`log()`/`logAs()` call it; `created()`/`deleted()`/`login()`/`logout()`/`updated()` call `log()`). Callers pass **explicit allowlisted deltas**, never a raw model array (`getAttributes()`, `getChanges()`, `toArray()`) and never a national code/phone/email inside `description` — it is stored and rendered verbatim. `write()` strips `DENIED_KEYS` (passwords and tokens, `n_code`/`kod_melli`/`phone`/`email`, `birth_date`/`hire_date`) from both value sets, recursively, lowercased. A payload with only denied keys is stored as `[]`. The strip is forward-only: rows already in `activity_logs` / `activity_log_archives` are untouched, and a direct `ActivityLog::create()` bypasses it — which is why the service is the only allowed write path.
 
+## Synthetic disease demo data (issue #2422)
+
+`database/seeders/DemoDiseaseDataSeeder.php` seeds **clearly fabricated** demo patients and disease cases so the disease map layers have visible aggregate data in development/testing. It is not real person data: patients occupy the reserved synthetic national-code namespace `9999000001`–`9999000120` (`RESERVED_N_CODE_PREFIX = '999900'`) with synthetic names, and no patient coordinates are invented — each case uses a seeded active base unit (`BaseUnitTypes::IDS`) that has `lat`/`lng` and a `region_id`, so both unit-marker and region-choropleth views have cases. Counts are fixed at 120 patients and 180 cases, rotating across all active diseases with ≥1 case per active disease; `fields` matches each active `DiseaseFieldDef.field_key`/type/options and diagnosis dates sit within the last 12 months.
+
+`DatabaseSeeder` calls it only when `DemoDiseaseDataSeeder::isAllowed()` is true (local/testing/development, same fail-closed `isAllowed()` pattern as #2322); direct `db:seed --class=DemoDiseaseDataSeeder` also throws `RuntimeException` in production and creates nothing. It runs after the reference batch (`UnitSeeder` + `DiseaseSeeder` prerequisites) and is idempotent via fixed patient key + `(patient_id, disease_id)` `firstOrCreate` lookups — never truncating tables and never editing existing manual/real rows. Map APIs stay aggregate-only; no patient PII is returned. Pinned by `DemoDiseaseDataSeederTest` and `SeederGuardTest`.
+
 ## Dead Routes & Components Removed (Phase 4)
 
 These components and routes were removed — do not recreate:
