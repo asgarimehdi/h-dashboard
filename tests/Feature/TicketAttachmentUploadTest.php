@@ -10,8 +10,10 @@ use App\Models\Ticket;
 use App\Models\Unit;
 use App\Models\User;
 use Database\Seeders\PermissionSeeder;
+use Illuminate\Filesystem\FilesystemAdapter;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
@@ -272,6 +274,35 @@ class TicketAttachmentUploadTest extends TestCase
         $this->assertSame([], Storage::disk('local')->allFiles('attachments'));
     }
 
+    public function test_upload_returns_500_without_creating_rows_when_the_disk_write_fails(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['manage_unit_tickets']);
+        $ticket = $this->makeTicket($user, $unit);
+        $token = $this->createApiToken($user, ['tickets:write']);
+
+        Log::spy();
+
+        $realLocal = Storage::disk('local');
+        Storage::set('local', new class($realLocal->getDriver(), $realLocal->getAdapter(), $realLocal->getConfig()) extends FilesystemAdapter
+        {
+            public function putFileAs($path, $file, $name = null, $options = [])
+            {
+                return false;
+            }
+        });
+
+        $this->apiMultipartPost($this->uploadUrl($ticket), [
+            'file' => UploadedFile::fake()->create('damage.jpg', 10, 'image/jpeg'),
+        ], $token)
+            ->assertStatus(500)
+            ->assertJson(['message' => 'Failed to store the uploaded file.']);
+
+        $this->assertSame(0, Attachment::count());
+        $this->assertSame(0, TaskActivity::where('ticket_id', $ticket->id)->count());
+        $this->assertSame([], Storage::disk('local')->allFiles('attachments'));
+        Log::shouldHaveReceived('error')->once();
+    }
+
     public function test_upload_is_rejected_once_the_ticket_has_five_attachments(): void
     {
         ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['manage_unit_tickets']);
@@ -371,6 +402,65 @@ class TicketAttachmentUploadTest extends TestCase
 
         $this->assertSame($expected, $attachment->file_name);
         $this->assertLessThanOrEqual(Attachment::FILE_NAME_MAX_LENGTH, mb_strlen($attachment->file_name));
+    }
+
+    public function test_create_returns_500_and_deletes_stored_files_when_a_later_file_cannot_be_stored(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['create_ticket']);
+        $target = Unit::factory()->create(['is_active' => true, 'can_receive_tickets' => true]);
+        $token = $this->createApiToken($user, ['tickets:write']);
+
+        Log::spy();
+
+        $realLocal = Storage::disk('local');
+        $failingLocal = new class($realLocal->getDriver(), $realLocal->getAdapter(), $realLocal->getConfig()) extends FilesystemAdapter
+        {
+            public int $attempts = 0;
+
+            /** @var list<string> */
+            public array $stored = [];
+
+            public function putFileAs($path, $file, $name = null, $options = [])
+            {
+                $this->attempts++;
+
+                if ($this->attempts > 1) {
+                    return false;
+                }
+
+                $stored = parent::putFileAs($path, $file, $name, $options);
+
+                if ($stored !== false) {
+                    $this->stored[] = $stored;
+                }
+
+                return $stored;
+            }
+        };
+        Storage::set('local', $failingLocal);
+
+        $this->apiMultipartPost('/api/tickets', [
+            'subject' => 'شکست ذخیره فایل دوم',
+            'content' => 'فایل اول ذخیره شد',
+            'priority' => 'normal',
+            'unit_id' => $target->id,
+            'files' => [
+                UploadedFile::fake()->create('first.jpg', 10, 'image/jpeg'),
+                UploadedFile::fake()->create('second.jpg', 10, 'image/jpeg'),
+            ],
+        ], $token)
+            ->assertStatus(500)
+            ->assertJson(['message' => 'Failed to store the uploaded file.']);
+
+        $this->assertSame(2, $failingLocal->attempts);
+        $this->assertCount(1, $failingLocal->stored);
+        $this->assertDatabaseMissing('tickets', ['subject' => 'شکست ذخیره فایل دوم']);
+        $this->assertSame(0, Ticket::count());
+        $this->assertSame(0, Attachment::count());
+        $this->assertSame(0, TaskActivity::count());
+        $this->assertFalse($realLocal->exists($failingLocal->stored[0]));
+        $this->assertSame([], Storage::disk('local')->allFiles('attachments'));
+        Log::shouldHaveReceived('error')->once();
     }
 
     public function test_create_rejects_more_than_five_files(): void

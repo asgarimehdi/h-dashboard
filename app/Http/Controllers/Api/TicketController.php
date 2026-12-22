@@ -28,6 +28,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
@@ -361,9 +362,22 @@ class TicketController extends Controller
 
         try {
             foreach ($files as $file) {
+                $fileName = Attachment::normalizeFileName($file->getClientOriginalName());
+                $path = $file->store('attachments', 'local');
+
+                if ($path === false) {
+                    Storage::disk('local')->delete(array_filter(array_column($storedFiles, 'path')));
+                    Log::error('Failed to store ticket attachment on disk.', [
+                        'user_id' => $request->user()->id,
+                        'file_name' => $fileName,
+                    ]);
+
+                    return response()->json(['message' => 'Failed to store the uploaded file.'], 500);
+                }
+
                 $storedFiles[] = [
-                    'path' => $file->store('attachments', 'local'),
-                    'file_name' => Attachment::normalizeFileName($file->getClientOriginalName()),
+                    'path' => $path,
+                    'file_name' => $fileName,
                     'file_size' => $file->getSize(),
                 ];
             }
