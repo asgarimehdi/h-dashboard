@@ -112,6 +112,32 @@ jobs:
       - name: Check code style
         run: vendor/bin/pint --test
 
+      # Issue #2426: `dedoc/scramble` is a dev-only OpenAPI generator, but
+      # config/scramble.php and OpenApiServiceProvider used to touch its classes
+      # unconditionally, so the documented production install
+      # (`composer install --no-dev --optimize-autoloader`) fataled on boot.
+      # Reinstall from the lock without dev packages into a clean vendor tree,
+      # then prove the app boots, serves API routes, caches config/routes, and
+      # registers no docs route without the package. It rides `lint` (like the
+      # #1749 surface check) so the CI job inventory stays unchanged.
+      - name: Smoke test production install (--no-dev) boot (#2426)
+        run: |
+          rm -rf vendor
+          rm -f bootstrap/cache/*.php
+          composer install --no-dev --optimize-autoloader --prefer-dist --no-interaction --no-progress
+          test ! -d vendor/dedoc/scramble
+          cp .env.example .env
+          php artisan key:generate --force
+          php artisan about
+          php artisan route:list --path=api | grep -q 'api/login'
+          if php artisan route:list --path=docs | grep -q 'docs/api.json'; then
+            echo '::error::docs/api.json route must not be registered without Scramble (#2426)'
+            exit 1
+          fi
+          php artisan config:cache
+          php artisan route:cache
+          php artisan optimize
+
   js-lint:
     name: JS Lint & Format (ESLint + Prettier)
     runs-on: ubuntu-latest
