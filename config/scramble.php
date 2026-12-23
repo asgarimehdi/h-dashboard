@@ -24,7 +24,14 @@ return [
      * (JSON validity + full route/group coverage); a live generator run stays
      * a manual check so CI needs no network download.
      */
-    'openapi_version' => OpenApiVersion::V3_1,
+    /*
+     * Scramble is dev-only (#2426): `composer install --no-dev` must boot
+     * without the package. Referencing the enum case here would autoload a
+     * class that is absent in production and fatal every boot (Laravel loads
+     * every config file). Keep the exact enum when Scramble is installed; the
+     * string is an inert placeholder with no consumer when it is not.
+     */
+    'openapi_version' => class_exists(OpenApiVersion::class) ? OpenApiVersion::V3_1 : '3.1',
 
     'info' => [
         'version' => env('API_VERSION', '1.0.0'),

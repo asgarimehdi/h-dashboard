@@ -22,6 +22,14 @@ class OpenApiServiceProvider extends ServiceProvider
 {
     public function boot(): void
     {
+        // Scramble is a dev/CI tool (#2426) and is not installed by
+        // `composer install --no-dev`. The committed docs/api/openapi.json is
+        // the production contract, so without the package boot normally and
+        // register no docs route.
+        if (! class_exists(Scramble::class)) {
+            return;
+        }
+
         Scramble::configure()
             ->expose(ui: false, document: 'docs/api.json')
             ->withOperationTransformers(ApiAccessMetadataTransformer::class)
