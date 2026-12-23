@@ -190,6 +190,10 @@ final class DiseaseAggregationService
      *
      * Small-cell suppression (#2430): counts in 1..MIN_CELL-1 return
      * `cases: null`, `suppressed: true` and `rate: null`; population stays.
+     * Complementary suppression (#2433): when any individual unit cell in
+     * the scope is primary-suppressed, the scope total is suppressed too —
+     * otherwise `total - disclosed map cells` would reveal that cell. Totals
+     * whose positive unit cells are all exact (≥ MIN_CELL) stay exact.
      *
      * @param  array<int>  $accessibleUnitIds
      * @return array{cases: int|null, population: int|null, rate: float|null, suppressed: bool}
@@ -206,15 +210,27 @@ final class DiseaseAggregationService
             return ['cases' => 0, 'population' => null, 'rate' => null, 'suppressed' => false];
         }
 
-        $cases = $this->countIn($diseaseId, $unitIds, $from, $to);
+        $unitCounts = $this->unitCaseCounts($diseaseId, $unitIds, $from, $to);
+        $cases = array_sum($unitCounts);
+        $hasSmallUnitCell = false;
+
+        foreach ($unitCounts as $count) {
+            if ($this->isSuppressed($count)) {
+                $hasSmallUnitCell = true;
+
+                break;
+            }
+        }
+
         $population = $this->populationOf($unitIds);
         $suppression = $this->suppress($cases);
+        $suppressed = $suppression['suppressed'] || $hasSmallUnitCell;
 
         return [
-            'cases' => $suppression['cases'],
+            'cases' => $suppressed ? null : $cases,
             'population' => $population,
-            'rate' => $suppression['suppressed'] ? null : $this->rate($cases, $population),
-            'suppressed' => $suppression['suppressed'],
+            'rate' => $suppressed ? null : $this->rate($cases, $population),
+            'suppressed' => $suppressed,
         ];
     }
 

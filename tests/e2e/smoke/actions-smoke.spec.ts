@@ -63,15 +63,30 @@ test.describe('smoke — main journeys (actions, not just loads)', () => {
     }
   });
 
-  test('GIS map renders and the hardware layer toggle reacts', async ({ page }) => {
+  test('GIS map renders the disease-only page and the disease layer toggle reacts', async ({ page }) => {
     await page.goto('/map');
     await page.waitForLoadState('domcontentloaded');
     await expect(page.locator('#map')).toBeVisible();
     await expect(page.locator('.leaflet-container').first()).toBeVisible({ timeout: 15000 });
 
-    await page.getByRole('button', { name: /سخت‌افزار/ }).click();
-    await page.waitForTimeout(2000);
-    // The toggle reacted and the map stayed healthy.
+    // #2432: /map is disease-only — the general GIS layer toggles are gone.
+    await expect(page.locator('#disease-controls')).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('#disease-layer-toggle')).toHaveClass(/btn-primary/);
+    await expect(
+      page.locator('#map-container').getByRole('button', { name: /واحدها|سخت‌افزار|تیکت‌ها/ }),
+    ).toHaveCount(0);
+
+    // Turning the disease layer off hides its controls; the map stays healthy.
+    await page.locator('#disease-layer-toggle').click();
+    await expect(page.locator('#disease-controls')).toBeHidden();
+    await expect(page.locator('#disease-layer-toggle')).not.toHaveClass(/btn-primary/);
+    await expect(page.locator('.leaflet-container').first()).toBeVisible();
+
+    // Turning it back on restores the controls, active state and summary.
+    await page.locator('#disease-layer-toggle').click();
+    await expect(page.locator('#disease-controls')).toBeVisible();
+    await expect(page.locator('#disease-layer-toggle')).toHaveClass(/btn-primary/);
+    await expect(page.locator('#disease-summary')).toContainText('موارد');
     await expect(page.locator('.leaflet-container').first()).toBeVisible();
   });
 

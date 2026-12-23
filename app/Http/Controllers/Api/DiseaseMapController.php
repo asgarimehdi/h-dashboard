@@ -47,13 +47,16 @@ class DiseaseMapController extends Controller
      * Cached under `disease_maps` for 60 minutes; every disease-domain model
      * write bumps the namespace (Task 6), so a stale range is unreachable
      * rather than served. Counts in 1..MIN_CELL-1 are small-cell suppressed
-     * (#2430): `cases` and `rate` are null with `suppressed: true`.
+     * (#2430): `cases` and `rate` are null with `suppressed: true`. When any
+     * unit cell in the scope is primary-suppressed, the total is suppressed
+     * too (complementary suppression, #2433), so it cannot be differenced
+     * against disclosed map cells.
      *
      * @response array{cases: int|null, population: int|null, rate: float|null, suppressed: bool}
      */
     public function stats(DiseasePeriodRequest $request, DiseaseAggregationService $aggregation): JsonResponse
     {
-        $ids = $request->accessibleIds();
+        $ids = $request->scopedAccessibleIds();
 
         if ($ids === []) {
             return response()->json([
@@ -73,11 +76,12 @@ class DiseaseMapController extends Controller
             fn () => $aggregation->scopeStats($request->integer('disease'), $ids, $from, $to),
             60,
             [
-                'v' => 2,
+                'v' => 3,
                 'kind' => 'stats',
                 'disease' => $request->integer('disease'),
                 'from' => $from->toDateString(),
                 'to' => $to->toDateString(),
+                'unit_id' => $request->unitId() ?? 'all',
             ],
         );
 
@@ -93,7 +97,7 @@ class DiseaseMapController extends Controller
      */
     public function map(DiseaseMapRequest $request, DiseaseMapService $service): JsonResponse
     {
-        $ids = $request->accessibleIds();
+        $ids = $request->scopedAccessibleIds();
 
         if ($ids === []) {
             return response()->json([
@@ -121,6 +125,7 @@ class DiseaseMapController extends Controller
             'to' => $to->toDateString(),
             'mode' => $request->zoom() >= DiseaseMapService::ZOOM_SWITCH ? 'unit' : 'region',
             'bbox' => $request->bboxKey(),
+            'unit_id' => $request->unitId() ?? 'all',
         ];
 
         /** @var array{features: list<array<string, mixed>>, meta: array<string, mixed>} $payload */

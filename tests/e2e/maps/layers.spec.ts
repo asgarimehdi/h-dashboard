@@ -3,9 +3,10 @@ import { test, expect, login } from '../shared/fixtures';
 /**
  * Plan 010 — GIS Maps
  * Probed DOM facts (Leaflet):
- * - /map (GIS dashboard): #map canvas renders `.leaflet-container`; units layer
- *   active by default → `.unit-marker` divIcon markers (368 initially at default view;
- *   count varies with bbox). Layer toggle buttons: واحدها/سخت‌افزار/تیکت‌ها.
+ * - /map (disease-only dashboard, #2432): #map canvas renders
+ *   `.leaflet-container`; the disease layer is active by default →
+ *   `.disease-unit-marker` circle markers and #disease-controls are visible.
+ *   The retired units/hardware/tickets layer toggles and general stats are gone.
  * - /maps/unit, /maps/route, /maps/route2, /maps/county render SVG geometry (polygons/polylines)
  * - /maps/point: `.leaflet-marker-icon` markers (783)
  * - Known gotcha: map must not be half-width — leaflet-container clientWidth > 0 and equal
@@ -25,19 +26,29 @@ test.describe('maps — gis dashboard', () => {
     await expect(page.locator('.leaflet-container').first()).toBeVisible();
   });
 
-  test('units layer renders markers by default', async ({ page }) => {
-    const units = page.locator('.unit-marker');
-    await expect(units.first()).toBeVisible({ timeout: 10000 });
-    // default layer = units, so markers exist
-    expect(await units.count()).toBeGreaterThan(10);
+  test('disease layer renders markers by default', async ({ page }) => {
+    await expect(page.locator('#disease-controls')).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('#disease-layer-toggle')).toHaveClass(/btn-primary/);
+    const markers = page.locator('#map svg path.disease-unit-marker');
+    await expect(markers.first()).toBeVisible({ timeout: 15000 });
+    expect(await markers.count()).toBeGreaterThan(10);
   });
 
-  test('layer toggle switches to hardware/tickets', async ({ page }) => {
-    await page.getByRole('button', { name: /سخت‌افزار/ }).click();
-    await page.waitForTimeout(2000);
-    // hardware layer toggled on — its markers may render (or 0 if none in bbox);
-    // assert the toggle reacted by checking the button's active class changed is flaky;
-    // instead assert the map is still healthy + hardware-type filter select revealed.
+  test('disease layer toggle hides and restores its controls', async ({ page }) => {
+    await expect(page.locator('#disease-controls')).toBeVisible({ timeout: 15000 });
+    await expect(
+      page.locator('#map-container').getByRole('button', { name: /واحدها|سخت‌افزار|تیکت‌ها/ }),
+    ).toHaveCount(0);
+
+    await page.locator('#disease-layer-toggle').click();
+    await expect(page.locator('#disease-controls')).toBeHidden();
+    await expect(page.locator('#disease-layer-toggle')).not.toHaveClass(/btn-primary/);
+    await expect(page.locator('.leaflet-container').first()).toBeVisible();
+
+    await page.locator('#disease-layer-toggle').click();
+    await expect(page.locator('#disease-controls')).toBeVisible();
+    await expect(page.locator('#disease-layer-toggle')).toHaveClass(/btn-primary/);
+    await expect(page.locator('#disease-summary')).toContainText('موارد');
     await expect(page.locator('.leaflet-container').first()).toBeVisible();
   });
 
@@ -198,36 +209,47 @@ test.describe('maps — issue #1386 layer/filter dispatch + SPA carry', () => {
     await page.waitForTimeout(2500);
   });
 
-  test('toggling the hardware layer updates the layers query param', async ({ page }) => {
-    await page.getByRole('button', { name: /سخت‌افزار/ }).click();
+  test('toggling the disease layer updates the layers query param', async ({ page }) => {
+    await expect(page.locator('#disease-controls')).toBeVisible({ timeout: 15000 });
+
+    await page.locator('#disease-layer-toggle').click();
     await page.waitForFunction(
-      () => new URL(window.location.href).searchParams.get('layers')?.includes('hardware'),
+      () => new URL(window.location.href).searchParams.get('layers') === '',
       { timeout: 10000 },
     );
-    expect(new URL(page.url()).searchParams.get('layers')).toContain('hardware');
+    expect(new URL(page.url()).searchParams.get('layers')).toBe('');
+    await expect(page.locator('#disease-controls')).toBeHidden();
+
+    await page.locator('#disease-layer-toggle').click();
+    await page.waitForFunction(
+      () => new URL(window.location.href).searchParams.get('layers') === null,
+      { timeout: 10000 },
+    );
+    expect(new URL(page.url()).searchParams.get('layers')).toBeNull();
+    await expect(page.locator('#disease-controls')).toBeVisible();
   });
 
-  test('changing the hardware filter updates filter_hardware', async ({ page }) => {
-    await page.getByRole('button', { name: /سخت‌افزار/ }).click();
-    await page.waitForSelector('select[x-model="filters.hardware_type"]', {
-      state: 'visible',
-      timeout: 10000,
-    });
-    await page.locator('select[x-model="filters.hardware_type"]').selectOption('laptop');
-    await page.waitForFunction(
-      () => new URL(window.location.href).searchParams.get('filter_hardware') === 'laptop',
-      { timeout: 10000 },
-    );
-    expect(new URL(page.url()).searchParams.get('filter_hardware')).toBe('laptop');
+  test('retired public-layer and filter controls are absent on /map', async ({ page }) => {
+    await expect(page.locator('#disease-controls')).toBeVisible({ timeout: 15000 });
+    await expect(
+      page.locator('#map-container').getByRole('button', { name: /واحدها|سخت‌افزار|تیکت‌ها/ }),
+    ).toHaveCount(0);
+    await expect(
+      page.locator(
+        'select[x-model="filters.hardware_type"], select[x-model="filters.ticket_priority"], select[x-model="filters.ticket_status"]',
+      ),
+    ).toHaveCount(0);
   });
 
   test('wire:navigate away and back carries the query string', async ({ page }) => {
-    await page.getByRole('button', { name: /سخت‌افزار/ }).click();
+    await expect(page.locator('#disease-controls')).toBeVisible({ timeout: 15000 });
+    await page.locator('#disease-layer-toggle').click();
     await page.waitForFunction(
-      () => new URL(window.location.href).searchParams.get('layers')?.includes('hardware'),
+      () => new URL(window.location.href).searchParams.get('layers') === '',
       { timeout: 10000 },
     );
-    const toggled = new URL(page.url()).searchParams.get('layers');
+    const toggled = new URL(page.url()).searchParams.get('layers') ?? '';
+    expect(toggled).toBe('');
 
     // The ticket menu is a collapsed <details>; its links are clipped out of
     // the layout tree until the group is open, so click the summary first.

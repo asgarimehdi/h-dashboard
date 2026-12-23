@@ -134,16 +134,9 @@ class PageScriptSplittingTest extends TestCase
 
             $this->assertLoads($response, self::LEAFLET, $url);
 
-            // #1246: `/map` gained a Persian period boundary — the disease
-            // layer's Jalali from/to — so it is now the one map page that must
-            // load the datepicker itself. Every other map page still has no
-            // Persian date boundary and must not pull it back in.
-            if ($url === '/map') {
-                $this->assertLoads($response, self::JALALI_DATEPICKER, $url);
-
-                continue;
-            }
-
+            // #2432: `/map` now uses explicit Jalali month selects rather
+            // than datepicker inputs, so no map page may pull the datepicker
+            // back in.
             $response->assertDontSee(self::JALALI_DATEPICKER);
         }
     }

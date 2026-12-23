@@ -300,11 +300,10 @@ class DiseaseAggregationTest extends TestCase
         $otherProvince = Unit::factory()->create();
         $otherCenter = Unit::factory()->create(['parent_id' => $otherProvince->id]);
 
-        $this->caseAt('2026-03-01', $this->houseX);
-        $this->caseAt('2026-03-02', $this->houseY);
-        $this->caseAt('2026-03-03', $otherCenter);
-        $this->caseAt('2026-03-04', $otherCenter);
-        $this->caseAt('2026-03-05', $otherCenter);
+        foreach (range(1, 5) as $day) {
+            $this->caseAt(sprintf('2026-03-0%d', $day), $this->houseX);
+            $this->caseAt(sprintf('2026-03-0%d', $day), $otherCenter);
+        }
 
         $ids = array_values(array_unique(array_merge(
             $this->subtree($this->staff),
@@ -315,14 +314,14 @@ class DiseaseAggregationTest extends TestCase
 
         // One root would miss the other province's cases — the exact bug
         // decision 12 exists to prevent.
-        $this->assertSame(2, $this->service->cases(
+        $this->assertSame(5, $this->service->cases(
             $this->disease->id,
             $this->staff->id,
             $ids,
             $this->marchFrom(),
             $this->marchTo()
         ));
-        $this->assertSame(5, $stats['cases']);
+        $this->assertSame(10, $stats['cases']);
         $this->assertFalse($stats['suppressed']);
     }
 
@@ -332,11 +331,12 @@ class DiseaseAggregationTest extends TestCase
 
         $this->caseAt('2026-02-28', $this->houseX);
         $this->caseAt('2026-03-01', $this->houseX);
-        $this->caseAt('2026-03-31', $this->houseY);
+        $this->caseAt('2026-03-02', $this->houseX);
+        $this->caseAt('2026-03-03', $this->houseX);
         $this->caseAt('2026-04-01', $this->houseY);
         $this->caseAt('2026-03-15', $this->houseX, $other);
         $this->caseAt('2026-03-16', $this->houseX);
-        $this->caseAt('2026-03-17', $this->houseY);
+        $this->caseAt('2026-04-02', $this->houseY);
 
         // `recorded_at` is outside the range on purpose: only `diagnosed_at`
         // is analytical.

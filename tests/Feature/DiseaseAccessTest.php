@@ -318,6 +318,154 @@ class DiseaseAccessTest extends TestCase
         }
     }
 
+    /**
+     * root → centerA → houseA, root → centerB → houseB.
+     *
+     * @return array{root: Unit, centerA: Unit, centerB: Unit, houseA: Unit, houseB: Unit, disease: Disease, rootToken: string, centerBToken: string}
+     */
+    private function orgFilterFixture(): array
+    {
+        $root = Unit::factory()->create(['name' => 'Province root']);
+        $centerA = Unit::factory()->create(['parent_id' => $root->id, 'name' => 'Center A']);
+        $centerB = Unit::factory()->create(['parent_id' => $root->id, 'name' => 'Center B']);
+
+        $this->ensureUnitType(9, 'خانه بهداشت');
+        $houseA = $this->baseUnit($centerA, null, 'House A');
+        $houseB = $this->baseUnit($centerB, null, 'House B');
+
+        $disease = Disease::factory()->create();
+
+        foreach (range(1, 5) as $day) {
+            $this->caseOn(sprintf('2026-04-0%d', $day), $houseA, $disease, $centerA);
+            $this->caseOn(sprintf('2026-04-0%d', $day), $houseB, $disease, $centerB);
+        }
+
+        return [
+            'root' => $root,
+            'centerA' => $centerA,
+            'centerB' => $centerB,
+            'houseA' => $houseA,
+            'houseB' => $houseB,
+            'disease' => $disease,
+            'rootToken' => $this->tokenForUnit($root),
+            'centerBToken' => $this->tokenForUnit($centerB),
+        ];
+    }
+
+    public function test_org_scope_filter_narrows_stats_and_map_to_the_selected_subtree(): void
+    {
+        $fixture = $this->orgFilterFixture();
+
+        $allStats = $this->apiGet(
+            "/api/gis/disease-stats?disease={$fixture['disease']->id}",
+            $fixture['rootToken']
+        )->assertOk();
+        $this->assertSame(10, $allStats->json('cases'));
+
+        $filteredStats = $this->apiGet(
+            "/api/gis/disease-stats?disease={$fixture['disease']->id}&unit_id={$fixture['centerA']->id}",
+            $fixture['rootToken']
+        )->assertOk();
+        $this->assertSame(5, $filteredStats->json('cases'));
+        $this->assertFalse($filteredStats->json('suppressed'));
+
+        $filteredMap = $this->apiGet(
+            $this->mapQuery($fixture, [
+                'zoom' => DiseaseMapService::ZOOM_SWITCH,
+                'unit_id' => $fixture['centerA']->id,
+            ]),
+            $fixture['rootToken']
+        )->assertOk();
+
+        $this->assertSame(
+            ['unit:'.$fixture['houseA']->id],
+            array_column($filteredMap->json('features'), 'id')
+        );
+        $this->assertSame(5, $filteredMap->json('features.0.properties.cases'));
+
+        // The ancestor root includes both centres (subtree filter is inclusive).
+        $rootMap = $this->apiGet(
+            $this->mapQuery($fixture, [
+                'zoom' => DiseaseMapService::ZOOM_SWITCH,
+                'unit_id' => $fixture['root']->id,
+            ]),
+            $fixture['rootToken']
+        )->assertOk();
+        $this->assertEqualsCanonicalizing(
+            ['unit:'.$fixture['houseA']->id, 'unit:'.$fixture['houseB']->id],
+            array_column($rootMap->json('features'), 'id')
+        );
+    }
+
+    public function test_org_scope_filter_is_fail_closed_for_out_of_scope_units(): void
+    {
+        $fixture = $this->orgFilterFixture();
+
+        // Center B's user asks for sibling Center A: no data, never Center A's total.
+        $siblingStats = $this->apiGet(
+            "/api/gis/disease-stats?disease={$fixture['disease']->id}&unit_id={$fixture['centerA']->id}",
+            $fixture['centerBToken']
+        )->assertOk();
+        $this->assertSame(
+            ['cases' => 0, 'population' => null, 'rate' => null, 'suppressed' => false],
+            $siblingStats->json()
+        );
+
+        $siblingMap = $this->apiGet(
+            $this->mapQuery($fixture, [
+                'zoom' => DiseaseMapService::ZOOM_SWITCH,
+                'unit_id' => $fixture['centerA']->id,
+            ]),
+            $fixture['centerBToken']
+        )->assertOk();
+        $this->assertSame([], $siblingMap->json('features'));
+
+        // An out-of-scope ancestor of the caller's accessible unit is also
+        // rejected (the requested root itself must be accessible).
+        $ancestorStats = $this->apiGet(
+            "/api/gis/disease-stats?disease={$fixture['disease']->id}&unit_id={$fixture['root']->id}",
+            $fixture['centerBToken']
+        )->assertOk();
+        $this->assertSame(0, $ancestorStats->json('cases'));
+
+        $ancestorMap = $this->apiGet(
+            $this->mapQuery($fixture, [
+                'zoom' => DiseaseMapService::ZOOM_SWITCH,
+                'unit_id' => $fixture['root']->id,
+            ]),
+            $fixture['centerBToken']
+        )->assertOk();
+        $this->assertSame([], $ancestorMap->json('features'));
+    }
+
+    public function test_org_scope_filter_is_part_of_the_cache_key(): void
+    {
+        $fixture = $this->orgFilterFixture();
+
+        $rootUrl = "/api/gis/disease-stats?disease={$fixture['disease']->id}&from=1405/01/01&to=1405/01/31";
+        $childUrl = $rootUrl."&unit_id={$fixture['centerA']->id}";
+
+        $this->assertSame(10, $this->apiGet($rootUrl, $fixture['rootToken'])->assertOk()->json('cases'));
+        $this->assertSame(5, $this->apiGet($childUrl, $fixture['rootToken'])->assertOk()->json('cases'));
+        // Reading again must keep both cache entries distinct.
+        $this->assertSame(10, $this->apiGet($rootUrl, $fixture['rootToken'])->assertOk()->json('cases'));
+
+        $allMap = $this->apiGet(
+            $this->mapQuery($fixture, ['zoom' => DiseaseMapService::ZOOM_SWITCH]),
+            $fixture['rootToken']
+        )->assertOk();
+        $childMap = $this->apiGet(
+            $this->mapQuery($fixture, [
+                'zoom' => DiseaseMapService::ZOOM_SWITCH,
+                'unit_id' => $fixture['centerA']->id,
+            ]),
+            $fixture['rootToken']
+        )->assertOk();
+
+        $this->assertCount(2, $allMap->json('features'));
+        $this->assertCount(1, $childMap->json('features'));
+    }
+
     public function test_an_unrelated_house_sees_none_of_another_houses_cases(): void
     {
         $fixture = $this->visibilityFixture();

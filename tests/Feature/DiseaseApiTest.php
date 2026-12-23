@@ -167,6 +167,26 @@ class DiseaseApiTest extends TestCase
             ->assertJsonValidationErrors('disease');
     }
 
+    public function test_disease_endpoints_validate_the_org_scope_unit_id(): void
+    {
+        $disease = Disease::factory()->create();
+        $token = $this->tokenFor();
+
+        $this->apiGet("/api/gis/disease-stats?disease={$disease->id}&unit_id=abc", $token)
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('unit_id');
+        $this->apiGet("/api/gis/disease-stats?disease={$disease->id}&unit_id=12.5", $token)
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('unit_id');
+        $this->apiGet("/api/gis/disease-stats?disease={$disease->id}&unit_id=999999", $token)
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('unit_id');
+
+        $this->apiGet("/api/gis/disease-map?disease={$disease->id}&unit_id=999999", $token)
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('unit_id');
+    }
+
     public function test_disease_stats_accepts_an_inactive_disease(): void
     {
         ['unit' => $unit] = $this->createUserWithUnit(['map']);
@@ -1136,6 +1156,52 @@ class DiseaseApiTest extends TestCase
         $this->assertEquals([50.0], $response->json('meta.breaks'));
         $this->assertSame(0, $response->json('meta.unmapped_cases'));
         $this->assertFalse($response->json('meta.unmapped_suppressed'));
+    }
+
+    public function test_combined_map_and_stats_do_not_reveal_a_suppressed_unit_by_subtraction(): void
+    {
+        ['unit' => $root] = $this->createUserWithUnit(['map']);
+        $token = $this->tokenForUnit($root);
+        $disease = Disease::factory()->create();
+        $this->ensureUnitType(9, 'خانه بهداشت');
+
+        $large = $this->baseUnit($root, null, 'Large base');
+        $small = $this->baseUnit($root, null, 'Small base');
+
+        foreach (range(1, 5) as $day) {
+            $this->caseOn(sprintf('2026-04-0%d', $day), $large, $disease, $root);
+        }
+        $this->caseOn('2026-04-06', $small, $disease, $root);
+
+        $map = $this->mapFor([
+            'disease' => $disease,
+            'token' => $token,
+        ], ['zoom' => 9, 'from' => '1405/01/01', 'to' => '1405/01/31']);
+
+        $map->assertOk();
+
+        $byUnit = [];
+        foreach ($map->json('features') as $feature) {
+            $byUnit[$feature['properties']['unit_id']] = $feature['properties'];
+        }
+
+        $this->assertSame(5, $byUnit[$large->id]['cases']);
+        $this->assertFalse($byUnit[$large->id]['suppressed']);
+        $this->assertNull($byUnit[$small->id]['cases']);
+        $this->assertTrue($byUnit[$small->id]['suppressed']);
+
+        $stats = $this->apiGet(
+            "/api/gis/disease-stats?disease={$disease->id}&from=1405/01/01&to=1405/01/31",
+            $token
+        );
+        $stats->assertOk();
+
+        // Total = 6 (5 + 1). An exact total would let `total - disclosed 5`
+        // disclose the suppressed unit as 1; complementary suppression hides
+        // the total too while keeping the per-unit map threshold at K=5.
+        $this->assertNull($stats->json('cases'));
+        $this->assertNull($stats->json('rate'));
+        $this->assertTrue($stats->json('suppressed'));
     }
 
     public function test_one_day_window_matches_the_whole_jalali_month(): void
