@@ -150,7 +150,10 @@ class DiseaseAccessTest extends TestCase
         $houseY = $this->baseUnit($centerB, $c1, 'House Y');
 
         $disease = Disease::factory()->create();
-        $this->caseOn('2026-04-01', $houseX, $disease, $centerA);
+        // Five cases on one house clear MIN_CELL, so the count is exact.
+        foreach (range(1, 5) as $day) {
+            $this->caseOn(sprintf('2026-04-0%d', $day), $houseX, $disease, $centerA);
+        }
 
         return [
             'province' => $province,
@@ -195,9 +198,9 @@ class DiseaseAccessTest extends TestCase
         // The catalogue is exactly the three public columns.
         $this->assertSame(['id', 'name_fa', 'slug'], array_keys($diseases->json()[0]));
 
-        // The stats envelope is exactly cases / population / rate.
+        // The stats envelope is exactly cases / population / rate / suppressed.
         $this->assertSame(
-            ['cases', 'population', 'rate'],
+            ['cases', 'population', 'rate', 'suppressed'],
             array_keys($stats->json())
         );
 
@@ -209,24 +212,24 @@ class DiseaseAccessTest extends TestCase
                 array_keys($feature)
             );
             $this->assertSame(
-                ['level', 'region_id', 'name', 'cases', 'population', 'rate', 'class'],
+                ['level', 'region_id', 'name', 'cases', 'population', 'rate', 'class', 'suppressed'],
                 array_keys($feature['properties'])
             );
         }
         $this->assertSame(
-            ['level', 'zoom_switch', 'classes', 'breaks', 'fallback_provinces', 'unmapped_cases'],
+            ['level', 'zoom_switch', 'classes', 'breaks', 'fallback_provinces', 'unmapped_cases', 'unmapped_suppressed'],
             array_keys($regionMap->json('meta'))
         );
 
-        // Unit markers are the four-column whitelist too.
+        // Unit markers carry the suppression flag too.
         foreach ($unitMap->json('features') as $feature) {
             $this->assertSame(
-                ['level', 'unit_id', 'name', 'cases'],
+                ['level', 'unit_id', 'name', 'cases', 'suppressed'],
                 array_keys($feature['properties'])
             );
         }
         $this->assertSame(
-            ['level', 'zoom_switch', 'classes', 'breaks', 'fallback_provinces', 'unmapped_cases'],
+            ['level', 'zoom_switch', 'classes', 'breaks', 'fallback_provinces', 'unmapped_cases', 'unmapped_suppressed'],
             array_keys($unitMap->json('meta'))
         );
     }
@@ -278,7 +281,12 @@ class DiseaseAccessTest extends TestCase
 
         $this->apiGet("/api/gis/disease-stats?disease={$disease->id}", $token)
             ->assertOk()
-            ->assertJson(['cases' => 0, 'population' => null, 'rate' => null]);
+            ->assertJson([
+                'cases' => 0,
+                'population' => null,
+                'rate' => null,
+                'suppressed' => false,
+            ]);
 
         $this->apiGet("/api/gis/disease-map?disease={$disease->id}", $token)
             ->assertOk()
@@ -320,11 +328,13 @@ class DiseaseAccessTest extends TestCase
             "/api/gis/disease-stats?disease={$fixture['disease']->id}",
             $fixture['provinceToken']
         )->assertOk();
-        $this->assertSame(1, $stats->json('cases'));
+        $this->assertSame(5, $stats->json('cases'));
+        $this->assertFalse($stats->json('suppressed'));
 
         $map = $this->apiGet($this->mapQuery($fixture), $fixture['provinceToken'])->assertOk();
         $this->assertCount(1, $map->json('features'));
-        $this->assertSame(1, $map->json('features.0.properties.cases'));
+        $this->assertSame(5, $map->json('features.0.properties.cases'));
+        $this->assertFalse($map->json('features.0.properties.suppressed'));
 
         // V5: houseY's branch sees none of it — zero cases, a zero-count
         // polygon, and houseX absent from the marker layer.
@@ -333,14 +343,17 @@ class DiseaseAccessTest extends TestCase
             $fixture['centerBToken']
         )->assertOk();
         $this->assertSame(0, $otherStats->json('cases'));
+        $this->assertFalse($otherStats->json('suppressed'));
 
         $otherMap = $this->apiGet($this->mapQuery($fixture), $fixture['centerBToken'])->assertOk();
 
         foreach ($otherMap->json('features') as $feature) {
             $this->assertSame(0, $feature['properties']['cases']);
+            $this->assertFalse($feature['properties']['suppressed']);
         }
 
         $this->assertSame(0, $otherMap->json('meta.unmapped_cases'));
+        $this->assertFalse($otherMap->json('meta.unmapped_suppressed'));
 
         $unitMap = $this->apiGet(
             $this->mapQuery($fixture, ['zoom' => DiseaseMapService::ZOOM_SWITCH]),

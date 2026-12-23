@@ -18,7 +18,33 @@ use InvalidArgumentException;
  */
 final class DiseaseAggregationService
 {
+    /**
+     * Small-cell suppression threshold (#2430): exact counts in 1..MIN_CELL-1
+     * are reported as null with `suppressed: true`; 0 and >= MIN_CELL stay
+     * exact. This is the single source of the threshold.
+     */
+    public const MIN_CELL = 5;
+
     public function __construct(private readonly DiseaseScope $scope) {}
+
+    /**
+     * Apply the small-cell suppression rule to an exact count.
+     *
+     * @return array{cases: int|null, suppressed: bool}
+     */
+    public function suppress(int $cases): array
+    {
+        if ($this->isSuppressed($cases)) {
+            return ['cases' => null, 'suppressed' => true];
+        }
+
+        return ['cases' => $cases, 'suppressed' => false];
+    }
+
+    public function isSuppressed(int $cases): bool
+    {
+        return $cases > 0 && $cases < self::MIN_CELL;
+    }
 
     /**
      * @param  array<int>  $accessibleUnitIds
@@ -162,8 +188,11 @@ final class DiseaseAggregationService
      * Stats across the actor's whole scope (a SET of units, possibly several
      * roots). `[]` means "in scope of nothing" — zero/null without a query.
      *
+     * Small-cell suppression (#2430): counts in 1..MIN_CELL-1 return
+     * `cases: null`, `suppressed: true` and `rate: null`; population stays.
+     *
      * @param  array<int>  $accessibleUnitIds
-     * @return array{cases: int, population: int|null, rate: float|null}
+     * @return array{cases: int|null, population: int|null, rate: float|null, suppressed: bool}
      */
     public function scopeStats(
         int $diseaseId,
@@ -174,16 +203,18 @@ final class DiseaseAggregationService
         $unitIds = array_map(intval(...), $accessibleUnitIds);
 
         if ($unitIds === []) {
-            return ['cases' => 0, 'population' => null, 'rate' => null];
+            return ['cases' => 0, 'population' => null, 'rate' => null, 'suppressed' => false];
         }
 
         $cases = $this->countIn($diseaseId, $unitIds, $from, $to);
         $population = $this->populationOf($unitIds);
+        $suppression = $this->suppress($cases);
 
         return [
-            'cases' => $cases,
+            'cases' => $suppression['cases'],
             'population' => $population,
-            'rate' => $this->rate($cases, $population),
+            'rate' => $suppression['suppressed'] ? null : $this->rate($cases, $population),
+            'suppressed' => $suppression['suppressed'],
         ];
     }
 

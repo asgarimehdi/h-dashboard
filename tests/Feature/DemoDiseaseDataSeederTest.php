@@ -243,12 +243,21 @@ class DemoDiseaseDataSeederTest extends TestCase
         $unitResponse->assertOk();
         $this->assertSame('unit', $unitResponse->json('meta.level'));
         $this->assertNotEmpty($unitResponse->json('features'));
-        $unitCases = array_sum(array_map(
-            fn (array $feature): int => (int) $feature['properties']['cases'],
-            $unitResponse->json('features')
-        ));
-        $this->assertSame($expectedCases, $unitCases);
+        $unitFeatures = $unitResponse->json('features');
+        $unsuppressedUnitCases = 0;
+        foreach ($unitFeatures as $feature) {
+            $properties = $feature['properties'];
+            $this->assertArrayHasKey('suppressed', $properties);
+            if ($properties['suppressed']) {
+                $this->assertNull($properties['cases']);
+            } else {
+                $this->assertIsInt($properties['cases']);
+                $unsuppressedUnitCases += $properties['cases'];
+            }
+        }
+        $this->assertLessThanOrEqual($expectedCases, $unsuppressedUnitCases);
         $this->assertSame(0, $unitResponse->json('meta.unmapped_cases'));
+        $this->assertFalse($unitResponse->json('meta.unmapped_suppressed'));
 
         foreach (['patient_id', 'kod_melli', 'first_name', 'last_name', 'fields'] as $key) {
             $this->assertStringNotContainsString($key, $unitResponse->getContent());
@@ -263,12 +272,20 @@ class DemoDiseaseDataSeederTest extends TestCase
         $regionResponse->assertOk();
         $this->assertContains($regionResponse->json('meta.level'), ['county', 'province', 'mixed']);
         $this->assertNotEmpty($regionResponse->json('features'));
-        $regionCases = array_sum(array_map(
-            fn (array $feature): int => (int) $feature['properties']['cases'],
-            $regionResponse->json('features')
-        ));
-        $this->assertSame($expectedCases, $regionCases);
+        $unsuppressedRegionCases = 0;
+        foreach ($regionResponse->json('features') as $feature) {
+            $properties = $feature['properties'];
+            $this->assertArrayHasKey('suppressed', $properties);
+            if ($properties['suppressed']) {
+                $this->assertNull($properties['cases']);
+            } else {
+                $this->assertIsInt($properties['cases']);
+                $unsuppressedRegionCases += $properties['cases'];
+            }
+        }
+        $this->assertLessThanOrEqual($expectedCases, $unsuppressedRegionCases);
         $this->assertSame(0, $regionResponse->json('meta.unmapped_cases'));
+        $this->assertFalse($regionResponse->json('meta.unmapped_suppressed'));
     }
 
     public function test_it_is_disabled_in_production_and_creates_no_samples(): void

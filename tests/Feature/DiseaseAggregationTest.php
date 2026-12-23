@@ -303,6 +303,8 @@ class DiseaseAggregationTest extends TestCase
         $this->caseAt('2026-03-01', $this->houseX);
         $this->caseAt('2026-03-02', $this->houseY);
         $this->caseAt('2026-03-03', $otherCenter);
+        $this->caseAt('2026-03-04', $otherCenter);
+        $this->caseAt('2026-03-05', $otherCenter);
 
         $ids = array_values(array_unique(array_merge(
             $this->subtree($this->staff),
@@ -311,7 +313,7 @@ class DiseaseAggregationTest extends TestCase
 
         $stats = $this->service->scopeStats($this->disease->id, $ids, $this->marchFrom(), $this->marchTo());
 
-        // One root would miss the other province's case — the exact bug
+        // One root would miss the other province's cases — the exact bug
         // decision 12 exists to prevent.
         $this->assertSame(2, $this->service->cases(
             $this->disease->id,
@@ -320,7 +322,8 @@ class DiseaseAggregationTest extends TestCase
             $this->marchFrom(),
             $this->marchTo()
         ));
-        $this->assertSame(3, $stats['cases']);
+        $this->assertSame(5, $stats['cases']);
+        $this->assertFalse($stats['suppressed']);
     }
 
     public function test_scope_stats_filters_by_disease_and_analytical_date(): void
@@ -332,6 +335,8 @@ class DiseaseAggregationTest extends TestCase
         $this->caseAt('2026-03-31', $this->houseY);
         $this->caseAt('2026-04-01', $this->houseY);
         $this->caseAt('2026-03-15', $this->houseX, $other);
+        $this->caseAt('2026-03-16', $this->houseX);
+        $this->caseAt('2026-03-17', $this->houseY);
 
         // `recorded_at` is outside the range on purpose: only `diagnosed_at`
         // is analytical.
@@ -350,7 +355,8 @@ class DiseaseAggregationTest extends TestCase
             $this->marchTo()
         );
 
-        $this->assertSame(3, $stats['cases']);
+        $this->assertSame(5, $stats['cases']);
+        $this->assertFalse($stats['suppressed']);
     }
 
     public function test_scope_stats_rate_is_per_ten_thousand_with_one_decimal(): void
@@ -367,19 +373,26 @@ class DiseaseAggregationTest extends TestCase
         $this->assertSame(34, $stats['cases']);
         $this->assertSame(42000, $stats['population']);
         $this->assertSame(8.1, $stats['rate']);
+        $this->assertFalse($stats['suppressed']);
     }
 
     public function test_scope_stats_missing_or_zero_population_has_null_rate(): void
     {
-        $this->caseAt('2026-03-01', $this->houseX);
+        DiseaseCase::factory()->count(5)->create([
+            'disease_id' => $this->disease->id,
+            'unit_id' => $this->houseX->id,
+            'subject_unit_id' => $this->houseX->id,
+        ]);
 
         $missing = $this->service->scopeStats($this->disease->id, $this->subtree($this->houseX));
+        $this->assertSame(5, $missing['cases']);
         $this->assertNull($missing['population']);
         $this->assertNull($missing['rate']);
 
         $this->populationRow($this->houseX, 2026, 0);
 
         $zero = $this->service->scopeStats($this->disease->id, $this->subtree($this->houseX));
+        $this->assertSame(5, $zero['cases']);
         $this->assertSame(0, $zero['population']);
         $this->assertNull($zero['rate']);
     }
@@ -390,7 +403,7 @@ class DiseaseAggregationTest extends TestCase
 
         $this->assertQueryCount(0, function (): void {
             $this->assertSame(
-                ['cases' => 0, 'population' => null, 'rate' => null],
+                ['cases' => 0, 'population' => null, 'rate' => null, 'suppressed' => false],
                 $this->service->scopeStats($this->disease->id, [])
             );
         });
@@ -418,11 +431,56 @@ class DiseaseAggregationTest extends TestCase
 
         $stats = $this->service->scopeStats($this->disease->id, $this->subtree($this->houseX));
 
-        $this->assertSame(['cases', 'population', 'rate'], array_keys($stats));
+        $this->assertSame(['cases', 'population', 'rate', 'suppressed'], array_keys($stats));
 
         foreach ($stats as $value) {
             $this->assertTrue($value === null || is_scalar($value));
         }
+    }
+
+    public function test_suppression_boundaries_keep_zero_and_min_cell_exact(): void
+    {
+        $this->assertSame(['cases' => 0, 'suppressed' => false], $this->service->suppress(0));
+
+        foreach ([1, 2, 3, 4] as $count) {
+            $this->assertSame(['cases' => null, 'suppressed' => true], $this->service->suppress($count));
+        }
+
+        $this->assertSame(['cases' => DiseaseAggregationService::MIN_CELL, 'suppressed' => false], $this->service->suppress(DiseaseAggregationService::MIN_CELL));
+        $this->assertSame(['cases' => 6, 'suppressed' => false], $this->service->suppress(6));
+    }
+
+    public function test_scope_stats_suppresses_small_counts_and_keeps_zero_and_k_exact(): void
+    {
+        $this->populationRow($this->houseX, 2026, 1000);
+        $this->caseAt('2026-03-01', $this->houseX);
+
+        $ids = $this->subtree($this->houseX);
+
+        $one = $this->service->scopeStats($this->disease->id, $ids);
+        $this->assertSame([
+            'cases' => null,
+            'population' => 1000,
+            'rate' => null,
+            'suppressed' => true,
+        ], $one);
+
+        DiseaseCase::factory()->count(4)->create([
+            'disease_id' => $this->disease->id,
+            'unit_id' => $this->houseX->id,
+            'subject_unit_id' => $this->houseX->id,
+        ]);
+
+        $five = $this->service->scopeStats($this->disease->id, $ids);
+        $this->assertSame(5, $five['cases']);
+        $this->assertSame(50.0, $five['rate']);
+        $this->assertFalse($five['suppressed']);
+
+        $zeroDisease = Disease::factory()->create();
+        $zero = $this->service->scopeStats($zeroDisease->id, $ids);
+        $this->assertSame(0, $zero['cases']);
+        $this->assertSame(0.0, $zero['rate']);
+        $this->assertFalse($zero['suppressed']);
     }
 
     // ---------------------------------------------------------------------
