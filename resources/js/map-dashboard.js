@@ -646,11 +646,12 @@ export function registerMapDashboard(Alpine) {
           features.forEach((feature, index) => {
             if (feature?.geometry?.type !== 'Point') return;
 
-            const [lng, lat] = feature.geometry.coordinates;
-            const latNumber = Number(lat);
-            const lngNumber = Number(lng);
+            // #1404: a malformed `coordinates` must be skipped, never coerced
+            // (`Number(null) === 0`, and destructuring a string yields chars).
+            const coords = Array.isArray(feature.geometry.coordinates) ? feature.geometry.coordinates : [];
+            const [lng, lat] = coords;
 
-            if (!Number.isFinite(latNumber) || !Number.isFinite(lngNumber)) return;
+            if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
 
             const props = feature.properties ?? {};
             const weight = weights[index] ?? null;
@@ -684,7 +685,7 @@ export function registerMapDashboard(Alpine) {
             // Every base unit in scope gets a marker, `cases = 0`
             // included (decision 14) — an absent marker would read
             // as "unit does not exist".
-            L.circleMarker([latNumber, lngNumber], {
+            L.circleMarker([lat, lng], {
               pane: 'diseaseUnitPane',
               className: markerClass,
               radius,

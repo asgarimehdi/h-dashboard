@@ -42,9 +42,9 @@ test.afterAll(() => {
  * `/maps/point` nests markers inside an `L.layerGroup`, so the walk recurses.
  *
  * Callback-bound popups are covered separately below (#2125): /map's
- * map-dashboard binds `bindPopup(() => this.createPopup(type, props))`, and
- * the static PHP guard resolves that builder — this spec proves the same
- * escaping end-to-end in a real Leaflet popup.
+ * map-dashboard binds disease popups as callbacks, and the static PHP guard
+ * resolves that builder — this spec proves the same escaping end-to-end in a
+ * real Leaflet popup.
  */
 function collectPopups(): string[] {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -146,32 +146,58 @@ async function waitForMap(page: Page): Promise<void> {
 }
 
 /**
- * /map's map-dashboard binds popups as callbacks
- * (`bindPopup(() => this.createPopup(type, props))`). The units payload is
- * mocked so the marker is deterministic and independent of seeded geography;
- * the callback itself is the code under test.
+ * /map's map-dashboard binds disease popups as callbacks
+ * (`bindPopup(() => this.diseaseUnitPopup(props))`). The disease map payload
+ * is mocked so the marker is deterministic and independent of seeded
+ * geography; the callback itself is the code under test.
  */
 const CALLBACK_UNIT = {
   type: 'FeatureCollection',
   features: [
     {
       type: 'Feature',
-      properties: { id: 1, name: PAYLOAD, unit_type_id: 19, lat: 36.6, lng: 48.5 },
+      properties: {
+        level: 'unit',
+        unit_id: 1,
+        name: PAYLOAD,
+        cases: 0,
+        suppressed: false,
+      },
       geometry: { type: 'Point', coordinates: [48.5, 36.6] },
     },
   ],
+  meta: {
+    level: 'unit',
+    zoom_switch: 9,
+    classes: 0,
+    breaks: [],
+    unmapped_cases: 0,
+    unmapped_suppressed: false,
+  },
 };
 
 test('dashboard callback-bound popup escapes unit name', async ({ page }) => {
   await stubTiles(page);
   await login(page);
-  await page.route('**/api/gis/units**', (route) =>
+  await page.route('**/api/gis/diseases', (route) =>
+    route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify([{ id: 1, name_fa: 'بیماری آزمایشی' }]),
+    }),
+  );
+  await page.route('**/api/gis/disease-map**', (route) =>
     route.fulfill({ contentType: 'application/json', body: JSON.stringify(CALLBACK_UNIT) }),
+  );
+  await page.route('**/api/gis/disease-stats**', (route) =>
+    route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({ cases: 0, population: null, rate: null, suppressed: false }),
+    }),
   );
 
   await page.goto('/map');
   await waitForMap(page);
-  await expect(page.locator('#map svg path.unit-marker')).toHaveCount(1, { timeout: 15000 });
+  await expect(page.locator('#map svg path.disease-unit-marker')).toHaveCount(1, { timeout: 15000 });
 
   const content = await page.evaluate((token) => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any

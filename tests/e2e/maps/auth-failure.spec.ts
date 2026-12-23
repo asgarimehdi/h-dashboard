@@ -28,7 +28,7 @@ async function waitForMap(page: import('@playwright/test').Page) {
 }
 
 test.describe('maps — API auth latch (#1532)', () => {
-  test('a 401 on /api/gis/* fires one request per layer, one banner, and no retry', async ({ page }) => {
+  test('a 401 on /api/gis/* fires one request, one banner, and no retry', async ({ page }) => {
     await login(page);
 
     const requests: string[] = [];
@@ -48,11 +48,10 @@ test.describe('maps — API auth latch (#1532)', () => {
     const banner = page.getByTestId('api-auth-banner');
     await expect(banner).toBeVisible({ timeout: 15000 });
 
-    // One request per active layer — `units` is the only layer on by default —
-    // plus the stats refresh. Nothing else may be retried.
-    expect(requests.filter((path) => path.endsWith('/units'))).toHaveLength(1);
-    expect(requests.filter((path) => path.endsWith('/stats'))).toHaveLength(1);
-
+    // #2432: `/map` is disease-only — the catalogue is the only initial call,
+    // and a 401 latches before the disease layer/stats can fire. Nothing else
+    // may be retried.
+    expect(requests).toEqual(['/api/gis/diseases']);
     const initialRequestCount = requests.length;
 
     // Pan three times. Every move used to re-fire the whole layer set.
@@ -78,9 +77,11 @@ test.describe('maps — API auth latch (#1532)', () => {
     await page.goto('/map');
     await waitForMap(page);
 
-    // `.unit-marker` proves the layer payload rendered, so a visible banner
-    // here would be a false positive rather than "the API failed quietly".
-    await expect(page.locator('.unit-marker').first()).toBeVisible({ timeout: 15000 });
+    // A disease marker proves the payload rendered, so a visible banner here
+    // would be a false positive rather than "the API failed quietly".
+    await expect(page.locator('#map svg path.disease-unit-marker').first()).toBeVisible({
+      timeout: 15000,
+    });
     await expect(page.getByTestId('api-auth-banner')).toBeHidden();
   });
 });

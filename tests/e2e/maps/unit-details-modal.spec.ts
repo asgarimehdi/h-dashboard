@@ -14,9 +14,12 @@ import type { Page } from '@playwright/test';
  *      `$wire` proxy has no apply trap, so a real marker click threw
  *      `TypeError: this.$wire is not a function` and no event was dispatched.
  *
- * This spec drives the real user path: a `.unit-marker` click on /map. The
- * console collector is armed before the click and must stay empty. The name
- * field must fill in from the server payload after the Livewire round-trip.
+ * /map is now disease-only (#2432), so its unit-marker layer is gone. The
+ * unit-details modal still ships on the page; this spec drives it through the
+ * same `showUnitDetails` window event the server emits from `unitSelected`
+ * (see `tests/e2e/security/disease-gis-scope.spec.ts`). The console collector
+ * is armed before the event and must stay empty. The name field must fill in
+ * from the server payload after the Livewire round-trip.
  *
  * Helpers are copied from `tests/e2e/maps/unit-filters.spec.ts` (do not
  * cross-import between specs).
@@ -81,9 +84,9 @@ async function navigateByMenu(page: Page, href: string): Promise<void> {
 }
 
 /**
- * Arm the collector BEFORE the click: the handler expression is parsed lazily,
- * so the failure only surfaces when the event fires. Any `pageerror` (the
- * non-callable `$wire` TypeError) is collected too.
+ * Arm the collector BEFORE dispatching the event: the handler expression is
+ * parsed lazily, so the failure only surfaces when the event fires. Any
+ * `pageerror` (the non-callable `$wire` TypeError) is collected too.
  */
 function collectCspErrors(page: Page): string[] {
   const errors: string[] = [];
@@ -101,7 +104,7 @@ function collectCspErrors(page: Page): string[] {
  * and its Alpine tree are in place, and `waitForMap`'s store check can still
  * pass against the outgoing page (both pages render a `#map`). Wait for the
  * destination-only `unitDetailsModal` component to be initialized, so the
- * window listener and the fresh markers are both live before the click.
+ * window listener is live before the event is dispatched.
  */
 async function waitForUnitDetailsComponent(page: Page): Promise<void> {
   await expect
@@ -119,78 +122,48 @@ async function waitForUnitDetailsComponent(page: Page): Promise<void> {
 }
 
 /**
- * Find a unit marker that is genuinely the topmost element at its centre.
- *
- * A bare `.unit-marker.first().click({ force: true })` is not deterministic:
- * `force` skips actionability but still dispatches at the element's centre, so
- * an overlay (the map toolbar spans the top strip, z-10) silently swallows the
- * click. Earlier specs change the unit set, so "first" can land under it. Pick
- * a marker that `elementFromPoint` resolves to, below the toolbar, and return
- * those coordinates.
+ * Read an accessible unit id from the server-rendered organization-scope
+ * selector (#2432), so the request is in scope for the logged-in actor.
  */
-async function findClickableMarker(page: Page): Promise<{ x: number; y: number } | null> {
-  return page.evaluate(() => {
-    const map = document.querySelector('#map');
-    if (!map) return null;
-    const box = map.getBoundingClientRect();
+async function accessibleUnitId(page: Page): Promise<number> {
+  const value = await page.locator('#disease-scope option').evaluateAll((options) =>
+    options
+      .map((option) => (option as HTMLOptionElement).value)
+      .find((optionValue) => optionValue !== ''),
+  );
 
-    for (const marker of Array.from(document.querySelectorAll('.unit-marker'))) {
-      const rect = marker.getBoundingClientRect();
-      const x = rect.left + rect.width / 2;
-      const y = rect.top + rect.height / 2;
-
-      if (x < box.left + 20 || x > box.right - 20) continue;
-      if (y < box.top + 80 || y > box.bottom - 20) continue;
-
-      const hit = document.elementFromPoint(x, y);
-      if (hit === marker || (hit instanceof Node && marker.contains(hit))) {
-        return { x, y };
-      }
-    }
-
-    return null;
-  });
-}
-
-/**
- * Click a unit marker that is genuinely the topmost element at its centre.
- *
- * Polling, not a one-shot evaluate: on `wire:navigate` the map store re-inits
- * and the markers are appended asynchronously after the units fetch, so a
- * single read races them — CI attempt 0 found no unobstructed marker and
- * failed, while the retry passed (issue #1469 §4's race class).
- */
-async function clickUnitMarker(page: Page): Promise<void> {
-  await expect
-    .poll(() => findClickableMarker(page), {
-      timeout: 15000,
-      message: 'an unobstructed unit marker must be visible on the map',
-    })
-    .not.toBeNull();
-
-  const point = await findClickableMarker(page);
-
-  if (!point) {
-    throw new Error('an unobstructed unit marker must be visible on the map');
+  if (!value) {
+    throw new Error('the disease scope selector must expose an accessible unit');
   }
 
-  await page.mouse.click(point.x, point.y);
+  return Number(value);
 }
 
 /**
- * Click a real unit marker and assert the whole modal contract: it opens, the
- * five fields render from the server payload, the spinner clears, the console
- * is clean, and the dialog can be closed.
+ * Dispatch the same window event the server emits from `unitSelected`.
+ */
+async function openUnitDetailsModal(page: Page): Promise<void> {
+  const unitId = await accessibleUnitId(page);
+
+  await page.evaluate((id) => {
+    window.dispatchEvent(new CustomEvent('showUnitDetails', { detail: [{ unitId: id }] }));
+  }, unitId);
+}
+
+/**
+ * Dispatch the unit-details event and assert the whole modal contract: it
+ * opens, the five fields render from the server payload, the spinner clears,
+ * the console is clean, and the dialog can be closed.
  */
 async function expectUnitDetailsModal(page: Page): Promise<void> {
   await waitForUnitDetailsComponent(page);
 
   const errors = collectCspErrors(page);
 
-  await clickUnitMarker(page);
+  await openUnitDetailsModal(page);
 
   const dialog = page.locator('dialog[open]');
-  await expect(dialog, 'a unit-marker click must open the details dialog').toBeVisible({ timeout: 15000 });
+  await expect(dialog, 'a showUnitDetails event must open the details dialog').toBeVisible({ timeout: 15000 });
   // `/map` also ships the help modal (#1535), so `.modal-box` is not unique
   // on this page — scope every assertion to the dialog that actually opened.
   await expect(dialog.locator('.modal-box')).toContainText('جزئیات واحد');
@@ -219,7 +192,7 @@ async function expectUnitDetailsModal(page: Page): Promise<void> {
 }
 
 test.describe('maps — unit details modal (#1383)', () => {
-  test('opens from a unit-marker click with a clean console (fresh load)', async ({ page }) => {
+  test('opens from a unit-details event with a clean console (fresh load)', async ({ page }) => {
     await stubTiles(page);
     await login(page);
 
