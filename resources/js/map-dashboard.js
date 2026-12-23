@@ -1008,11 +1008,16 @@ export function registerMapDashboard(Alpine) {
         // Server-side quantile (decision ه in #1245). The client reads
         // `class` per feature and `breaks` for the legend, so there is
         // one quantile implementation, not two.
-        const breaks = Array.isArray(meta.breaks)
-          ? meta.breaks
-              .map((/** @type {any} */ value) => numericOrNull(value))
-              .filter((/** @type {any} */ value) => value !== null)
-          : [];
+        /** @type {number[]} */
+        const breaks = [];
+
+        if (Array.isArray(meta.breaks)) {
+          for (const raw of meta.breaks) {
+            const value = numericOrNull(raw);
+
+            if (value !== null) breaks.push(value);
+          }
+        }
 
         this.diseaseBreaks = breaks;
         this.diseaseLegend = this.buildDiseaseLegend(breaks, features);
