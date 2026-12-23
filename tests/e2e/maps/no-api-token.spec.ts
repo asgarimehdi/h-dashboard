@@ -62,9 +62,12 @@ async function assertLegendSwatch(page: import('@playwright/test').Page) {
   );
   await page.waitForTimeout(1500);
 
-  const swatch = page.locator('#disease-legend span').filter({
-    has: page.locator('span.inline-block'),
-  }).first();
+  const swatch = page
+    .locator('#disease-legend span')
+    .filter({
+      has: page.locator('span.inline-block'),
+    })
+    .first();
 
   await expect(swatch).toBeVisible({ timeout: 15000 });
 
@@ -73,9 +76,7 @@ async function assertLegendSwatch(page: import('@playwright/test').Page) {
 }
 
 test.describe('maps — no plaintext api token (#1399)', () => {
-  test('the map page ships no token and every gis fetch uses the session cookie', async ({
-    page,
-  }) => {
+  test('the map page ships no token and every gis fetch uses the session cookie', async ({ page }) => {
     test.setTimeout(120_000);
 
     await login(page);
@@ -100,6 +101,16 @@ test.describe('maps — no plaintext api token (#1399)', () => {
       (response) => /\/api\/gis\/units/.test(new URL(response.url()).pathname),
       { timeout: 30000 },
     );
+    // #2432: the disease layer is on by default, so its two initial requests
+    // fire during page load — arm their waiters before navigation too.
+    const diseaseMapResponse = page.waitForResponse(
+      (response) => /\/api\/gis\/disease-map/.test(new URL(response.url()).pathname),
+      { timeout: 30000 },
+    );
+    const diseaseStatsResponse = page.waitForResponse(
+      (response) => /\/api\/gis\/disease-stats/.test(new URL(response.url()).pathname),
+      { timeout: 30000 },
+    );
 
     await page.goto('/map');
     await waitForMap(page);
@@ -122,12 +133,9 @@ test.describe('maps — no plaintext api token (#1399)', () => {
     expect(await unitMarkers.count()).toBeGreaterThan(10);
 
     // The disease layer — the other two cookie-authenticated fetch paths.
-    const diseaseMapResponse = page.waitForResponse(
-      (response) => /\/api\/gis\/disease-map/.test(new URL(response.url()).pathname),
-      { timeout: 30000 },
-    );
     await activateDiseaseLayer(page);
     expect((await diseaseMapResponse).status()).toBe(200);
+    expect((await diseaseStatsResponse).status()).toBe(200);
 
     await assertLegendSwatch(page);
 
