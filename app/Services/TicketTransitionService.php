@@ -310,6 +310,9 @@ final class TicketTransitionService
                 'unit_id' => $targetUnitId,
                 'status' => 'forwarded',
                 'current_assignee_id' => null,
+                // #2434: forwarding puts the ticket back in the "waiting for
+                // acceptance" state, so a previous acceptance timestamp is stale.
+                'accepted_at' => null,
             ]);
 
             $description = 'ارجاع تیکت به واحد: '.$targetUnitName;

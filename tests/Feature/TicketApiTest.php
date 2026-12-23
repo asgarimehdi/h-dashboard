@@ -2416,10 +2416,9 @@ class TicketApiTest extends TestCase
             $fresh = $ticket->fresh();
             $this->assertSame('forwarded', $fresh->status);
             $this->assertSame($teammate->id, $fresh->current_assignee_id);
-            $this->assertSame(
-                $status === 'accepted' ? $acceptedAt->toDateTimeString() : null,
-                $fresh->accepted_at?->toDateTimeString()
-            );
+            // #2434: returning to `forwarded` clears the previous acceptance
+            // stamp; only the accepted branch seeded one.
+            $this->assertNull($fresh->accepted_at);
         }
     }
 

@@ -7,9 +7,11 @@ use App\Models\Ticket;
 use App\Models\Unit;
 use App\Models\User;
 use Database\Seeders\PermissionSeeder;
+use Illuminate\Contracts\Bus\Dispatcher;
 use Illuminate\Database\DatabaseManager;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Livewire\Livewire;
 use Spatie\Permission\PermissionRegistrar;
 use Tests\Support\Concerns\InteractsWithApiTokens;
@@ -158,6 +160,178 @@ class TicketTransitionNotificationTest extends TestCase
             ->assertStatus(422);
 
         $this->assertSame(0, $this->notificationsOfType('ticket_assigned'));
+    }
+
+    /**
+     * #2434 (a): a repeated assign to the same person on an already forwarded
+     * ticket is a no-op under the lock — one Activity row and one notification
+     * for the one real assignment.
+     */
+    public function test_api_repeated_assign_to_same_assignee_is_a_noop(): void
+    {
+        ['user' => $actor, 'unit' => $unit] = $this->createUserWithUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+        $assignee = $this->teammateOnUnit($unit);
+        $ticket = $this->makeTicket($unit, $actor);
+
+        $token = $this->createApiToken($actor, ['tickets:write']);
+        $this->apiPost("/api/tickets/{$ticket->id}/assign", ['assignee_id' => $assignee->id], $token)
+            ->assertStatus(200);
+
+        $this->apiPost("/api/tickets/{$ticket->id}/assign", ['assignee_id' => $assignee->id], $token)
+            ->assertStatus(200)
+            ->assertJsonPath('data.status', 'forwarded')
+            ->assertJsonPath('data.current_assignee_id', $assignee->id);
+
+        $activities = DB::table('task_activities')
+            ->where('ticket_id', $ticket->id)
+            ->where('action', 'assigned')
+            ->get();
+
+        $this->assertCount(1, $activities);
+        $this->assertSame($actor->id, (int) $activities[0]->user_id);
+        $this->assertSame($assignee->id, (int) $activities[0]->to_user_id);
+        $this->assertSame(1, $this->notificationsOfTypeFor('ticket_assigned', $assignee->id));
+        $this->assertSame(1, $this->notificationsOfType('ticket_assigned'));
+    }
+
+    /**
+     * #2434 (b): A -> B -> A are three real hand-offs: each writes its own
+     * Activity and notifies the recipient, so the event-scoped dedupe key
+     * never suppresses a later assignment to the same person.
+     */
+    public function test_api_reassignment_to_the_same_assignee_notifies_again_for_each_real_event(): void
+    {
+        ['user' => $actor, 'unit' => $unit] = $this->createUserWithUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+        $first = $this->teammateOnUnit($unit);
+        $second = $this->teammateOnUnit($unit);
+        $ticket = $this->makeTicket($unit, $actor);
+
+        $token = $this->createApiToken($actor, ['tickets:write']);
+
+        $this->apiPost("/api/tickets/{$ticket->id}/assign", ['assignee_id' => $first->id], $token)
+            ->assertStatus(200);
+        $this->apiPost("/api/tickets/{$ticket->id}/assign", ['assignee_id' => $second->id], $token)
+            ->assertStatus(200);
+        $this->apiPost("/api/tickets/{$ticket->id}/assign", ['assignee_id' => $first->id], $token)
+            ->assertStatus(200);
+
+        $activities = DB::table('task_activities')
+            ->where('ticket_id', $ticket->id)
+            ->where('action', 'assigned')
+            ->orderBy('id')
+            ->get();
+
+        $this->assertCount(3, $activities);
+        $this->assertSame([$first->id, $second->id, $first->id], $activities->map(fn ($row): int => (int) $row->to_user_id)->all());
+        $this->assertSame([$actor->id, $actor->id, $actor->id], $activities->map(fn ($row): int => (int) $row->user_id)->all());
+
+        $firstName = trim($first->person->f_name.' '.$first->person->l_name);
+        $secondName = trim($second->person->f_name.' '.$second->person->l_name);
+
+        $this->assertStringContainsString($firstName, (string) $activities[0]->description);
+        $this->assertStringContainsString($firstName, (string) $activities[1]->description);
+        $this->assertStringContainsString($secondName, (string) $activities[1]->description);
+        $this->assertStringContainsString($secondName, (string) $activities[2]->description);
+        $this->assertStringContainsString($firstName, (string) $activities[2]->description);
+
+        $this->assertSame(2, $this->notificationsOfTypeFor('ticket_assigned', $first->id));
+        $this->assertSame(1, $this->notificationsOfTypeFor('ticket_assigned', $second->id));
+        $this->assertSame(3, $this->notificationsOfType('ticket_assigned'));
+        $this->assertSame(
+            3,
+            DB::table('notifications')->where('type', 'ticket_assigned')->distinct()->count('dedupe_key')
+        );
+    }
+
+    /**
+     * #2434 (c): assign back to `forwarded` clears `accepted_at`, in the DB and
+     * API payload, including when the same assignee keeps the ticket (that is
+     * a real transition, not the no-op).
+     */
+    public function test_api_assign_clears_accepted_at_when_returning_to_forwarded(): void
+    {
+        ['user' => $actor, 'unit' => $unit] = $this->createUserWithUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+        $assignee = $this->teammateOnUnit($unit);
+        $ticket = $this->makeTicket($unit, $actor, [
+            'status' => 'accepted',
+            'current_assignee_id' => $assignee->id,
+            'accepted_at' => now()->subDay()->startOfSecond(),
+        ]);
+
+        $token = $this->createApiToken($actor, ['tickets:write']);
+        $this->apiPost("/api/tickets/{$ticket->id}/assign", ['assignee_id' => $assignee->id], $token)
+            ->assertStatus(200)
+            ->assertJsonPath('data.status', 'forwarded')
+            ->assertJsonPath('data.accepted_at', null);
+
+        $fresh = $ticket->fresh();
+        $this->assertSame('forwarded', $fresh->status);
+        $this->assertSame($assignee->id, $fresh->current_assignee_id);
+        $this->assertNull($fresh->accepted_at);
+        $this->assertSame(1, DB::table('task_activities')
+            ->where('ticket_id', $ticket->id)
+            ->where('action', 'assigned')
+            ->count());
+    }
+
+    /**
+     * #2434 (d): a rejected assign (403 out-of-scope or 422 closed) writes no
+     * Activity and sends no notification.
+     */
+    public function test_api_failed_assign_writes_no_activity_and_sends_no_notification(): void
+    {
+        ['user' => $actor, 'unit' => $unit] = $this->createUserWithUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+        $assignee = $this->teammateOnUnit($unit);
+        ['user' => $foreign] = $this->createUserWithUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+
+        $open = $this->makeTicket($unit, $actor);
+        $closed = $this->makeTicket($unit, $actor, ['status' => 'completed']);
+
+        $token = $this->createApiToken($actor, ['tickets:write']);
+
+        $this->apiPost("/api/tickets/{$open->id}/assign", ['assignee_id' => $foreign->id], $token)
+            ->assertStatus(403);
+        $this->apiPost("/api/tickets/{$closed->id}/assign", ['assignee_id' => $assignee->id], $token)
+            ->assertStatus(422);
+
+        $this->assertSame(0, DB::table('task_activities')->whereIn('ticket_id', [$open->id, $closed->id])->count());
+        $this->assertSame(0, $this->notificationsOfType('ticket_assigned'));
+        $this->assertSame('created', $open->fresh()->status);
+        $this->assertSame('completed', $closed->fresh()->status);
+    }
+
+    /**
+     * #2434 owner decision 3: notification dispatch runs after the commit and a
+     * queue/bus failure must not turn a committed assignment into a 500.
+     */
+    public function test_api_assign_survives_notification_dispatch_failure(): void
+    {
+        ['user' => $actor, 'unit' => $unit] = $this->createUserWithUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+        $assignee = $this->teammateOnUnit($unit);
+        $ticket = $this->makeTicket($unit, $actor);
+
+        $this->mock(Dispatcher::class, function ($mock): void {
+            $mock->shouldReceive('dispatch')->andThrow(new \RuntimeException('queue unavailable'));
+        });
+        Log::spy();
+
+        $token = $this->createApiToken($actor, ['tickets:write']);
+        $this->apiPost("/api/tickets/{$ticket->id}/assign", ['assignee_id' => $assignee->id], $token)
+            ->assertStatus(200)
+            ->assertJsonPath('data.status', 'forwarded')
+            ->assertJsonPath('data.current_assignee_id', $assignee->id);
+
+        $fresh = $ticket->fresh();
+        $this->assertSame('forwarded', $fresh->status);
+        $this->assertSame($assignee->id, $fresh->current_assignee_id);
+        $this->assertSame(1, DB::table('task_activities')
+            ->where('ticket_id', $ticket->id)
+            ->where('action', 'assigned')
+            ->count());
+        $this->assertSame(0, $this->notificationsOfType('ticket_assigned'));
+        Log::shouldHaveReceived('error')
+            ->with('Ticket assignment notification dispatch failed', \Mockery::on(fn ($context): bool => ($context['ticket_id'] ?? null) === $ticket->id))
+            ->once();
     }
 
     // =====================================================================
@@ -349,6 +523,42 @@ class TicketTransitionNotificationTest extends TestCase
     // =====================================================================
     // creator == assignee on the accept step
     // =====================================================================
+
+    /**
+     * #2434 owner decision 1: forward returns the ticket to `forwarded`, so the
+     * previous acceptance timestamp is cleared in both the locked write and
+     * the API response.
+     */
+    public function test_api_forward_clears_accepted_at_and_records_forwarded_activity(): void
+    {
+        ['user' => $actor, 'unit' => $unit] = $this->createUserWithUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
+        $target = Unit::factory()->create(['is_active' => true, 'can_receive_tickets' => true]);
+        $recipient = $this->teammateOnUnit($target);
+        $ticket = $this->makeTicket($unit, $actor, [
+            'status' => 'accepted',
+            'current_assignee_id' => $actor->id,
+            'accepted_at' => now()->subDay()->startOfSecond(),
+        ]);
+
+        $token = $this->createApiToken($actor, ['tickets:write']);
+        $this->apiPost("/api/tickets/{$ticket->id}/forward", [
+            'unit_id' => $target->id,
+        ], $token)
+            ->assertStatus(200)
+            ->assertJsonPath('data.status', 'forwarded')
+            ->assertJsonPath('data.accepted_at', null);
+
+        $fresh = $ticket->fresh();
+        $this->assertSame('forwarded', $fresh->status);
+        $this->assertSame($target->id, $fresh->unit_id);
+        $this->assertNull($fresh->current_assignee_id);
+        $this->assertNull($fresh->accepted_at);
+        $this->assertSame(1, DB::table('task_activities')
+            ->where('ticket_id', $ticket->id)
+            ->where('action', 'forwarded')
+            ->count());
+        $this->assertSame(1, $this->notificationsOfTypeFor('ticket_forwarded', $recipient->id));
+    }
 
     public function test_assign_to_creator_then_accept_by_creator_sends_only_assignment(): void
     {
