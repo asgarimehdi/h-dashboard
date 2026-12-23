@@ -810,7 +810,7 @@
         "/gis/disease-stats": {
             "get": {
                 "operationId": "gis.disease-stats",
-                "description": "Cached under `disease_maps` for 60 minutes; every disease-domain model\nwrite bumps the namespace (Task 6), so a stale range is unreachable\nrather than served. Counts in 1..MIN_CELL-1 are small-cell suppressed\n(#2430): `cases` and `rate` are null with `suppressed: true`.\n\nToken ability: ANY(`gis:read`). Required permission: ANY(`map`, `bw`).",
+                "description": "Cached under `disease_maps` for 60 minutes; every disease-domain model\nwrite bumps the namespace (Task 6), so a stale range is unreachable\nrather than served. Counts in 1..MIN_CELL-1 are small-cell suppressed\n(#2430): `cases` and `rate` are null with `suppressed: true`. When any\nunit cell in the scope is primary-suppressed, the total is suppressed\ntoo (complementary suppression, #2433), so it cannot be differenced\nagainst disclosed map cells.\n\nToken ability: ANY(`gis:read`). Required permission: ANY(`map`, `bw`).",
                 "summary": "Scope-wide counts for the whole period, without an envelope (spec \u00a76)",
                 "tags": [
                     "DiseaseMap"

@@ -368,6 +368,9 @@ recorded year; it is never read from an upper-layer row.
   looks empty. `meta.breaks = []`, `meta.classes = 0`.
 - `class` is the quantile bucket (`0..count(breaks)`, `null` when `rate` is `null`); `meta.breaks`
   are the 4 quantile boundaries (fewer when there are fewer distinct rates). Both are additive
+  and excluded for suppressed cells. Complementary suppression (#2433): when any unit cell in the
+  scope is suppressed, `disease-stats` suppresses its scope total too (`cases: null`, `rate: null`,
+  `suppressed: true`) so combining it with disclosed map markers cannot reveal a small cell.
   fields, safe for an older client to ignore.
 - `meta.unmapped_cases` reports cases that sit on no drawn feature (subject unit with no region,
   or a non-base unit) — they are surfaced, never guessed into a neighbouring polygon. `meta` is

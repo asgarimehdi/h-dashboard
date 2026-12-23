@@ -414,7 +414,8 @@ export function registerMapDashboard(Alpine) {
 
       /**
        * Summary totals from `/api/gis/disease-stats` (#2432). Respects
-       * suppression (`cases: null` + `suppressed: true` → «کمتر از ۵»),
+       * suppression (`cases: null` + `suppressed: true` → hidden summary —
+       * primary small cells or a complementary-suppressed total, #2433),
        * never converts null to zero, and carries the same org scope filter.
        * @param {boolean} [force]
        */
@@ -535,7 +536,7 @@ export function registerMapDashboard(Alpine) {
 
       diseaseStatsCasesLabel() {
         if (this.diseaseStatsLoading) return '…';
-        if (this.diseaseStats.suppressed === true || this.diseaseStats.cases == null) return 'کمتر از ۵';
+        if (this.diseaseStats.suppressed === true || this.diseaseStats.cases == null) return 'پنهان شده';
 
         return this.fa(Number(this.diseaseStats.cases), 0);
       },
@@ -549,7 +550,7 @@ export function registerMapDashboard(Alpine) {
 
       diseaseStatsRateLabel() {
         if (this.diseaseStatsLoading) return '…';
-        if (this.diseaseStats.suppressed === true) return 'کمتر از ۵';
+        if (this.diseaseStats.suppressed === true) return 'پنهان شده';
         if (this.diseaseStats.rate == null) return '—';
 
         return this.fa(Number(this.diseaseStats.rate), 1);
