@@ -23,13 +23,12 @@ async function waitForMap(page: import('@playwright/test').Page) {
 }
 
 /**
- * Toggle the disease layer on and drive one `disease-map` request.
+ * Wait for the disease-first controls (#2432 — the layer is on by default).
  *
  * Mirrors `disease-layer.spec.ts`'s local helper (that file keeps its helpers
  * private to its describe scope, so there is nothing to import).
  */
 async function activateDiseaseLayer(page: import('@playwright/test').Page) {
-  await page.locator('#disease-layer-toggle').click({ force: true });
   await expect(page.locator('#disease-controls')).toBeVisible({ timeout: 15000 });
 
   await page.waitForFunction(
@@ -45,8 +44,8 @@ async function activateDiseaseLayer(page: import('@playwright/test').Page) {
 /**
  * Zoom below `DiseaseMapService::ZOOM_SWITCH` so the legend is populated.
  *
- * At the default zoom of 10 the layer is in unit mode and the legend is
- * intentionally empty.
+ * At the default zoom of 10 the layer is in unit mode and the region-rate
+ * legend is not populated.
  */
 async function assertLegendSwatch(page: import('@playwright/test').Page) {
   await page.evaluate(() => {

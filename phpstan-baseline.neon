@@ -2053,121 +2053,121 @@ parameters:
 			path: resources/views/livewire/maintenance/index.blade.php
 
 		-
-			message: '#^Method Livewire\\Component@anonymous/resources/views/livewire/map/map\-dashboard\.blade\.php\:5\:\:loadUnitDetails\(\) has no return type specified\.$#'
+			message: '#^Method Livewire\\Component@anonymous/resources/views/livewire/map/map\-dashboard\.blade\.php\:6\:\:loadUnitDetails\(\) has no return type specified\.$#'
 			identifier: missingType.return
 			count: 1
 			path: resources/views/livewire/map/map-dashboard.blade.php
 
 		-
-			message: '#^Method Livewire\\Component@anonymous/resources/views/livewire/map/map\-dashboard\.blade\.php\:5\:\:loadUnitDetails\(\) has parameter \$unitId with no type specified\.$#'
+			message: '#^Method Livewire\\Component@anonymous/resources/views/livewire/map/map\-dashboard\.blade\.php\:6\:\:loadUnitDetails\(\) has parameter \$unitId with no type specified\.$#'
 			identifier: missingType.parameter
 			count: 1
 			path: resources/views/livewire/map/map-dashboard.blade.php
 
 		-
-			message: '#^Method Livewire\\Component@anonymous/resources/views/livewire/map/map\-dashboard\.blade\.php\:5\:\:mount\(\) has no return type specified\.$#'
+			message: '#^Method Livewire\\Component@anonymous/resources/views/livewire/map/map\-dashboard\.blade\.php\:6\:\:mount\(\) has no return type specified\.$#'
 			identifier: missingType.return
 			count: 1
 			path: resources/views/livewire/map/map-dashboard.blade.php
 
 		-
-			message: '#^Method Livewire\\Component@anonymous/resources/views/livewire/map/map\-dashboard\.blade\.php\:5\:\:onFilterChanged\(\) has no return type specified\.$#'
+			message: '#^Method Livewire\\Component@anonymous/resources/views/livewire/map/map\-dashboard\.blade\.php\:6\:\:onFilterChanged\(\) has no return type specified\.$#'
 			identifier: missingType.return
 			count: 1
 			path: resources/views/livewire/map/map-dashboard.blade.php
 
 		-
-			message: '#^Method Livewire\\Component@anonymous/resources/views/livewire/map/map\-dashboard\.blade\.php\:5\:\:onFilterChanged\(\) has parameter \$filters with no type specified\.$#'
+			message: '#^Method Livewire\\Component@anonymous/resources/views/livewire/map/map\-dashboard\.blade\.php\:6\:\:onFilterChanged\(\) has parameter \$filters with no type specified\.$#'
 			identifier: missingType.parameter
 			count: 1
 			path: resources/views/livewire/map/map-dashboard.blade.php
 
 		-
-			message: '#^Method Livewire\\Component@anonymous/resources/views/livewire/map/map\-dashboard\.blade\.php\:5\:\:onLayerToggled\(\) has no return type specified\.$#'
+			message: '#^Method Livewire\\Component@anonymous/resources/views/livewire/map/map\-dashboard\.blade\.php\:6\:\:onLayerToggled\(\) has no return type specified\.$#'
 			identifier: missingType.return
 			count: 1
 			path: resources/views/livewire/map/map-dashboard.blade.php
 
 		-
-			message: '#^Method Livewire\\Component@anonymous/resources/views/livewire/map/map\-dashboard\.blade\.php\:5\:\:onLayerToggled\(\) has parameter \$layer with no type specified\.$#'
+			message: '#^Method Livewire\\Component@anonymous/resources/views/livewire/map/map\-dashboard\.blade\.php\:6\:\:onLayerToggled\(\) has parameter \$layer with no type specified\.$#'
 			identifier: missingType.parameter
 			count: 1
 			path: resources/views/livewire/map/map-dashboard.blade.php
 
 		-
-			message: '#^Method Livewire\\Component@anonymous/resources/views/livewire/map/map\-dashboard\.blade\.php\:5\:\:onMapMoved\(\) has no return type specified\.$#'
+			message: '#^Method Livewire\\Component@anonymous/resources/views/livewire/map/map\-dashboard\.blade\.php\:6\:\:onMapMoved\(\) has no return type specified\.$#'
 			identifier: missingType.return
 			count: 1
 			path: resources/views/livewire/map/map-dashboard.blade.php
 
 		-
-			message: '#^Method Livewire\\Component@anonymous/resources/views/livewire/map/map\-dashboard\.blade\.php\:5\:\:onMapMoved\(\) has parameter \$data with no type specified\.$#'
+			message: '#^Method Livewire\\Component@anonymous/resources/views/livewire/map/map\-dashboard\.blade\.php\:6\:\:onMapMoved\(\) has parameter \$data with no type specified\.$#'
 			identifier: missingType.parameter
 			count: 1
 			path: resources/views/livewire/map/map-dashboard.blade.php
 
 		-
-			message: '#^Method Livewire\\Component@anonymous/resources/views/livewire/map/map\-dashboard\.blade\.php\:5\:\:onUnitSelected\(\) has no return type specified\.$#'
+			message: '#^Method Livewire\\Component@anonymous/resources/views/livewire/map/map\-dashboard\.blade\.php\:6\:\:onUnitSelected\(\) has no return type specified\.$#'
 			identifier: missingType.return
 			count: 1
 			path: resources/views/livewire/map/map-dashboard.blade.php
 
 		-
-			message: '#^Method Livewire\\Component@anonymous/resources/views/livewire/map/map\-dashboard\.blade\.php\:5\:\:onUnitSelected\(\) has parameter \$unitId with no type specified\.$#'
+			message: '#^Method Livewire\\Component@anonymous/resources/views/livewire/map/map\-dashboard\.blade\.php\:6\:\:onUnitSelected\(\) has parameter \$unitId with no type specified\.$#'
 			identifier: missingType.parameter
 			count: 1
 			path: resources/views/livewire/map/map-dashboard.blade.php
 
 		-
-			message: '#^Property Livewire\\Component@anonymous/resources/views/livewire/map/map\-dashboard\.blade\.php\:5\:\:\$bbox has no type specified\.$#'
+			message: '#^Property Livewire\\Component@anonymous/resources/views/livewire/map/map\-dashboard\.blade\.php\:6\:\:\$bbox has no type specified\.$#'
 			identifier: missingType.property
 			count: 1
 			path: resources/views/livewire/map/map-dashboard.blade.php
 
 		-
-			message: '#^Property Livewire\\Component@anonymous/resources/views/livewire/map/map\-dashboard\.blade\.php\:5\:\:\$filterHardware has no type specified\.$#'
+			message: '#^Property Livewire\\Component@anonymous/resources/views/livewire/map/map\-dashboard\.blade\.php\:6\:\:\$filterHardware has no type specified\.$#'
 			identifier: missingType.property
 			count: 1
 			path: resources/views/livewire/map/map-dashboard.blade.php
 
 		-
-			message: '#^Property Livewire\\Component@anonymous/resources/views/livewire/map/map\-dashboard\.blade\.php\:5\:\:\$filterPriority has no type specified\.$#'
+			message: '#^Property Livewire\\Component@anonymous/resources/views/livewire/map/map\-dashboard\.blade\.php\:6\:\:\$filterPriority has no type specified\.$#'
 			identifier: missingType.property
 			count: 1
 			path: resources/views/livewire/map/map-dashboard.blade.php
 
 		-
-			message: '#^Property Livewire\\Component@anonymous/resources/views/livewire/map/map\-dashboard\.blade\.php\:5\:\:\$filterStatus has no type specified\.$#'
+			message: '#^Property Livewire\\Component@anonymous/resources/views/livewire/map/map\-dashboard\.blade\.php\:6\:\:\$filterStatus has no type specified\.$#'
 			identifier: missingType.property
 			count: 1
 			path: resources/views/livewire/map/map-dashboard.blade.php
 
 		-
-			message: '#^Property Livewire\\Component@anonymous/resources/views/livewire/map/map\-dashboard\.blade\.php\:5\:\:\$layers has no type specified\.$#'
+			message: '#^Property Livewire\\Component@anonymous/resources/views/livewire/map/map\-dashboard\.blade\.php\:6\:\:\$layers has no type specified\.$#'
 			identifier: missingType.property
 			count: 1
 			path: resources/views/livewire/map/map-dashboard.blade.php
 
 		-
-			message: '#^Property Livewire\\Component@anonymous/resources/views/livewire/map/map\-dashboard\.blade\.php\:5\:\:\$listeners has no type specified\.$#'
+			message: '#^Property Livewire\\Component@anonymous/resources/views/livewire/map/map\-dashboard\.blade\.php\:6\:\:\$listeners has no type specified\.$#'
 			identifier: missingType.property
 			count: 1
 			path: resources/views/livewire/map/map-dashboard.blade.php
 
 		-
-			message: '#^Property Livewire\\Component@anonymous/resources/views/livewire/map/map\-dashboard\.blade\.php\:5\:\:\$mapCenterLat has no type specified\.$#'
+			message: '#^Property Livewire\\Component@anonymous/resources/views/livewire/map/map\-dashboard\.blade\.php\:6\:\:\$mapCenterLat has no type specified\.$#'
 			identifier: missingType.property
 			count: 1
 			path: resources/views/livewire/map/map-dashboard.blade.php
 
 		-
-			message: '#^Property Livewire\\Component@anonymous/resources/views/livewire/map/map\-dashboard\.blade\.php\:5\:\:\$mapCenterLng has no type specified\.$#'
+			message: '#^Property Livewire\\Component@anonymous/resources/views/livewire/map/map\-dashboard\.blade\.php\:6\:\:\$mapCenterLng has no type specified\.$#'
 			identifier: missingType.property
 			count: 1
 			path: resources/views/livewire/map/map-dashboard.blade.php
 
 		-
-			message: '#^Property Livewire\\Component@anonymous/resources/views/livewire/map/map\-dashboard\.blade\.php\:5\:\:\$mapZoom has no type specified\.$#'
+			message: '#^Property Livewire\\Component@anonymous/resources/views/livewire/map/map\-dashboard\.blade\.php\:6\:\:\$mapZoom has no type specified\.$#'
 			identifier: missingType.property
 			count: 1
 			path: resources/views/livewire/map/map-dashboard.blade.php

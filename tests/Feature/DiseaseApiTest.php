@@ -167,6 +167,26 @@ class DiseaseApiTest extends TestCase
             ->assertJsonValidationErrors('disease');
     }
 
+    public function test_disease_endpoints_validate_the_org_scope_unit_id(): void
+    {
+        $disease = Disease::factory()->create();
+        $token = $this->tokenFor();
+
+        $this->apiGet("/api/gis/disease-stats?disease={$disease->id}&unit_id=abc", $token)
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('unit_id');
+        $this->apiGet("/api/gis/disease-stats?disease={$disease->id}&unit_id=12.5", $token)
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('unit_id');
+        $this->apiGet("/api/gis/disease-stats?disease={$disease->id}&unit_id=999999", $token)
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('unit_id');
+
+        $this->apiGet("/api/gis/disease-map?disease={$disease->id}&unit_id=999999", $token)
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('unit_id');
+    }
+
     public function test_disease_stats_accepts_an_inactive_disease(): void
     {
         ['unit' => $unit] = $this->createUserWithUnit(['map']);

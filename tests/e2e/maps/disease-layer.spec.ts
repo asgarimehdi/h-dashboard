@@ -69,12 +69,12 @@ async function navigateByMenu(page: import('@playwright/test').Page, href: strin
 }
 
 /**
- * Toggle the disease layer on and drive a disease-map request.
+ * Wait for the disease-first controls (#2432 — the layer is on by default)
+ * and drive a disease-map request by switching diseases.
  *
  * Returns the id of the disease selected so callers can assert on it.
  */
 async function activateDiseaseLayer(page: import('@playwright/test').Page): Promise<number> {
-  await page.locator('#disease-layer-toggle').click({ force: true });
   await expect(page.locator('#disease-controls')).toBeVisible({ timeout: 15000 });
 
   // The catalogue fetches lazily; wait for the selector to gain options.
@@ -156,24 +156,123 @@ async function assertLegendSwatch(page: import('@playwright/test').Page) {
   expect(style, 'legend swatch background style must name background').toContain('background');
 }
 
-test.describe('maps — disease layer (#1385)', () => {
+test.describe('maps — disease layer (#1385, #2432)', () => {
   test.beforeEach(async ({ page }) => {
     await login(page);
-  });
-
-  test('fresh page.goto(/map) renders the disease layer and legend', async ({ page }) => {
     await page.goto('/map');
     await waitForMap(page);
+  });
+
+  test('fresh page.goto(/map) renders the disease-first page with heatmap, month filter and summary', async ({ page }) => {
+    await expect(page.locator('#disease-controls')).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('#disease-view-heatmap')).toHaveClass(/btn-primary/);
+    await expect(page.locator('#disease-view-choropleth')).not.toHaveClass(/btn-primary/);
+    await expect(page.locator('#disease_month_from')).toBeVisible();
+    await expect(page.locator('#disease_month_to')).toBeVisible();
+    await expect(page.locator('#disease-scope')).toBeVisible();
+    await expect(page.locator('#disease-summary')).toBeVisible();
+    await expect(page.locator('#disease-summary')).toContainText('موارد');
 
     const diseaseId = await activateDiseaseLayer(page);
-    expect(diseaseId, 'a disease must be selected after the toggle').toBeGreaterThan(0);
+    expect(diseaseId, 'a disease must be selected after the catalogue loads').toBeGreaterThan(0);
 
     await assertLegendSwatch(page);
   });
 
-  test('wire:navigate from the sidebar renders the disease layer', async ({ page }) => {
+  test('choropleth view is selectable as a region alternative and heatmap returns at unit zoom', async ({ page }) => {
+    await expect(page.locator('#disease-controls')).toBeVisible({ timeout: 15000 });
+
+    // Choropleth always requests a region payload (zoom below the switch).
+    const regionRequest = page.waitForResponse(
+      (response) => {
+        const url = new URL(response.url());
+        return (
+          url.pathname === '/api/gis/disease-map' &&
+          Number(url.searchParams.get('zoom')) < 9
+        );
+      },
+      { timeout: 15000 },
+    );
+    await page.locator('#disease-view-choropleth').click();
+    await regionRequest;
+    await expect(page.locator('#disease-view-choropleth')).toHaveClass(/btn-primary/);
+    await expect(page.locator('.disease-region-heat-marker')).toHaveCount(0);
+
+    // Switching back to the default heatmap restores a unit-zoom payload.
+    const heatmapRequest = page.waitForResponse(
+      (response) => {
+        const url = new URL(response.url());
+        return (
+          url.pathname === '/api/gis/disease-map' &&
+          Number(url.searchParams.get('zoom')) >= 9
+        );
+      },
+      { timeout: 15000 },
+    );
+    await page.locator('#disease-view-heatmap').click();
+    await heatmapRequest;
+    await expect(page.locator('#disease-view-heatmap')).toHaveClass(/btn-primary/);
+  });
+
+  test('month and organization scope filters reach the API query', async ({ page }) => {
+    await expect(page.locator('#disease-controls')).toBeVisible({ timeout: 15000 });
+
+    // Select an earlier month; the server still snaps it to a full month.
+    const monthOptions = await page.locator('#disease_month_from option').evaluateAll((options) =>
+      options.map((option) => (option as HTMLOptionElement).value),
+    );
+    const earlierMonth = monthOptions[0];
+
+    const monthRequest = page.waitForResponse(
+      (response) => {
+        const url = new URL(response.url());
+        return (
+          url.pathname === '/api/gis/disease-map' &&
+          url.searchParams.get('from') === `${earlierMonth}/01`
+        );
+      },
+      { timeout: 15000 },
+    );
+    await page.locator('#disease_month_from').selectOption(earlierMonth);
+    await monthRequest;
+
+    // Choosing a scope option narrows the request with a validated `unit_id`.
+    const scopeOptions = await page.locator('#disease-scope option').evaluateAll((options) =>
+      options.map((option) => (option as HTMLOptionElement).value),
+    );
+    if (scopeOptions.length > 1) {
+      const chosenUnit = scopeOptions[scopeOptions.length - 1];
+      const scopeRequest = page.waitForResponse(
+        (response) => {
+          const url = new URL(response.url());
+          return (
+            url.pathname === '/api/gis/disease-map' &&
+            url.searchParams.get('unit_id') === chosenUnit
+          );
+        },
+        { timeout: 15000 },
+      );
+      await page.locator('#disease-scope').selectOption(chosenUnit);
+      await scopeRequest;
+    }
+  });
+
+  test('mobile viewport keeps the map usable with a collapsible filter panel', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
     await page.goto('/map');
     await waitForMap(page);
+
+    await expect(page.locator('#disease-controls')).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('#disease-summary')).toBeVisible();
+    await expect(page.locator('#disease-filters')).toBeHidden();
+    await expect(page.locator('#map')).toBeVisible();
+
+    await page.locator('#disease-panel-toggle').click();
+    await expect(page.locator('#disease-filters')).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('#disease-select')).toBeVisible();
+  });
+
+  test('wire:navigate from the sidebar renders the disease layer', async ({ page }) => {
     await activateDiseaseLayer(page);
 
     // Leave /map by SPA navigation, then return via the real sidebar link —

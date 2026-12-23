@@ -2,6 +2,7 @@
 
 namespace App\Http\Requests;
 
+use App\Models\Unit;
 use App\Rules\StrictInteger;
 use App\Support\JalaliDateRange;
 use Carbon\Carbon;
@@ -32,7 +33,50 @@ class DiseasePeriodRequest extends UnitScopedRequest
             'disease' => ['required', 'bail', new StrictInteger, Rule::exists('diseases', 'id')],
             'from' => ['nullable', 'string', 'regex:/^\d{4}\/\d{2}\/\d{2}$/'],
             'to' => ['nullable', 'string', 'regex:/^\d{4}\/\d{2}\/\d{2}$/'],
+            'unit_id' => ['nullable', 'bail', new StrictInteger, Rule::exists('units', 'id')],
         ];
+    }
+
+    /**
+     * The optional organizational sub-scope root (#2432), or null for the
+     * caller's whole accessible scope.
+     */
+    public function unitId(): ?int
+    {
+        $value = $this->input('unit_id');
+
+        return is_numeric($value) ? (int) $value : null;
+    }
+
+    /**
+     * The unit ids an aggregate query may read: the caller's accessible scope,
+     * narrowed to the requested unit's subtree when `unit_id` is present.
+     *
+     * The requested unit itself must be accessible — an out-of-scope id fails
+     * closed to an empty set even when some descendant happens to be in scope.
+     * The subtree is always intersected with `accessibleIds()`, so the filter
+     * can only narrow the caller's visibility and never widen it.
+     *
+     * @return array<int, int>
+     */
+    public function scopedAccessibleIds(): array
+    {
+        $accessible = array_map('intval', $this->accessibleIds());
+        $unitId = $this->unitId();
+
+        if ($unitId === null) {
+            return $accessible;
+        }
+
+        if (! in_array($unitId, $accessible, true)) {
+            return [];
+        }
+
+        $subtree = Unit::descendantIds([$unitId])
+            ->map(fn ($id): int => (int) $id)
+            ->all();
+
+        return array_values(array_intersect($subtree, $accessible));
     }
 
     /**

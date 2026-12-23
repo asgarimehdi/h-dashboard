@@ -53,7 +53,7 @@ class DiseaseMapController extends Controller
      */
     public function stats(DiseasePeriodRequest $request, DiseaseAggregationService $aggregation): JsonResponse
     {
-        $ids = $request->accessibleIds();
+        $ids = $request->scopedAccessibleIds();
 
         if ($ids === []) {
             return response()->json([
@@ -78,6 +78,7 @@ class DiseaseMapController extends Controller
                 'disease' => $request->integer('disease'),
                 'from' => $from->toDateString(),
                 'to' => $to->toDateString(),
+                'unit_id' => $request->unitId() ?? 'all',
             ],
         );
 
@@ -93,7 +94,7 @@ class DiseaseMapController extends Controller
      */
     public function map(DiseaseMapRequest $request, DiseaseMapService $service): JsonResponse
     {
-        $ids = $request->accessibleIds();
+        $ids = $request->scopedAccessibleIds();
 
         if ($ids === []) {
             return response()->json([
@@ -121,6 +122,7 @@ class DiseaseMapController extends Controller
             'to' => $to->toDateString(),
             'mode' => $request->zoom() >= DiseaseMapService::ZOOM_SWITCH ? 'unit' : 'region',
             'bbox' => $request->bboxKey(),
+            'unit_id' => $request->unitId() ?? 'all',
         ];
 
         /** @var array{features: list<array<string, mixed>>, meta: array<string, mixed>} $payload */

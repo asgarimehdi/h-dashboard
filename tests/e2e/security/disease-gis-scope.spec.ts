@@ -489,9 +489,9 @@ async function assertMapScope(
   expect(unitPopups.some((html) => html.includes(otherUnit.name))).toBe(false);
   await expect(page.locator('body')).not.toContainText(otherUnit.name);
 
-  // Disease layer: real `/api/gis/diseases` -> select the fixture disease ->
-  // real `/api/gis/disease-map` at zoom 10 (unit mode).
-  await page.locator('#disease-layer-toggle').click();
+  // Disease layer (#2432 — on by default): real `/api/gis/diseases` ->
+  // select the fixture disease -> real `/api/gis/disease-map` at zoom 10
+  // (unit mode).
   await expect(page.locator('#disease-controls')).toBeVisible({ timeout: 15000 });
   await page.waitForFunction(
     () => {
