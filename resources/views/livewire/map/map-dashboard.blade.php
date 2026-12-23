@@ -174,7 +174,7 @@ return new class extends Component
             return;
         }
 
-        $layers = explode(',', $this->layers);
+        $layers = array_values(array_filter(explode(',', $this->layers)));
         if (in_array($layer, $layers)) {
             $layers = array_diff($layers, [$layer]);
         } else {
