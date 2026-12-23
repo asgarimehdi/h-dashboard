@@ -335,7 +335,7 @@ return new class extends Component
                     </div>
                 </div>
 
-                <span x-show="diseaseLoading" class="loading loading-spinner loading-xs"></span>
+                <span id="disease-loading" x-show="diseaseLoading" class="loading loading-spinner loading-xs"></span>
                 <span id="disease-error" x-show="diseaseError" class="text-error text-xs"
                       x-text="diseaseError"></span>
             </div>
@@ -383,11 +383,11 @@ return new class extends Component
                 <template x-for="row in diseaseLegend" :key="row.label">
                     <span class="flex items-center gap-1">
                         <span class="inline-block w-3 h-3 rounded"
-                              :style="{ background: row.color }"></span>
+                              :style="{ background: row.background }"></span>
                         <span x-text="row.label"></span>
                     </span>
                 </template>
-                <span class="text-base-content/60" x-text="diseaseLegendHint()"></span>
+                <span id="disease-legend-hint" class="text-base-content/60" x-text="diseaseLegendHint()"></span>
                 <span class="text-base-content/60" x-text="diseasePeriodText"></span>
             </div>
         </div>
@@ -432,6 +432,9 @@ return new class extends Component
     .map-popup { min-width: 200px; font-family: inherit; }
     .map-popup-narrow { min-width: 160px; font-family: inherit; }
     .map-marker-diamond { width: 12px; height: 12px; transform: rotate(45deg); border: 2px solid white; box-shadow: 0 2px 4px rgba(0, 0, 0, 0.3); }
+    /* #2436: keep the basemap muted so the disease heat surface and boundaries lead. */
+    .map-tiles { filter: saturate(0.4) brightness(1.08) contrast(0.85); opacity: 0.85; }
+    .disease-heat-surface { pointer-events: none; }
 </style>
 
     </div>
