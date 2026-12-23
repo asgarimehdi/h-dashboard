@@ -72,20 +72,20 @@ class MapDashboardTest extends TestCase
         $component = Livewire::actingAs($user)
             ->test('map.map-dashboard');
 
-        // Initial: only 'units'
-        $component->assertSet('layers', 'units');
+        // Initial (#2432): disease layer is on by default alongside units
+        $component->assertSet('layers', 'diseases,units');
 
         // Add 'hardware'
         $component->dispatch('layerToggled', 'hardware');
-        $component->assertSet('layers', 'units,hardware');
+        $component->assertSet('layers', 'diseases,units,hardware');
 
         // Add 'tickets'
         $component->dispatch('layerToggled', 'tickets');
-        $component->assertSet('layers', 'units,hardware,tickets');
+        $component->assertSet('layers', 'diseases,units,hardware,tickets');
 
         // Remove 'units'
         $component->dispatch('layerToggled', 'units');
-        $component->assertSet('layers', 'hardware,tickets');
+        $component->assertSet('layers', 'diseases,hardware,tickets');
     }
 
     /** @test */
