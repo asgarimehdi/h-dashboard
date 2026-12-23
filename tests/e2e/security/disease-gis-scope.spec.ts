@@ -13,10 +13,11 @@ import { test, expect, login, TEST_USER } from '../shared/fixtures';
  *   - `/disease/patients` search returns only the actor's own-scope patient;
  *   - out-of-scope Livewire `edit(id)` / `delete(id)` / `selectPatient(id)`
  *     answers 403 / 404 without revealing the other unit's data;
- *   - `/map` fetches units/stats/disease-map/disease-stats scoped to the
- *     actor's own unit only;
- *   - the unit marker and disease marker layers render only the own unit, and
- *     unit-details retrieval for the out-of-scope unit returns "Unit not found"
+ *   - `/map` is disease-only (#2432): it never requests the retired general-GIS
+ *     layers/stats, its disease scope choices and disease-map/disease-stats
+ *     stay scoped to the actor's own unit only, and its disease markers render
+ *     only the own unit;
+ *   - unit-details retrieval for the out-of-scope unit returns "Unit not found"
  *     instead of its name.
  *
  * Route interception is used ONLY for the external tile host (`/tiles/`), as
@@ -56,17 +57,6 @@ type ScopeFixture = {
   caseA: { id: number };
   caseB: { id: number };
 };
-
-type UnitsResponse = {
-  type: string;
-  features: Array<{
-    type: string;
-    properties: { id: number; name: string };
-    geometry: { type: string; coordinates: number[] };
-  }>;
-};
-
-type StatsResponse = { units: number; hardware: number; open_tickets: number };
 
 type DiseaseMapResponse = {
   type: string;
@@ -449,50 +439,50 @@ async function assertMapScope(
   await login(page, ownUser.nCode, TEST_USER.password);
   await stubTiles(page);
 
-  // Capture the real map-dashboard requests for the unit layer and the
-  // aggregate stats badge before navigating.
-  const unitsPromise = page.waitForResponse(
+  // #2432: `/map` is disease-only. Record any call to the retired general-GIS
+  // endpoints so the test proves they are never requested.
+  const retiredRequests: string[] = [];
+  page.on('request', (request) => {
+    const pathname = new URL(request.url()).pathname;
+
+    if (
+      pathname === '/api/gis/units' ||
+      pathname === '/api/gis/stats' ||
+      pathname === '/api/gis/tickets' ||
+      pathname === '/api/gis/hardware'
+    ) {
+      retiredRequests.push(pathname);
+    }
+  });
+
+  const diseasesPromise = page.waitForResponse(
     (response) =>
-      new URL(response.url()).pathname === '/api/gis/units' &&
-      response.request().method() === 'GET',
-    { timeout: 20000 },
-  );
-  const statsPromise = page.waitForResponse(
-    (response) =>
-      new URL(response.url()).pathname === '/api/gis/stats' &&
+      new URL(response.url()).pathname === '/api/gis/diseases' &&
       response.request().method() === 'GET',
     { timeout: 20000 },
   );
 
   await page.goto('/map');
   await waitForMap(page);
+  await expect(page.locator('#disease-controls')).toBeVisible({ timeout: 15000 });
 
-  const unitsResponse = await unitsPromise;
-  const statsResponse = await statsPromise;
+  const diseasesResponse = await diseasesPromise;
+  expect(diseasesResponse.status()).toBe(200);
 
-  expect(unitsResponse.status()).toBe(200);
-  const unitsBody = (await unitsResponse.json()) as UnitsResponse;
-  expect(unitsBody.type).toBe('FeatureCollection');
-  expect(unitsBody.features.map((feature) => feature.properties.id)).toEqual([ownUnit.id]);
-  expect(unitsBody.features.every((feature) => feature.properties.name === ownUnit.name)).toBe(true);
-  expect(JSON.stringify(unitsBody)).not.toContain(otherUnit.name);
+  // The retired unit marker layer and general stats badge are not rendered.
+  await expect(page.locator('#map svg path.unit-marker')).toHaveCount(0);
+  expect(retiredRequests).toEqual([]);
 
-  expect(statsResponse.status()).toBe(200);
-  const statsBody = (await statsResponse.json()) as StatsResponse;
-  expect(statsBody).toEqual({ units: 1, hardware: 0, open_tickets: 0 });
-
-  // The unit marker layer renders only the in-scope unit; its popup carries
-  // the own unit name and no out-of-scope unit name exists anywhere on the page.
-  await expect(page.locator('#map svg path.unit-marker')).toHaveCount(1, { timeout: 15000 });
-  const unitPopups = await collectPopupTexts(page);
-  expect(unitPopups.some((html) => html.includes(ownUnit.name))).toBe(true);
-  expect(unitPopups.some((html) => html.includes(otherUnit.name))).toBe(false);
+  // Organization-scope choices are server-rendered from the actor's accessible
+  // units only, never the out-of-scope unit.
+  const scopeSelect = page.locator('#disease-scope');
+  await expect(scopeSelect).toContainText(ownUnit.name);
+  await expect(scopeSelect).not.toContainText(otherUnit.name);
   await expect(page.locator('body')).not.toContainText(otherUnit.name);
 
   // Disease layer (#2432 — on by default): real `/api/gis/diseases` ->
   // select the fixture disease -> real `/api/gis/disease-map` at zoom 10
-  // (unit mode).
-  await expect(page.locator('#disease-controls')).toBeVisible({ timeout: 15000 });
+  // (unit mode) and `/api/gis/disease-stats`.
   await page.waitForFunction(
     () => {
       const select = document.querySelector('#disease-select') as HTMLSelectElement | null;
@@ -515,8 +505,28 @@ async function assertMapScope(
     { timeout: 20000 },
   );
 
+  const uiDiseaseStatsPromise = page.waitForResponse(
+    (response) => {
+      const url = new URL(response.url());
+
+      return (
+        url.pathname === '/api/gis/disease-stats' &&
+        url.searchParams.get('disease') === String(fixture.disease.id)
+      );
+    },
+    { timeout: 20000 },
+  );
+
   await page.locator('#disease-select').selectOption(String(fixture.disease.id));
   const diseaseMapResponse = await diseaseMapPromise;
+  const uiDiseaseStatsResponse = await uiDiseaseStatsPromise;
+
+  expect(uiDiseaseStatsResponse.status()).toBe(200);
+  const uiDiseaseStats = (await uiDiseaseStatsResponse.json()) as DiseaseStatsResponse;
+  expect(uiDiseaseStats.cases).toBeNull();
+  expect(uiDiseaseStats.suppressed).toBe(true);
+  expect(uiDiseaseStats.population).toBeNull();
+  expect(uiDiseaseStats.rate).toBeNull();
 
   expect(diseaseMapResponse.status()).toBe(200);
   const diseaseMapBody = (await diseaseMapResponse.json()) as DiseaseMapResponse;
@@ -549,6 +559,7 @@ async function assertMapScope(
     ),
   ).toBe(true);
   expect(diseasePopups.some((html) => html.includes(otherUnit.name))).toBe(false);
+  await expect(page.locator('body')).not.toContainText(otherUnit.name);
 
   // Aggregate disease-stats endpoint (same scope predicate) returns only the
   // own scope's single case — suppressed below K=5, never a combined count.
