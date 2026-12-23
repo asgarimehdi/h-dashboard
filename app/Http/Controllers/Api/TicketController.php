@@ -46,6 +46,8 @@ class TicketController extends Controller
      */
     private const TRANSITION_OK = 'ok';
 
+    private const TRANSITION_NOOP = 'noop';
+
     private const TRANSITION_ASSIGNEE_MISMATCH = 'assignee-mismatch';
 
     private const TRANSITION_STATUS_MISMATCH = 'status-mismatch';
@@ -562,7 +564,7 @@ class TicketController extends Controller
             'assignee_id' => ['bail', 'required', new StrictInteger, Rule::exists('users', 'id')->whereNull('deleted_at')],
         ]);
 
-        $assignee = User::find($validated['assignee_id']);
+        $assignee = User::with('person:n_code,f_name,l_name')->find($validated['assignee_id']);
 
         // #1857: defense in depth. Step 1 already rejects a deactivated id, but a
         // soft delete landing between the validation query and this lookup would
@@ -592,12 +594,49 @@ class TicketController extends Controller
         // completed_at / accepted_at / archived_at behind. Archiving is one-way
         // (#929), so the guard runs on the locked row — a pre-check on the
         // bound model would leave the same check-then-act window.
+        //
+        // #2434: the no-op check, the accepted_at reset and the assignment
+        // Activity all happen under the same lock, so a repeated assign to the
+        // same assignee on a forwarded ticket writes nothing and a real
+        // transition's Activity rolls back with it.
+        $actorId = (int) $request->user()->id;
+        $assigneeId = (int) $validated['assignee_id'];
+        $activityId = 0;
+
         $transition = $this->atomicTransition(
             $ticket,
             [],
-            ['current_assignee_id' => $validated['assignee_id'], 'status' => 'forwarded'],
+            [
+                'current_assignee_id' => $assigneeId,
+                'status' => 'forwarded',
+                'accepted_at' => null,
+            ],
             rejectClosed: true,
             accessibleUnitIds: $request->accessibleIds(),
+            noopOnSameAssigneeForwarded: true,
+            afterWrite: function (object $lockedRow) use ($ticket, $actorId, $assigneeId, $assignee, &$activityId): void {
+                $previousAssigneeId = $lockedRow->current_assignee_id === null
+                    ? null
+                    : (int) $lockedRow->current_assignee_id;
+
+                $newName = ActorLabel::name($assignee) ?? 'کاربر بدون پروفایل';
+
+                if ($previousAssigneeId === null) {
+                    $description = "تیکت به {$newName} تخصیص یافت.";
+                } else {
+                    $previousName = $this->userDisplayName($previousAssigneeId);
+                    $description = "تیکت از {$previousName} به {$newName} تخصیص یافت.";
+                }
+
+                $activity = $ticket->activities()->create([
+                    'user_id' => $actorId,
+                    'action' => 'assigned',
+                    'description' => $description,
+                    'to_user_id' => $assigneeId,
+                ]);
+
+                $activityId = (int) $activity->id;
+            },
         );
 
         if ($transition === self::TRANSITION_OUT_OF_SCOPE) {
@@ -608,23 +647,37 @@ class TicketController extends Controller
             return response()->json(['message' => 'Ticket no longer exists.'], 422);
         }
 
-        if ($transition !== self::TRANSITION_OK) {
+        if ($transition !== self::TRANSITION_OK && $transition !== self::TRANSITION_NOOP) {
             return response()->json(['message' => 'Closed tickets cannot be reassigned.'], 422);
         }
 
         // #1909: the assignee is the only party this hand-off never told.
         // No afterCommit wrapper: atomicTransition() has already committed here.
-        if ((int) $validated['assignee_id'] !== (int) $request->user()->id) {
-            SendNotificationJob::dispatch(
-                (int) $validated['assignee_id'],
-                'ticket_assigned',
-                'تیکت به شما ارجاع شد',
-                "تیکت #{$ticket->ticket_code} به شما ارجاع شد - موضوع: {$ticket->subject}",
-                'o-ticket',
-                'text-info',
-                route('tickets.inbox', $ticket->id),
-                ['ticket_id' => (int) $ticket->id],
-            );
+        // #2434: the dedupe key is the assignment Activity (one per real
+        // transition), so retries of one event collapse while a later
+        // reassignment to the same person still notifies. A push/queue failure
+        // must not turn the committed assignment into a 500.
+        if ($transition === self::TRANSITION_OK && $assigneeId !== $actorId) {
+            try {
+                SendNotificationJob::dispatch(
+                    $assigneeId,
+                    'ticket_assigned',
+                    'تیکت به شما ارجاع شد',
+                    "تیکت #{$ticket->ticket_code} به شما ارجاع شد - موضوع: {$ticket->subject}",
+                    'o-ticket',
+                    'text-info',
+                    route('tickets.inbox', $ticket->id),
+                    ['ticket_id' => (int) $ticket->id],
+                    "ticket_assigned:{$ticket->id}:{$activityId}",
+                );
+            } catch (\Throwable $e) {
+                Log::error('Ticket assignment notification dispatch failed', [
+                    'ticket_id' => (int) $ticket->id,
+                    'assignee_id' => $assigneeId,
+                    'activity_id' => $activityId,
+                    'error' => $e->getMessage(),
+                ]);
+            }
         }
 
         return response()->json([
@@ -852,8 +905,10 @@ class TicketController extends Controller
         array $attributes,
         bool $rejectClosed = false,
         ?array $accessibleUnitIds = null,
+        bool $noopOnSameAssigneeForwarded = false,
+        ?Closure $afterWrite = null,
     ): string {
-        return DB::transaction(function () use ($ticket, $expected, $attributes, $rejectClosed, $accessibleUnitIds): string {
+        return DB::transaction(function () use ($ticket, $expected, $attributes, $rejectClosed, $accessibleUnitIds, $noopOnSameAssigneeForwarded, $afterWrite): string {
             // #2140: the raw `SELECT ... FOR UPDATE` lives in one shared helper
             // (TicketTransitionService::lockTicket) so the attachment upload
             // path does not copy a third spelling of it.
@@ -882,11 +937,27 @@ class TicketController extends Controller
                 return self::TRANSITION_CLOSED;
             }
 
+            // #2434: a repeated assign to the same person on an already
+            // forwarded ticket is a no-op — decided on the locked row and only
+            // for the exact same assignee + forwarded combination. Assigning
+            // to the same person on an `accepted` ticket still transitions back
+            // to forwarded (and clears accepted_at).
+            if ($noopOnSameAssigneeForwarded
+                && (string) $row->status === 'forwarded'
+                && $row->current_assignee_id !== null
+                && (int) $row->current_assignee_id === (int) ($attributes['current_assignee_id'] ?? 0)) {
+                return self::TRANSITION_NOOP;
+            }
+
             if (array_key_exists('status', $expected) && $row->status !== $expected['status']) {
                 return self::TRANSITION_STATUS_MISMATCH;
             }
 
             $ticket->update($attributes);
+
+            if ($afterWrite !== null) {
+                $afterWrite($row);
+            }
 
             return self::TRANSITION_OK;
         });
@@ -954,6 +1025,31 @@ class TicketController extends Controller
             array_map('intval', array_values($accessibleUnitIds)),
             true,
         );
+    }
+
+    /**
+     * #2434: session-free display name for the previous assignee recorded in
+     * the assignment activity (never a raw `n_code` or `User::name`).
+     */
+    private function userDisplayName(?int $userId): string
+    {
+        if ($userId === null) {
+            return 'بدون مسئول';
+        }
+
+        $user = User::withTrashed()
+            ->with('person:n_code,f_name,l_name')
+            ->find($userId);
+
+        if ($user === null) {
+            return 'کاربر نامشخص';
+        }
+
+        if ($user->trashed()) {
+            return ActorLabel::INACTIVE_USER;
+        }
+
+        return ActorLabel::name($user) ?? 'کاربر بدون پروفایل';
     }
 
     /**
