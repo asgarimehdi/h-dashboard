@@ -12,6 +12,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use RuntimeException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
@@ -81,6 +82,15 @@ class TicketAttachmentController extends Controller
         $name = Attachment::normalizeFileName($file->getClientOriginalName());
         $size = $file->getSize();
         $path = $file->store('attachments', 'local');
+
+        if ($path === false) {
+            Log::error('Failed to store ticket attachment on disk.', [
+                'ticket_id' => $ticket->id,
+                'file_name' => $name,
+            ]);
+
+            return response()->json(['message' => 'Failed to store the uploaded file.'], 500);
+        }
 
         try {
             $outcome = DB::transaction(function () use ($ticket, $request, $name, $size, $path, $accessibleIds): Attachment|string {
