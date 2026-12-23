@@ -1,5 +1,4 @@
 <?php
-use App\Models\Ticket;
 use Livewire\Attributes\Url;
 use Livewire\Component;
 
@@ -9,16 +8,7 @@ return new class extends Component
     public $bbox = null;
 
     #[Url(as: 'layers')]
-    public $layers = 'diseases,units';
-
-    #[Url(as: 'filter_hardware')]
-    public $filterHardware = '';
-
-    #[Url(as: 'filter_priority')]
-    public $filterPriority = '';
-
-    #[Url(as: 'filter_status')]
-    public $filterStatus = '';
+    public $layers = 'diseases';
 
     public $mapCenterLat = 36.669343;
 
@@ -50,7 +40,6 @@ return new class extends Component
     protected $listeners = [
         'mapMoved' => 'onMapMoved',
         'layerToggled' => 'onLayerToggled',
-        'filterChanged' => 'onFilterChanged',
         'unitSelected' => 'onUnitSelected',
     ];
 
@@ -165,34 +154,6 @@ return new class extends Component
         return $options;
     }
 
-    /**
-     * Options for the ticket-priority filter (#954).
-     *
-     * Built from `Ticket::PRIORITIES` — the canonical app vocabulary — so the
-     * filter can never offer a value (e.g. the DB-only `medium`/`high`) that
-     * no report bucket reads. The "all" option (empty value) must stay first.
-     *
-     * @return array<int, array{value: string, label: string}>
-     */
-    public function priorityOptions(): array
-    {
-        // Partial by design: a value added to Ticket::PRIORITIES without a
-        // Persian label falls back to the raw identifier below.
-        /** @var array<string, string> $labels */
-        $labels = ['low' => 'پایین', 'normal' => 'عادی', 'urgent' => 'فوری'];
-
-        return [
-            ['value' => '', 'label' => 'همه اولویت‌ها'],
-            ...array_map(
-                fn (string $priority): array => [
-                    'value' => $priority,
-                    'label' => $labels[$priority] ?? $priority,
-                ],
-                Ticket::PRIORITIES,
-            ),
-        ];
-    }
-
     public function onMapMoved($data)
     {
         $this->mapCenterLat = $data['center'][0] ?? $this->mapCenterLat;
@@ -207,6 +168,12 @@ return new class extends Component
 
     public function onLayerToggled($layer)
     {
+        // #2432/#2433: this page is disease-only; the other GIS layers are
+        // served by their own pages and are no longer toggled here.
+        if ($layer !== 'diseases') {
+            return;
+        }
+
         $layers = explode(',', $this->layers);
         if (in_array($layer, $layers)) {
             $layers = array_diff($layers, [$layer]);
@@ -214,23 +181,6 @@ return new class extends Component
             $layers[] = $layer;
         }
         $this->layers = implode(',', $layers);
-    }
-
-    /** @var array<string, string> Explicit allowlist of client keys → component properties. */
-    private const FILTER_PROPERTY_MAP = [
-        'hardware_type' => 'filterHardware',
-        'ticket_priority' => 'filterPriority',
-        'ticket_status' => 'filterStatus',
-    ];
-
-    public function onFilterChanged($filters)
-    {
-        foreach ($filters as $key => $value) {
-            $property = self::FILTER_PROPERTY_MAP[$key] ?? null;
-            if ($property !== null) {
-                $this->$property = $value;
-            }
-        }
     }
 
     public function onUnitSelected($unitId)
@@ -305,34 +255,6 @@ return new class extends Component
                         @click="toggleLayer('diseases')">
                     <i class="fa fa-virus"></i> بیماری‌ها
                 </button>
-                <button type="button"
-                        class="btn btn-xs btn-ghost gap-1"
-                        :class="{ 'btn-primary': activeLayers.includes('units') }"
-                        @click="toggleLayer('units')">
-                    <i class="fa fa-map-marker-alt"></i> واحدها
-                </button>
-                {{-- #1743: this layer's endpoint requires `manage_hardware`; a
-                     `map`-only viewer would get a 403, and `apiFetch()`'s 403
-                     latch (#1532) is page-terminal — the whole map would stop
-                     loading. So the button is not rendered at all. --}}
-                @can('manage_hardware')
-                <button type="button"
-                        class="btn btn-xs btn-ghost gap-1"
-                        :class="{ 'btn-primary': activeLayers.includes('hardware') }"
-                        @click="toggleLayer('hardware')">
-                    <i class="fa fa-desktop"></i> سخت‌افزار
-                </button>
-                @endcan
-                {{-- #1743: same reasoning — `/api/gis/tickets` now mirrors the
-                     `/api/tickets` gate. --}}
-                @canany(['view_assigned_tickets', 'view_all_tickets'])
-                <button type="button"
-                        class="btn btn-xs btn-ghost gap-1"
-                        :class="{ 'btn-primary': activeLayers.includes('tickets') }"
-                        @click="toggleLayer('tickets')">
-                    <i class="fa fa-ticket"></i> تیکت‌ها
-                </button>
-                @endcanany
                 <x-help:button section="maps" wireModel="showHelpModal" />
             </div>
         </div>
@@ -467,49 +389,6 @@ return new class extends Component
                 </template>
                 <span class="text-base-content/60" x-text="diseaseLegendHint()"></span>
                 <span class="text-base-content/60" x-text="diseasePeriodText"></span>
-            </div>
-        </div>
-
-        {{-- Secondary public-layer filters. Hidden unless their layer is on. --}}
-        <div class="flex flex-wrap items-center gap-2">
-            <select x-model="filters.hardware_type" @change="setFilter('hardware_type', $event.target.value)"
-                    class="select select-sm w-32" x-show="activeLayers.includes('hardware')">
-                <option value="">همه انواع</option>
-                <option value="laptop">لپ‌تاپ</option>
-                <option value="pc">دسکتاپ</option>
-                <option value="server">سرور</option>
-                <option value="printer">پرینتر</option>
-            </select>
-
-            <select x-model="filters.ticket_priority" @change="setFilter('ticket_priority', $event.target.value)"
-                    class="select select-sm w-28" x-show="activeLayers.includes('tickets')">
-                @foreach ($this->priorityOptions() as $option)
-                    <option value="{{ $option['value'] }}">{{ $option['label'] }}</option>
-                @endforeach
-            </select>
-
-            <select x-model="filters.ticket_status" @change="setFilter('ticket_status', $event.target.value)"
-                    class="select select-sm w-28" x-show="activeLayers.includes('tickets')">
-                <option value="">همه وضعیت‌ها</option>
-                <option value="created">ایجاد شده</option>
-                <option value="forwarded">ارجاع شده</option>
-                <option value="accepted">پذیرفته شده</option>
-                <option value="completed">تکمیل شده</option>
-            </select>
-
-            <div class="flex items-center gap-3 text-xs ml-auto">
-                <div class="badge badge-primary gap-1">
-                    <i class="fa fa-map-marker-alt"></i>
-                    <span>واحدها: <span x-text="stats.units"></span></span>
-                </div>
-                <div class="badge badge-secondary gap-1">
-                    <i class="fa fa-desktop"></i>
-                    <span>سخت‌افزار: <span x-text="stats.hardware"></span></span>
-                </div>
-                <div class="badge badge-warning gap-1">
-                    <i class="fa fa-ticket"></i>
-                    <span>تیکت باز: <span x-text="stats.open_tickets"></span></span>
-                </div>
             </div>
         </div>
     </div>

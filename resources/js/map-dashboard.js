@@ -149,16 +149,8 @@ export function registerMapDashboard(Alpine) {
     const DISEASE_ZOOM_SWITCH = 9;
 
     return {
-      // #2432: disease-first page — the disease layer is on by default, the
-      // pre-existing public layers remain as secondary layers.
-      activeLayers: ['diseases', 'units'],
-      /** @type {Record<string, string>} */
-      filters: {
-        hardware_type: '',
-        ticket_priority: '',
-        ticket_status: '',
-      },
-      stats: { units: 0, hardware: 0, open_tickets: 0 },
+      // #2432/#2433: `/map` is disease-only — no public GIS layers live here.
+      activeLayers: ['diseases'],
       /** @type {string | null} */
       currentBbox: null,
       apiBase: '',
@@ -221,9 +213,6 @@ export function registerMapDashboard(Alpine) {
           map.setView(this.center, this.zoom);
 
           layerGroups = {
-            units: L.layerGroup().addTo(map),
-            hardware: L.layerGroup(),
-            tickets: L.layerGroup(),
             // #2432 disease-first: groups are added to the map in init when
             // the disease layer is active; cleared individually on toggle.
             diseaseRegions: L.layerGroup(),
@@ -279,41 +268,15 @@ export function registerMapDashboard(Alpine) {
         if (!this.currentBbox) return;
         // #1532: a 401/403 on any cookie-authenticated call is terminal for
         // the page — retrying cannot make Sanctum trust this host. The banner
-        // is the only UI; panning must not fire another six doomed requests.
+        // is the only UI; panning must not fire another doomed requests.
         if (isAuthFailed()) return;
 
-        const bbox = this.currentBbox;
-        // Same-origin fetch: the web session cookie authenticates every
-        // `/api/gis/*` call (#1399). `Accept: application/json` keeps an
-        // unauthenticated response a JSON 401 envelope rather than an
-        // HTML login redirect.
-        const headers = {
-          Accept: 'application/json',
-        };
-
-        if (this.activeLayers.includes('units')) {
-          this.fetchAndRender(`${this.apiBase}/units?bbox=${bbox}`, layerGroups.units, 'unit', headers);
-        }
-        if (this.activeLayers.includes('hardware')) {
-          let url = `${this.apiBase}/hardware?bbox=${bbox}`;
-          if (this.filters.hardware_type) url += `&type=${this.filters.hardware_type}`;
-          this.fetchAndRender(url, layerGroups.hardware, 'hardware', headers);
-        }
-        if (this.activeLayers.includes('tickets')) {
-          let url = `${this.apiBase}/tickets?bbox=${bbox}`;
-          if (this.filters.ticket_priority) url += `&priority=${this.filters.ticket_priority}`;
-          if (this.filters.ticket_status) url += `&status=${this.filters.ticket_status}`;
-          this.fetchAndRender(url, layerGroups.tickets, 'ticket', headers);
-        }
-        // #1246: after the point layers, before the stats refresh. The
-        // disease layer decides region/unit from the current zoom.
+        // #2432/#2433: this page only loads the disease layer and its
+        // suppression-safe summary; the public GIS layers live elsewhere.
         if (this.activeLayers.includes('diseases')) {
           this.loadDiseaseLayer();
           this.loadDiseaseStats();
         }
-
-        // Load stats
-        this.fetchStats(bbox, headers);
       },
 
       apiHeaders() {
@@ -1027,321 +990,68 @@ export function registerMapDashboard(Alpine) {
                     </div>`;
       },
 
-      /**
-       * @param {string} url
-       * @param {any} layerGroup
-       * @param {string} type
-       * @param {Record<string, string>} headers
-       */
-      async fetchAndRender(url, layerGroup, type, headers) {
-        try {
-          const response = await apiFetch(url, { headers });
-
-          // #1532: never parse a non-GIS body into `renderGeoJSON` — the
-          // `{"message":"Unauthenticated."}` envelope used to clear the layer
-          // and make a 401 look like an empty viewport.
-          if (!response.ok) throw new Error(`${type} ${response.status}`);
-
-          const data = await response.json();
-          this.renderGeoJSON(data, layerGroup, type);
-        } catch (e) {
-          if (e instanceof ApiAuthError) return;
-
-          console.error(`Failed to load ${type}:`, e);
-        }
-      },
-
-      /**
-       * @param {string} bbox
-       * @param {Record<string, string>} headers
-       */
-      async fetchStats(bbox, headers) {
-        try {
-          const response = await apiFetch(`${this.apiBase}/stats?bbox=${bbox}`, { headers });
-          if (!response.ok) throw new Error(`stats ${response.status}`);
-
-          const data = await response.json();
-          this.stats = data;
-        } catch (e) {
-          if (e instanceof ApiAuthError) return;
-
-          console.error('Failed to load stats:', e);
-        }
-      },
-
-      /**
-       * @param {any} geojson
-       * @param {any} layerGroup
-       * @param {string} type
-       */
-      renderGeoJSON(geojson, layerGroup, type) {
-        if (!layerGroup) return;
-        layerGroup.clearLayers();
-
-        if (!geojson.features || geojson.features.length === 0) return;
-
-        geojson.features.forEach((/** @type {any} */ feature) => {
-          if (!feature.geometry) return;
-
-          const props = feature.properties;
-          // #1404: a malformed `coordinates` used to reach Leaflet as
-          // [undefined, undefined] / [null, null] and throw (Invalid
-          // LatLng, or a null-latlng TypeError on addTo), aborting
-          // every feature after it in this payload. Skip just that one.
-          const coords = Array.isArray(feature.geometry.coordinates) ? feature.geometry.coordinates : [];
-          const [lng, lat] = coords;
-
-          if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
-            console.warn(`[map-dashboard] skipped ${type} feature with unusable geometry.coordinates`, feature);
-
-            return;
-          }
-
-          let marker;
-          const iconColor = this.getIconColor(type, props);
-
-          if (type === 'unit' || type === 'hardware') {
-            // Perf: one lightweight SVG shape per point instead of a
-            // divIcon DOM node + inner div (same look: white ring,
-            // filled dot; class kept so the e2e count still works).
-            marker = L.circleMarker([lat, lng], {
-              className: type === 'unit' ? 'unit-marker' : 'hardware-marker',
-              radius: type === 'unit' ? 8 : 6,
-              color: '#ffffff',
-              weight: 2,
-              opacity: 1,
-              fillColor: iconColor,
-              fillOpacity: 1,
-            });
-          } else if (type === 'ticket') {
-            // Issue #1352: the diamond is a real element — Leaflet
-            // 1.9.4 appends an HTMLElement `html` — so its dynamic
-            // background is set via CSSOM, not a `style=` string.
-            const diamond = document.createElement('div');
-            diamond.className = 'map-marker-diamond';
-            diamond.style.background = iconColor;
-            marker = L.marker([lat, lng], {
-              icon: L.divIcon({
-                className: 'ticket-marker',
-                html: diamond,
-                iconSize: [12, 12],
-              }),
-            });
-          }
-
-          if (marker) {
-            // Lazy: popup HTML is only built when a point is opened.
-            marker.bindPopup(() => this.createPopup(type, props));
-            marker.on('click', () => this.onFeatureClick(type, props));
-            marker.addTo(layerGroup);
-          }
-        });
-      },
-
-      /**
-       * @param {string} type
-       * @param {Record<string, any>} props
-       */
-      getIconColor(type, props) {
-        if (type === 'unit') {
-          return '#3b82f6';
-        } else if (type === 'hardware') {
-          return props.shutdown ? '#ef4444' : '#22c55e';
-        } else if (type === 'ticket') {
-          /** @type {Record<string, string>} */
-          const colors = {
-            urgent: '#ef4444',
-            high: '#f97316',
-            normal: '#eab308',
-            medium: '#3b82f6',
-            low: '#22c55e',
-          };
-          return colors[props.priority] || '#6b7280';
-        }
-        return '#6b7280';
-      },
-
-      /**
-       * @param {string} type
-       * @param {Record<string, any>} props
-       */
-      createPopup(type, props) {
-        /** @param {any} str */
-        const escapeHtml = (str) => {
-          const div = document.createElement('div');
-          div.textContent = str ?? '';
-          return div.innerHTML;
-        };
-
-        if (type === 'unit') {
-          return `
-                        <div dir="rtl" class="map-popup">
-                            <strong>${escapeHtml(props.name)}</strong><br>
-                            نوع: ${escapeHtml(this.getUnitTypeLabel(props.unit_type_id))}<br>
-                            موقعیت: ${props.lat?.toFixed(6)}, ${props.lng?.toFixed(6)}
-                        </div>`;
-        } else if (type === 'hardware') {
-          return `
-                        <div dir="rtl" class="map-popup">
-                            <strong>${escapeHtml(props.pc_name)}</strong><br>
-                            نوع: ${escapeHtml(props.type || '—')}<br>
-                            CPU: ${escapeHtml(props.cpu || '—')}<br>
-                            RAM: ${escapeHtml(props.ram || '—')}<br>
-                            وضعیت: ${props.shutdown ? 'شات‌داون' : 'فعال'}<br>
-                            واحد: ${escapeHtml(props.unit?.name || '—')}<br>
-                            شخص: ${escapeHtml(props.person?.name || '—')}
-                        </div>`;
-        } else if (type === 'ticket') {
-          return `
-                        <div dir="rtl" class="map-popup">
-                            <strong>${escapeHtml(props.title)}</strong><br>
-                            کد: ${escapeHtml(props.ticket_code)}<br>
-                            اولویت: ${escapeHtml(this.getPriorityLabel(props.priority))}<br>
-                            وضعیت: ${escapeHtml(props.status)}<br>
-                            واحد: ${escapeHtml(props.unit?.name || '—')}
-                        </div>`;
-        }
-        return '';
-      },
-
-      /** @param {any} typeId */
-      getUnitTypeLabel(typeId) {
-        /** @type {Record<number, string>} */
-        const types = {
-          1: 'وزارت بهداشت',
-          2: 'دانشگاه علوم پزشکی',
-          3: 'معاونت بهداشت',
-          4: 'شبکه بهداشت',
-          5: 'مرکز خدمات جامع سلامت شهری',
-          6: 'مرکز خدمات جامع سلامت شهری روستایی',
-          7: 'مرکز خدمات جامع سلامت روستایی',
-          9: 'خانه بهداشت',
-          13: 'مرکز هاری',
-          18: 'خانه بهداشت کارگری',
-          20: 'خانه های کارگری',
-        };
-        return types[typeId] || 'نامشخص';
-      },
-
-      /** @param {any} priority */
-      getPriorityLabel(priority) {
-        /** @type {Record<string, string>} */
-        const labels = {
-          urgent: 'فوری',
-          high: 'بالا',
-          normal: 'عادی',
-          medium: 'متوسط',
-          low: 'پایین',
-        };
-        return labels[priority] || priority;
-      },
-
-      /** @param {any} priority */
-      getPriorityBadge(priority) {
-        /** @type {Record<string, string>} */
-        const badges = {
-          urgent: 'badge-error',
-          high: 'badge-warning',
-          normal: 'badge-info',
-          medium: 'badge-primary',
-          low: 'badge-success',
-        };
-        return badges[priority] || 'badge-ghost';
-      },
-
-      /**
-       * @param {string} type
-       * @param {Record<string, any>} props
-       */
-      onFeatureClick(type, props) {
-        if (type === 'unit') {
-          this.$wire.dispatch('unitSelected', /** @type {any} */ ([props.id]));
-        }
-      },
-
       /** @param {string} layer */
       toggleLayer(layer) {
-        const isDisease = layer === 'diseases';
+        if (layer !== 'diseases') return;
 
         if (this.activeLayers.includes(layer)) {
           this.activeLayers = this.activeLayers.filter((l) => l !== layer);
 
-          if (isDisease) {
-            // Two sibling groups, cleared explicitly:
-            // `LayerGroup.clearLayers()` is not recursive, and a
-            // parent group would only detach its children.
-            layerGroups.diseaseRegions?.clearLayers();
-            layerGroups.diseaseUnits?.clearLayers();
+          // Two sibling groups, cleared explicitly:
+          // `LayerGroup.clearLayers()` is not recursive, and a
+          // parent group would only detach its children.
+          layerGroups.diseaseRegions?.clearLayers();
+          layerGroups.diseaseUnits?.clearLayers();
 
-            if (map) {
-              [layerGroups.diseaseRegions, layerGroups.diseaseUnits].forEach((group) => {
-                if (group && map.hasLayer(group)) map.removeLayer(group);
-              });
+          if (map) {
+            [layerGroups.diseaseRegions, layerGroups.diseaseUnits].forEach((group) => {
+              if (group && map.hasLayer(group)) map.removeLayer(group);
+            });
 
-              ['diseaseRegionPane', 'diseaseUnitPane'].forEach((paneName) => {
-                const pane = map.getPane(paneName);
+            ['diseaseRegionPane', 'diseaseUnitPane'].forEach((paneName) => {
+              const pane = map.getPane(paneName);
 
-                if (!pane) return;
+              if (!pane) return;
 
-                pane.style.opacity = '0';
-                pane.style.pointerEvents = 'none';
-              });
-            }
-
-            this.diseaseLevel = null;
-            this.diseaseLegend = [];
-            this.diseaseBreaks = [];
-            this.diseaseError = '';
-            this.diseaseLastKey = '';
-            this.diseaseStatsKey = '';
-            this.diseaseTopAreas = [];
-            this.diseaseUnmappedLabel = '';
-            this.diseaseStatsError = '';
-            this.diseaseStats = { cases: 0, population: null, rate: null, suppressed: false };
-            // Discard any response still in flight: re-enabling the
-            // layer must not show the old period's data.
-            this.diseaseRequestId += 1;
-            this.diseaseStatsRequestId += 1;
-          } else {
-            layerGroups[layer]?.clearLayers();
-            if (map && layerGroups[layer]) {
-              map.removeLayer(layerGroups[layer]);
-            }
+              pane.style.opacity = '0';
+              pane.style.pointerEvents = 'none';
+            });
           }
+
+          this.diseaseLevel = null;
+          this.diseaseLegend = [];
+          this.diseaseBreaks = [];
+          this.diseaseError = '';
+          this.diseaseLastKey = '';
+          this.diseaseStatsKey = '';
+          this.diseaseTopAreas = [];
+          this.diseaseUnmappedLabel = '';
+          this.diseaseStatsError = '';
+          this.diseaseStats = { cases: 0, population: null, rate: null, suppressed: false };
+          // Discard any response still in flight: re-enabling the
+          // layer must not show the old period's data.
+          this.diseaseRequestId += 1;
+          this.diseaseStatsRequestId += 1;
         } else {
           this.activeLayers.push(layer);
 
-          if (isDisease) {
-            if (map) {
-              layerGroups.diseaseRegions.addTo(map);
-              layerGroups.diseaseUnits.addTo(map);
-            }
+          if (map) {
+            layerGroups.diseaseRegions.addTo(map);
+            layerGroups.diseaseUnits.addTo(map);
+          }
 
-            // Catalogue is fetched once; the map/stats fetch follows it.
-            this.diseaseLastKey = '';
-            this.diseaseStatsKey = '';
-            this.loadDiseases();
-            if (this.disease.id) {
-              this.loadDiseaseLayer(true);
-              this.loadDiseaseStats(true);
-            }
-          } else if (map && layerGroups[layer] && !map.hasLayer(layerGroups[layer])) {
-            layerGroups[layer].addTo(map);
+          // Catalogue is fetched once; the map/stats fetch follows it.
+          this.diseaseLastKey = '';
+          this.diseaseStatsKey = '';
+          this.loadDiseases();
+          if (this.disease.id) {
+            this.loadDiseaseLayer(true);
+            this.loadDiseaseStats(true);
           }
 
           this.loadLayers();
         }
         this.$wire.dispatch('layerToggled', /** @type {any} */ ([layer]));
-      },
-
-      /**
-       * @param {string} key
-       * @param {any} value
-       */
-      setFilter(key, value) {
-        this.filters[key] = value;
-        this.$wire.dispatch('filterChanged', /** @type {any} */ ([this.filters]));
-        this.loadLayers();
       },
     };
   });

@@ -2,7 +2,6 @@
 
 namespace Tests\Feature;
 
-use App\Models\Ticket;
 use App\Models\Unit;
 use Database\Seeders\PermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -50,7 +49,7 @@ class MapDashboardLivewireTest extends TestCase
         Livewire::test('map.map-dashboard')
             ->assertOk()
             ->assertSee('map-container')
-            ->assertSee('واحدها');
+            ->assertSee('بیماری‌ها');
     }
 
     // ==================== Marker scoping ====================
@@ -100,24 +99,13 @@ class MapDashboardLivewireTest extends TestCase
 
         Livewire::test('map.map-dashboard')
             ->assertOk()
-            ->assertSet('layers', 'diseases,units')
+            ->assertSet('layers', 'diseases')
             ->call('onLayerToggled', 'hardware')
-            ->assertSet('layers', 'diseases,units,hardware')
+            ->assertSet('layers', 'diseases')
             ->call('onLayerToggled', 'units')
-            ->assertSet('layers', 'diseases,hardware');
-    }
-
-    // ==================== Interaction: filter changed ====================
-
-    public function test_filter_changed(): void
-    {
-        ['user' => $user] = $this->createUserWithUnit(['map']);
-        $this->actingAs($user);
-
-        Livewire::test('map.map-dashboard')
-            ->assertOk()
-            ->call('onFilterChanged', ['hardware_type' => 'laptop'])
-            ->assertSet('filterHardware', 'laptop');
+            ->assertSet('layers', 'diseases')
+            ->call('onLayerToggled', 'diseases')
+            ->assertSet('layers', '');
     }
 
     // ==================== Interaction: unit selected ====================
@@ -152,59 +140,25 @@ class MapDashboardLivewireTest extends TestCase
             ->assertOk();
     }
 
-    // ==================== Priority filter vocabulary (#954) ====================
+    // ==================== Disease-only layers (#2433) ====================
 
-    /**
-     * Issue #954: the priority filter offered all five DB values, so a user
-     * could filter to «بالا»/«متوسط» and select a bucket no report reads —
-     * every aggregation is three-valued. The filter must offer exactly
-     * `Ticket::PRIORITIES` (plus the "all" option), so it can never select
-     * a bucket that reports nothing.
-     */
-    public function test_priority_filter_offers_exactly_the_reported_buckets(): void
+    public function test_public_layer_controls_and_general_stats_are_absent(): void
     {
-        ['user' => $user] = $this->createUserWithUnit(['map']);
-        $this->actingAs($user);
-
-        $html = Livewire::test('map.map-dashboard')->html();
-
-        $matched = preg_match(
-            '/<select[^>]*x-model="filters\.ticket_priority"[^>]*>.*?<\/select>/s',
-            $html,
-            $block
-        );
-        $this->assertSame(1, $matched, 'ticket_priority filter select not found in rendered HTML');
-
-        preg_match_all('/<option value="([^"]*)"/', $block[0], $matches);
-
-        $this->assertSame(['', ...Ticket::PRIORITIES], $matches[1]);
-    }
-
-    // ==================== Data layer buttons (#1743) ====================
-
-    /**
-     * #1743: `/api/gis/hardware` and `/api/gis/tickets` now carry their own
-     * data permission, and `apiFetch()`'s 403 latch is page-terminal — so a
-     * viewer without the permission must not be given the button at all.
-     *
-     * `toggleLayer(...)` is asserted instead of the Persian label because
-     * «سخت‌افزار» also appears in the stats badge, and the unescaped form is
-     * needed: htmlspecialchars would turn `'` into `&#039;`.
-     */
-    public function test_data_layer_buttons_follow_the_data_permissions(): void
-    {
-        ['user' => $mapOnly] = $this->createUserWithUnit(['map']);
-        $this->actingAs($mapOnly);
-        Livewire::test('map.map-dashboard')
-            ->assertSee("toggleLayer('units')", false)
-            ->assertDontSee("toggleLayer('hardware')", false)
-            ->assertDontSee("toggleLayer('tickets')", false);
-
         ['user' => $full] = $this->createUserWithUnit(['map', 'manage_hardware', 'view_all_tickets']);
         $this->actingAs($full);
-        Livewire::test('map.map-dashboard')
-            ->assertSee("toggleLayer('hardware')", false)
-            ->assertSee("toggleLayer('tickets')", false);
+
+        $html = Livewire::test('map.map-dashboard')
+            ->assertOk()
+            ->html();
+
+        $this->assertStringContainsString("toggleLayer('diseases')", $html);
+        $this->assertStringNotContainsString("toggleLayer('units')", $html);
+        $this->assertStringNotContainsString("toggleLayer('hardware')", $html);
+        $this->assertStringNotContainsString("toggleLayer('tickets')", $html);
+        $this->assertStringNotContainsString('filters.hardware_type', $html);
+        $this->assertStringNotContainsString('filters.ticket_priority', $html);
+        $this->assertStringNotContainsString('filters.ticket_status', $html);
+        $this->assertStringNotContainsString('stats.open_tickets', $html);
     }
 
     // ==================== Disease layer (#1246) ====================
@@ -221,16 +175,17 @@ class MapDashboardLivewireTest extends TestCase
 
         Livewire::test('map.map-dashboard')
             ->assertOk()
-            ->assertSet('layers', 'diseases,units')
+            ->assertSet('layers', 'diseases')
             ->assertSee('disease-controls')
             ->assertSee('بیماری‌ها')
-            ->assertSee('نقشه بیماری‌ها');
+            ->assertSee('نقشه بیماری‌ها')
+            ->assertDontSee("toggleLayer('units')", false)
+            ->assertDontSee("toggleLayer('hardware')", false)
+            ->assertDontSee("toggleLayer('tickets')", false);
     }
 
     /**
-     * #1246/#2432: one toggle removes the layer key `diseases` (plural — the
-     * service accepts any string, but the URL and `layerGroups` must agree),
-     * and a second toggle adds it back without disturbing the others.
+     * #1246/#2432/#2433: only the disease layer can be toggled on this page.
      */
     public function test_disease_layer_toggles_on_and_off(): void
     {
@@ -240,9 +195,9 @@ class MapDashboardLivewireTest extends TestCase
         Livewire::test('map.map-dashboard')
             ->assertOk()
             ->call('onLayerToggled', 'diseases')
-            ->assertSet('layers', 'units')
+            ->assertSet('layers', '')
             ->call('onLayerToggled', 'diseases')
-            ->assertSet('layers', 'units,diseases');
+            ->assertSet('layers', 'diseases');
     }
 
     /**

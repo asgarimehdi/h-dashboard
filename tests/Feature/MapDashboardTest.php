@@ -72,58 +72,20 @@ class MapDashboardTest extends TestCase
         $component = Livewire::actingAs($user)
             ->test('map.map-dashboard');
 
-        // Initial (#2432): disease layer is on by default alongside units
-        $component->assertSet('layers', 'diseases,units');
+        // #2433: `/map` is disease-only.
+        $component->assertSet('layers', 'diseases');
 
-        // Add 'hardware'
+        // Non-disease layers are ignored on this page.
         $component->dispatch('layerToggled', 'hardware');
-        $component->assertSet('layers', 'diseases,units,hardware');
-
-        // Add 'tickets'
-        $component->dispatch('layerToggled', 'tickets');
-        $component->assertSet('layers', 'diseases,units,hardware,tickets');
-
-        // Remove 'units'
+        $component->assertSet('layers', 'diseases');
         $component->dispatch('layerToggled', 'units');
-        $component->assertSet('layers', 'diseases,hardware,tickets');
-    }
+        $component->assertSet('layers', 'diseases');
 
-    /** @test */
-    public function test_on_filter_changed_updates_filters(): void
-    {
-        ['user' => $user] = $this->createUserWithUnit(['map']);
-
-        $component = Livewire::actingAs($user)
-            ->test('map.map-dashboard');
-
-        $component->dispatch('filterChanged', [
-            'hardware_type' => 'laptop',
-            'ticket_priority' => 'urgent',
-            'ticket_status' => 'created',
-        ]);
-
-        $component->assertSet('filterHardware', 'laptop')
-            ->assertSet('filterPriority', 'urgent')
-            ->assertSet('filterStatus', 'created');
-    }
-
-    /** @test */
-    public function test_on_filter_changed_only_updates_known_properties(): void
-    {
-        ['user' => $user] = $this->createUserWithUnit(['map']);
-
-        $component = Livewire::actingAs($user)
-            ->test('map.map-dashboard');
-
-        // Should not throw and should not set unknown properties
-        $component->dispatch('filterChanged', [
-            'hardware_type' => 'desktop',
-            'malicious_key' => 'hack',
-        ]);
-
-        $component->assertSet('filterHardware', 'desktop');
-        // Ensure property does not exist
-        $this->assertFalse(property_exists($component->instance(), 'malicious_key'));
+        // Removing the disease layer leaves none active; toggling restores it.
+        $component->dispatch('layerToggled', 'diseases');
+        $component->assertSet('layers', '');
+        $component->dispatch('layerToggled', 'diseases');
+        $component->assertSet('layers', 'diseases');
     }
 
     /** @test */
@@ -224,16 +186,19 @@ class MapDashboardTest extends TestCase
         $component->assertSee('mapDashboard');
         $component->assertSeeLivewire('maps.map');
         $component->assertSee('toggleLayer');
-        $component->assertSee('setFilter');
+        $component->assertDontSee('setFilter');
+        $component->assertDontSee('/api/gis/units');
+        $component->assertDontSee('/api/gis/stats');
 
         // Issue #1352: the layer/filter logic lives in
         // resources/js/map-dashboard.js (Alpine.data('mapDashboard')) now —
         // the template carries x-data plus data attributes only. The pins
-        // for the store handshake and the layer builders follow the module.
+        // for the store handshake and the disease builders follow the module.
         $module = (string) file_get_contents(resource_path('js/map-dashboard.js'));
         $this->assertStringContainsString('onReady', $module);
         $this->assertStringContainsString('loadLayers', $module);
-        $this->assertStringContainsString('renderGeoJSON', $module);
+        $this->assertStringContainsString('loadDiseaseLayer', $module);
+        $this->assertStringNotContainsString('renderGeoJSON', $module);
     }
 
     /**
