@@ -460,10 +460,19 @@ async function openStubbedMap(page: Page, mapHandler: (route: Route, url: URL) =
 }
 
 async function setMapZoom(page: Page, zoom: number) {
-  await page.evaluate((value) => {
-    const map = (window as any).Alpine?.store('map')?.get();
-    if (map) map.setZoom(value);
-  }, zoom);
+  // The maps.map component may create the live instance after the host's
+  // first paint; wait for the store (and its onReady consumers) instead of
+  // silently dropping setZoom() on a null map.
+  await page.waitForFunction(
+    (value) => {
+      const map = (window as any).Alpine?.store('map')?.get();
+      if (!map) return false;
+      map.setZoom(value);
+      return Math.abs(map.getZoom() - value) < 1e-6;
+    },
+    zoom,
+    { timeout: 15000 },
+  );
 }
 
 function heatPoints(page: Page, level: 'region' | 'unit') {
