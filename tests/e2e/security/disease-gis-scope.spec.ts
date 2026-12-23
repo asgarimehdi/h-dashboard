@@ -73,12 +73,17 @@ type DiseaseMapResponse = {
   features: Array<{
     type: string;
     geometry: { type: string; coordinates: number[] };
-    properties: { level: string; unit_id: number; name: string; cases: number };
+    properties: { level: string; unit_id: number; name: string; cases: number | null; suppressed: boolean };
   }>;
-  meta: { level: string; zoom_switch: number; unmapped_cases: number };
+  meta: { level: string; zoom_switch: number; unmapped_cases: number | null; unmapped_suppressed: boolean };
 };
 
-type DiseaseStatsResponse = { cases: number; population: number | null; rate: number | null };
+type DiseaseStatsResponse = {
+  cases: number | null;
+  population: number | null;
+  rate: number | null;
+  suppressed: boolean;
+};
 
 let fixture = {} as ScopeFixture;
 
@@ -525,7 +530,8 @@ async function assertMapScope(
     level: 'unit',
     unit_id: ownUnit.id,
     name: ownUnit.name,
-    cases: 1,
+    cases: null,
+    suppressed: true,
   });
   expect(JSON.stringify(diseaseMapBody)).not.toContain(otherUnit.name);
 
@@ -536,19 +542,23 @@ async function assertMapScope(
   const diseasePopups = await collectPopupTexts(page);
   expect(
     diseasePopups.some(
-      (html) => html.includes(ownUnit.name) && html.includes('مورد'),
+      (html) =>
+        html.includes(ownUnit.name) &&
+        html.includes('مورد') &&
+        html.includes('کمتر از ۵'),
     ),
   ).toBe(true);
   expect(diseasePopups.some((html) => html.includes(otherUnit.name))).toBe(false);
 
   // Aggregate disease-stats endpoint (same scope predicate) returns only the
-  // own scope's single case, never a combined two-case count.
+  // own scope's single case — suppressed below K=5, never a combined count.
   const diseaseStatsResponse = await fetchDiseaseStats(page, fixture.disease.id);
   expect(diseaseStatsResponse.status).toBe(200);
   expect(diseaseStatsResponse.body).not.toContain(otherUnit.name);
 
   const diseaseStats = JSON.parse(diseaseStatsResponse.body) as DiseaseStatsResponse;
-  expect(diseaseStats.cases).toBe(1);
+  expect(diseaseStats.cases).toBeNull();
+  expect(diseaseStats.suppressed).toBe(true);
   expect(diseaseStats.population).toBeNull();
   expect(diseaseStats.rate).toBeNull();
 

@@ -115,6 +115,7 @@ final class DiseaseMapService
         foreach ($units as $unit) {
             $cases = $counts[(int) $unit->id] ?? 0;
             $placedCases += $cases;
+            $suppression = $this->aggregation->suppress($cases);
 
             $features[] = [
                 'type' => 'Feature',
@@ -127,10 +128,15 @@ final class DiseaseMapService
                     'level' => 'unit',
                     'unit_id' => (int) $unit->id,
                     'name' => $unit->name,
-                    'cases' => $cases,
+                    'cases' => $suppression['cases'],
+                    'suppressed' => $suppression['suppressed'],
                 ],
             ];
         }
+
+        $unmappedSuppression = $this->aggregation->suppress(
+            max(0, array_sum($counts) - $placedCases)
+        );
 
         return [
             'features' => $features,
@@ -140,7 +146,8 @@ final class DiseaseMapService
                 'classes' => 0,
                 'breaks' => [],
                 'fallback_provinces' => 0,
-                'unmapped_cases' => max(0, array_sum($counts) - $placedCases),
+                'unmapped_cases' => $unmappedSuppression['cases'],
+                'unmapped_suppressed' => $unmappedSuppression['suppressed'],
             ],
         ];
     }
@@ -211,7 +218,7 @@ final class DiseaseMapService
 
         $geometries = $this->geometries(array_keys($boundaryIds), $bbox);
 
-        /** @var list<array{region: object, level: string, cases: int, population: int|null, rate: float|null}> $plans */
+        /** @var list<array{region: object, level: string, cases: int|null, suppressed: bool, population: int|null, rate: float|null}> $plans */
         $plans = [];
         $fallbackProvinces = 0;
         $placedCases = 0;
@@ -226,13 +233,18 @@ final class DiseaseMapService
                 foreach ($counties as $county) {
                     $cases = $counts['byRegion'][(int) $county->id] ?? 0;
                     $placedCases += $cases;
+                    $population = $populations[(int) $county->id] ?? null;
+                    $suppression = $this->aggregation->suppress($cases);
 
                     $plans[] = [
                         'region' => $county,
                         'level' => 'county',
-                        'cases' => $cases,
-                        'population' => $populations[(int) $county->id] ?? null,
-                        'rate' => null,
+                        'cases' => $suppression['cases'],
+                        'suppressed' => $suppression['suppressed'],
+                        'population' => $population,
+                        'rate' => $suppression['suppressed']
+                            ? null
+                            : $this->aggregation->rate($cases, $population),
                     ];
                 }
 
@@ -265,17 +277,19 @@ final class DiseaseMapService
                 $fallbackProvinces++;
             }
 
+            $provincePopulation = $hasPopulation ? $population : null;
+            $suppression = $this->aggregation->suppress($cases);
+
             $plans[] = [
                 'region' => $province,
                 'level' => 'province',
-                'cases' => $cases,
-                'population' => $hasPopulation ? $population : null,
-                'rate' => null,
+                'cases' => $suppression['cases'],
+                'suppressed' => $suppression['suppressed'],
+                'population' => $provincePopulation,
+                'rate' => $suppression['suppressed']
+                    ? null
+                    : $this->aggregation->rate($cases, $provincePopulation),
             ];
-        }
-
-        foreach ($plans as $index => $plan) {
-            $plans[$index]['rate'] = $this->aggregation->rate($plan['cases'], $plan['population']);
         }
 
         $breaks = QuantileBuckets::breaks(array_map(
@@ -317,11 +331,13 @@ final class DiseaseMapService
                     'population' => $population,
                     'rate' => $rate,
                     'class' => QuantileBuckets::classOf($rate, $breaks),
+                    'suppressed' => $plan['suppressed'],
                 ],
             ];
         }
 
         $totalCases = array_sum($counts['byRegion']) + $counts['unmapped'];
+        $unmappedSuppression = $this->aggregation->suppress(max(0, $totalCases - $placedCases));
 
         return [
             'features' => $features,
@@ -331,7 +347,8 @@ final class DiseaseMapService
                 'classes' => $breaks === [] ? 0 : count($breaks) + 1,
                 'breaks' => $breaks,
                 'fallback_provinces' => $fallbackProvinces,
-                'unmapped_cases' => max(0, $totalCases - $placedCases),
+                'unmapped_cases' => $unmappedSuppression['cases'],
+                'unmapped_suppressed' => $unmappedSuppression['suppressed'],
             ],
         ];
     }

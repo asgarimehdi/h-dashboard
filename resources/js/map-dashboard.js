@@ -632,6 +632,20 @@ export function registerMapDashboard(Alpine) {
         return div.innerHTML;
       },
 
+      /**
+       * Small-cell suppressed cells carry `cases: null` + `suppressed: true`
+       * (#2430); render them as "less than 5", never as zero.
+       *
+       * @param {Record<string, any>} props
+       */
+      diseaseCasesLabel(props) {
+        if (props.suppressed || props.cases == null) {
+          return 'کمتر از ۵';
+        }
+
+        return this.fa(Number(props.cases) || 0, 0);
+      },
+
       /** @param {Record<string, any>} props */
       diseaseRegionPopup(props) {
         const rate = this.toRate(props.rate);
@@ -639,7 +653,7 @@ export function registerMapDashboard(Alpine) {
         return `
                     <div dir="rtl" class="map-popup">
                         <strong>${this.escapeHtml(props.name)}</strong><br>
-                        موارد: ${this.fa(Number(props.cases) || 0, 0)}<br>
+                        موارد: ${this.escapeHtml(this.diseaseCasesLabel(props))}<br>
                         جمعیت: ${props.population == null ? '—' : this.fa(Number(props.population), 0)}<br>
                         نرخ: ${rate === null ? '—' : this.fa(rate, 1) + ' در ۱۰٬۰۰۰'}
                     </div>`;
@@ -650,7 +664,7 @@ export function registerMapDashboard(Alpine) {
         return `
                     <div dir="rtl" class="map-popup-narrow">
                         <strong>${this.escapeHtml(props.name)}</strong><br>
-                        <span class="badge badge-primary badge-sm">${this.fa(Number(props.cases) || 0, 0)} مورد</span>
+                        <span class="badge badge-primary badge-sm">${this.escapeHtml(this.diseaseCasesLabel(props))} مورد</span>
                     </div>`;
       },
 

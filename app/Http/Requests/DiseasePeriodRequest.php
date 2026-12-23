@@ -18,7 +18,8 @@ use Morilog\Jalali\Jalalian;
  * historical cases of a disease that was switched off (decision 16/§3.2).
  *
  * `from`/`to` are Jalali `Y/m/d` only (decision د) and parsed strictly, so an
- * impossible date is a 422 instead of a silent normalisation.
+ * impossible date is a 422 instead of a silent normalisation. The requested
+ * window is evaluated at Jalali-month granularity (#2430).
  */
 class DiseasePeriodRequest extends UnitScopedRequest
 {
@@ -71,11 +72,14 @@ class DiseasePeriodRequest extends UnitScopedRequest
     }
 
     /**
-     * The inclusive day bounds of the request.
+     * The inclusive day bounds of the request, snapped to Jalali months.
      *
      * Defaults to the current Persian year — computed, never hard-coded — and
      * Esfand's length comes from the calendar, so 29/30 is right in both leap
-     * and non-leap years.
+     * and non-leap years. Every supplied bound is then widened to its full
+     * Jalali month (#2430): `from` becomes the first day of its month and `to`
+     * the last day of its month, so a one-day window returns the same payload
+     * as the whole month and cannot be used for temporal differencing.
      *
      * @return array{from: Carbon, to: Carbon}
      */
@@ -94,7 +98,23 @@ class DiseasePeriodRequest extends UnitScopedRequest
             throw new InvalidArgumentException('The disease period is not a valid Jalali range.');
         }
 
-        return ['from' => $from, 'to' => $to];
+        return [
+            'from' => $this->snapToMonth($from, false),
+            'to' => $this->snapToMonth($to, true),
+        ];
+    }
+
+    /**
+     * Snap one bound to the first or last day of its Jalali month.
+     */
+    private function snapToMonth(Carbon $date, bool $endOfMonth): Carbon
+    {
+        $jalali = Jalalian::fromCarbon($date);
+        $year = $jalali->getYear();
+        $month = $jalali->getMonth();
+        $day = $endOfMonth ? (new Jalalian($year, $month, 1))->getMonthDays() : 1;
+
+        return (new Jalalian($year, $month, $day))->toCarbon();
     }
 
     /**
