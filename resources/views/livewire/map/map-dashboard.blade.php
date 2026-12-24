@@ -367,10 +367,10 @@ return new class extends Component
                             class="btn btn-sm gap-1"
                             :class="{ 'btn-primary': diseaseMarkersVisible }"
                             :aria-pressed="diseaseMarkersVisible ? 'true' : 'false'"
-                            title="نمایش یا پنهان‌کردن نشانگر واحدها"
+                            title="نمایش یا پنهان‌کردن نشانگرها"
                             @click="toggleDiseaseMarkers()">
                         <i class="fa fa-map-marker-alt"></i>
-                        <span>نشانگر واحدها</span>
+                        <span>نشانگرها</span>
                     </button>
                 </div>
 
