@@ -134,6 +134,26 @@ class DemoDiseaseDataSeederTest extends TestCase
         $this->assertSame($expectedPatients, Patient::query()->count());
         $this->assertSame($expectedCases, DiseaseCase::query()->count());
 
+        $staffByUnit = DB::table('user_units')
+            ->join('users', 'users.id', '=', 'user_units.user_id')
+            ->whereIn('user_units.unit_id', $this->demoUnitIds())
+            ->where('user_units.is_primary', true)
+            ->pluck('users.id', 'user_units.unit_id');
+        $this->assertCount(count($this->demoUnitIds()), $staffByUnit);
+        $this->assertSame(
+            $expectedCases,
+            DiseaseCase::query()->whereNotNull('recorded_by_user_id')->count(),
+            'هر پرونده نمونه باید شناسه کاربر ثبت‌کننده داشته باشد.'
+        );
+
+        foreach (DiseaseCase::query()->select('unit_id', 'recorded_by_user_id')->distinct()->get() as $caseOwner) {
+            $this->assertSame(
+                (int) $caseOwner->unit_id,
+                (int) User::query()->findOrFail($caseOwner->recorded_by_user_id)->primaryUnit()->id,
+                'کاربر ثبت‌کننده باید واحد اصلی متناظر با واحد ثبت پرونده را داشته باشد.'
+            );
+        }
+
         $patients = Patient::query()->get();
         $this->assertSame(
             $expectedPatients,
