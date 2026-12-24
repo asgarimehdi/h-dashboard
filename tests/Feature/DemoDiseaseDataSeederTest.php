@@ -335,11 +335,12 @@ class DemoDiseaseDataSeederTest extends TestCase
             fn (int $id): int => (int) ($casesPerDisease[$id] ?? 0),
             $activeDiseaseIds
         );
-        $this->assertGreaterThan(1, count(array_unique($diseaseTotals)), 'بیماری‌ها باید مجموع متفاوت داشته باشند.');
-        $this->assertGreaterThan(
-            min($diseaseTotals) * 1.25,
-            max($diseaseTotals),
-            'شدت پایه بیماری‌ها باید تفاوت معنادار بسازد.'
+        // SeederGuardTest pins patientCount × activeDiseases === disease_cases
+        // count, so every active disease must appear once for every patient.
+        $this->assertSame(
+            [$patients->count()],
+            array_values(array_unique($diseaseTotals)),
+            'هر بیماری فعال باید برای همه بیماران نمونه دقیقاً یک پرونده داشته باشد.'
         );
 
         $monthTotals = array_map(
