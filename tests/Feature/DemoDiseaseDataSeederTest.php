@@ -9,7 +9,6 @@ use App\Models\Unit;
 use App\Models\User;
 use App\Services\Disease\DiseaseFieldValidator;
 use App\Services\Disease\DiseaseMapService;
-use App\Support\BaseUnitTypes;
 use Database\Seeders\BoundarySeeder;
 use Database\Seeders\DemoDiseaseDataSeeder;
 use Database\Seeders\DiseaseSeeder;
@@ -85,7 +84,10 @@ class DemoDiseaseDataSeederTest extends TestCase
     private function demoUnitIds(): array
     {
         return Unit::query()
-            ->whereIn('unit_type_id', BaseUnitTypes::IDS)
+            ->whereIn('unit_type_id', [
+                ...DemoDiseaseDataSeeder::HEALTH_BASE_TYPE_IDS,
+                DemoDiseaseDataSeeder::HEALTH_HOUSE_TYPE_ID,
+            ])
             ->where('is_active', true)
             ->whereNotNull('lat')
             ->whereNotNull('lng')
@@ -93,7 +95,27 @@ class DemoDiseaseDataSeederTest extends TestCase
             ->orderBy('id')
             ->get()
             ->groupBy('region_id')
-            ->flatMap(fn ($regionUnits) => $regionUnits->take(DemoDiseaseDataSeeder::UNITS_PER_REGION))
+            ->flatMap(function ($regionUnits) {
+                $houses = $regionUnits
+                    ->where('unit_type_id', DemoDiseaseDataSeeder::HEALTH_HOUSE_TYPE_ID)
+                    ->take(intdiv(DemoDiseaseDataSeeder::UNITS_PER_REGION, 2));
+                $healthBases = $regionUnits
+                    ->whereIn('unit_type_id', DemoDiseaseDataSeeder::HEALTH_BASE_TYPE_IDS)
+                    ->take(intdiv(DemoDiseaseDataSeeder::UNITS_PER_REGION, 2));
+                $selected = $houses->concat($healthBases);
+                $remaining = DemoDiseaseDataSeeder::UNITS_PER_REGION - $selected->count();
+
+                if ($remaining > 0) {
+                    $selectedIds = $selected->modelKeys();
+                    $selected = $selected->concat(
+                        $regionUnits
+                            ->reject(fn (Unit $unit) => in_array($unit->getKey(), $selectedIds, true))
+                            ->take($remaining)
+                    );
+                }
+
+                return $selected;
+            })
             ->pluck('id')
             ->map(fn ($id): int => (int) $id)
             ->all();
