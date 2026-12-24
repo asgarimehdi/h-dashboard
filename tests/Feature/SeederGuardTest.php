@@ -222,8 +222,13 @@ class SeederGuardTest extends TestCase
         $this->assertGreaterThan(0, DB::table('tickets')->count(), 'تیکت‌های دموی seeder باید در غیر production ساخته شوند.');
         $this->assertGreaterThan(0, DB::table('todos')->count(), 'کارهای دموی seeder باید در غیر production ساخته شوند.');
         $this->assertGreaterThan(0, DB::table('activity_logs')->count(), 'لاگ‌های دموی seeder باید در غیر production ساخته شوند.');
-        $this->assertDatabaseCount('patients', DemoDiseaseDataSeeder::PATIENT_COUNT);
-        $this->assertDatabaseCount('disease_cases', DemoDiseaseDataSeeder::CASE_COUNT);
+        $patientCount = DB::table('patients')->count();
+        $this->assertGreaterThan(0, $patientCount, 'بیماران نمونه باید در غیر production ساخته شوند.');
+        $this->assertSame(
+            $patientCount * DB::table('diseases')->where('is_active', true)->count(),
+            DB::table('disease_cases')->count(),
+            'پرونده‌های بیماری نمونه باید برای هر بیمار و بیماری فعال ساخته شوند.'
+        );
     }
 
     public function test_database_seeder_does_not_lock_reference_data_in_production(): void

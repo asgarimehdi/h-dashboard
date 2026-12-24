@@ -3,20 +3,20 @@
 namespace Database\Seeders;
 
 use App\Models\Disease;
-use App\Models\DiseaseCase;
 use App\Models\DiseaseFieldDef;
 use App\Models\Patient;
 use App\Models\Person;
 use App\Models\Unit;
 use App\Models\User;
-use App\Support\BaseUnitTypes;
+use App\Services\CacheInvalidationServiceInterface;
 use Carbon\Carbon;
-use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Seeder;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Morilog\Jalali\Jalalian;
 use RuntimeException;
+use Spatie\Permission\Models\Role;
 
 /**
  * Synthetic demo patients and disease cases for the disease map (#2422).
@@ -123,55 +123,125 @@ class DemoDiseaseDataSeeder extends Seeder
 
         DB::transaction(function () use ($diseases, $units, $months): void {
             $staffByUnit = $this->seedUnitUsers($units);
+            $now = now()->toDateTimeString();
             $patientIndex = 0;
+            $patientRows = [];
+            $patientPlans = [];
 
             foreach ($units as $unit) {
+                $unitId = (int) $unit->getKey();
+
                 foreach ($months as $month) {
                     for ($slot = 0; $slot < self::PATIENTS_PER_UNIT_MONTH; $slot++) {
                         $patientIndex++;
                         $nationalCode = self::RESERVED_N_CODE_PREFIX
                             .str_pad((string) $patientIndex, 4, '0', STR_PAD_LEFT);
-
-                        $patient = Patient::query()->firstOrCreate(
-                            ['kod_melli' => $nationalCode],
-                            [
-                                'first_name' => 'بیمار نمونه',
-                                'last_name' => 'نقشه '.str_pad((string) $patientIndex, 4, '0', STR_PAD_LEFT),
-                                'birth_date' => Carbon::create(1960, 1, 1)
-                                    ->addDays((($patientIndex - 1) * 137) % 16000)
-                                    ->toDateString(),
-                                'gender' => $patientIndex % 2 === 0 ? 'female' : 'male',
-                            ]
-                        );
-
                         $dayOffset = min(
                             $month['available_days'] - 1,
                             intdiv($slot * $month['available_days'], self::PATIENTS_PER_UNIT_MONTH)
                         );
-                        $diagnosedAt = $month['start']->copy()->addDays($dayOffset)->toDateString();
 
-                        foreach ($diseases as $diseaseIndex => $disease) {
-                            $seed = ($patientIndex * $diseases->count()) + $diseaseIndex;
-
-                            DiseaseCase::query()->firstOrCreate(
-                                [
-                                    'patient_id' => $patient->id,
-                                    'disease_id' => $disease->id,
-                                ],
-                                [
-                                    'unit_id' => $unit->id,
-                                    'subject_unit_id' => $unit->id,
-                                    'recorded_by_user_id' => $staffByUnit[$unit->id],
-                                    'diagnosed_at' => $diagnosedAt,
-                                    'recorded_at' => $diagnosedAt,
-                                    'fields' => $this->fieldsFor($disease, $seed),
-                                ]
-                            );
-                        }
+                        $patientPlans[] = [
+                            'kod_melli' => $nationalCode,
+                            'unit_id' => $unitId,
+                            'recorded_by_user_id' => $staffByUnit[$unitId],
+                            'patient_index' => $patientIndex,
+                            'diagnosed_at' => $month['start']->copy()->addDays($dayOffset)->toDateString(),
+                        ];
+                        $patientRows[] = [
+                            'kod_melli' => $nationalCode,
+                            'first_name' => 'بیمار نمونه',
+                            'last_name' => 'نقشه '.str_pad((string) $patientIndex, 4, '0', STR_PAD_LEFT),
+                            'birth_date' => Carbon::create(1960, 1, 1)
+                                ->addDays((($patientIndex - 1) * 137) % 16000)
+                                ->toDateString(),
+                            'gender' => $patientIndex % 2 === 0 ? 'female' : 'male',
+                            'created_at' => $now,
+                            'updated_at' => $now,
+                        ];
                     }
                 }
             }
+
+            // Batch the inserts so a dense demo dataset does not pay one
+            // SELECT+INSERT round trip per synthetic patient/case. existing
+            // rows are skipped (never updated) to preserve idempotency and
+            // leave manual records untouched.
+            $nationalCodes = array_column($patientRows, 'kod_melli');
+            $existingCodes = Patient::query()
+                ->whereIn('kod_melli', $nationalCodes)
+                ->pluck('id', 'kod_melli')
+                ->all();
+            $newPatients = array_values(array_filter(
+                $patientRows,
+                static fn (array $row): bool => ! isset($existingCodes[$row['kod_melli']])
+            ));
+
+            foreach (array_chunk($newPatients, 500) as $chunk) {
+                DB::table('patients')->insertOrIgnore($chunk);
+            }
+
+            $patientIds = Patient::query()
+                ->whereIn('kod_melli', $nationalCodes)
+                ->pluck('id', 'kod_melli')
+                ->map(static fn ($id): int => (int) $id)
+                ->all();
+
+            $existingCases = [];
+
+            foreach (array_chunk(array_values($patientIds), 1000) as $chunk) {
+                DB::table('disease_cases')
+                    ->whereIn('patient_id', $chunk)
+                    ->get(['patient_id', 'disease_id'])
+                    ->each(static function ($row) use (&$existingCases): void {
+                        $existingCases[$row->patient_id.':'.$row->disease_id] = true;
+                    });
+            }
+
+            $diseaseCount = $diseases->count();
+            $caseBatch = [];
+
+            foreach ($patientPlans as $plan) {
+                $patientId = $patientIds[$plan['kod_melli']] ?? null;
+
+                if ($patientId === null) {
+                    continue;
+                }
+
+                foreach ($diseases as $diseaseIndex => $disease) {
+                    if (isset($existingCases[$patientId.':'.$disease->id])) {
+                        continue;
+                    }
+
+                    $seed = ($plan['patient_index'] * $diseaseCount) + $diseaseIndex;
+                    $caseBatch[] = [
+                        'patient_id' => $patientId,
+                        'disease_id' => $disease->id,
+                        'unit_id' => $plan['unit_id'],
+                        'subject_unit_id' => $plan['unit_id'],
+                        'recorded_by_user_id' => $plan['recorded_by_user_id'],
+                        'diagnosed_at' => $plan['diagnosed_at'],
+                        'recorded_at' => $plan['diagnosed_at'],
+                        'fields' => json_encode($this->fieldsFor($disease, $seed)),
+                        'created_at' => $now,
+                        'updated_at' => $now,
+                    ];
+
+                    if (count($caseBatch) >= 500) {
+                        DB::table('disease_cases')->insertOrIgnore($caseBatch);
+                        $caseBatch = [];
+                    }
+                }
+            }
+
+            if ($caseBatch !== []) {
+                DB::table('disease_cases')->insertOrIgnore($caseBatch);
+            }
         });
+
+        // Bulk inserts bypass the Eloquent `created` hooks that invalidate the
+        // disease-map cache; bump the namespace once for the whole seed.
+        app(CacheInvalidationServiceInterface::class)->increment('disease_maps');
     }
 
     /**
@@ -220,7 +290,7 @@ class DemoDiseaseDataSeeder extends Seeder
 
             $user->setPrimaryUnit((int) $unit->getKey());
 
-            if (\Spatie\Permission\Models\Role::query()
+            if (Role::query()
                 ->where('name', 'user')
                 ->where('guard_name', 'web')
                 ->exists()

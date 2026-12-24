@@ -184,8 +184,14 @@ class DemoDiseaseDataSeederTest extends TestCase
         $casesPerDisease = [];
         $unitMonthDiseaseCells = [];
 
-        foreach (DiseaseCase::query()->with(['patient', 'disease.fieldDefs'])->get() as $case) {
+        foreach (DiseaseCase::query()->with(['patient', 'disease.fieldDefs', 'recordedBy'])->get() as $case) {
             $this->assertNotNull($case->patient);
+            $this->assertNotNull($case->recordedBy, 'پرونده نمونه باید کاربر ثبت‌کننده را داشته باشد.');
+            $this->assertSame(
+                (int) $case->recorded_by_user_id,
+                (int) $case->recordedBy->id,
+                'رابطه recordedBy باید کاربر ثبت‌کننده پرونده را برگرداند.'
+            );
             $this->assertTrue($case->disease->is_active, 'پرونده نمونه باید به بیماری فعال متصل باشد.');
             $this->assertContains($case->unit_id, $eligibleUnits);
             $this->assertContains($case->subject_unit_id, $eligibleUnits);
