@@ -137,6 +137,7 @@ class DemoDiseaseDataSeederTest extends TestCase
         $earliest = $today->copy()->subDays(365);
         $validator = app(DiseaseFieldValidator::class);
         $casesPerDisease = [];
+        $unitMonthDiseaseCells = [];
 
         foreach (DiseaseCase::query()->with(['patient', 'disease.fieldDefs'])->get() as $case) {
             $this->assertNotNull($case->patient);
@@ -179,6 +180,18 @@ class DemoDiseaseDataSeederTest extends TestCase
             }
 
             $casesPerDisease[$case->disease_id] = ($casesPerDisease[$case->disease_id] ?? 0) + 1;
+            $monthKey = Jalalian::fromCarbon($case->diagnosed_at)->format('Y/m');
+            $cellKey = $case->disease_id.':'.$case->subject_unit_id.':'.$monthKey;
+            $unitMonthDiseaseCells[$cellKey] = ($unitMonthDiseaseCells[$cellKey] ?? 0) + 1;
+        }
+
+        $this->assertNotEmpty($unitMonthDiseaseCells);
+        foreach ($unitMonthDiseaseCells as $cell => $count) {
+            $this->assertGreaterThanOrEqual(
+                DemoDiseaseDataSeeder::PATIENTS_PER_UNIT_MONTH,
+                $count,
+                "سلول بیماری/واحد/ماه {$cell} باید حداقل پنج پرونده داشته باشد."
+            );
         }
 
         foreach ($activeDiseases as $disease) {
