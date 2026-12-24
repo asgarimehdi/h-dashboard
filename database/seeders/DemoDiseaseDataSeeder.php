@@ -1,34 +1,32 @@
 <?php
 
-namespace Database\\Seeders;
+namespace Database\Seeders;
 
-use App\\Models\\Disease;
-use App\\Models\\DiseaseCase;
-use App\\Models\\DiseaseFieldDef;
-use App\\Models\\Patient;
-use App\\Models\\Unit;
-use App\\Support\\BaseUnitTypes;
-use Carbon\\Carbon;
-use Illuminate\\Database\\Eloquent\\Collection;
-use Illuminate\\Database\\Seeder;
-use Illuminate\\Support\\Facades\\DB;
-use Morilog\\Jalali\\Jalalian;
+use App\Models\Disease;
+use App\Models\DiseaseCase;
+use App\Models\DiseaseFieldDef;
+use App\Models\Patient;
+use App\Models\Unit;
+use App\Support\BaseUnitTypes;
+use Carbon\Carbon;
+use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Database\Seeder;
+use Illuminate\Support\Facades\DB;
+use Morilog\Jalali\Jalalian;
 use RuntimeException;
 
 /**
  * Synthetic demo patients and disease cases for the disease map (#2422).
  *
- * Demo cases are attached only to active, geocoded base units. The sample
- * deliberately covers several units in every region and every Jalali month
- * in the rolling ten-month map window, so each unit/month/disease cell has
- * enough observations to make the map useful during a presentation.
+ * Cases cover several geocoded base units in every region and every Jalali
+ * month in the rolling map window. Each unit/month/disease cell receives at
+ * least five synthetic cases, making the demo map visibly populated.
  *
- * Patients use a dedicated synthetic national-code namespace. No patient
- * coordinates are fabricated: map locations come from the real seeded unit
- * coordinates, and map endpoints remain aggregate-only.
+ * Locations come from real seeded unit coordinates; no patient coordinates
+ * are fabricated. The map endpoints remain aggregate-only.
  *
- * This seeder is disabled in production and idempotent. It creates rows with
- * stable synthetic keys and never updates existing patient or case records.
+ * This seeder is disabled in production and idempotent. Stable synthetic keys
+ * ensure repeated runs do not duplicate rows or update real patient records.
  */
 class DemoDiseaseDataSeeder extends Seeder
 {
@@ -44,10 +42,6 @@ class DemoDiseaseDataSeeder extends Seeder
     /** Number of Jalali months covered by the disease-map demo data. */
     public const MONTH_WINDOW = 10;
 
-    /**
-     * Demo health data has no business in production (#2422).
-     * The guard is repeated here even though DatabaseSeeder also checks it.
-     */
     public static function isAllowed(): bool
     {
         return app()->environment(['local', 'testing', 'development']);
@@ -69,8 +63,8 @@ class DemoDiseaseDataSeeder extends Seeder
             ->orderBy('id')
             ->get();
 
-        // Select a small, geographically distributed sample. Container units,
-        // inactive units, and units without real coordinates are excluded.
+        // Sample a few real, geocoded base units from every region. Container
+        // units, inactive units and units without coordinates are excluded.
         $units = Unit::query()
             ->whereIn('unit_type_id', BaseUnitTypes::IDS)
             ->where('is_active', true)
@@ -157,7 +151,7 @@ class DemoDiseaseDataSeeder extends Seeder
             $jalaliMonth = new Jalalian($year, $month, 1);
             $start = Carbon::instance($jalaliMonth->toCarbon())->startOfDay();
             $monthDays = (int) $jalaliMonth->getMonthDays();
-            $availableDays = min($monthDays, $start->diffInDays($today) + 1);
+            $availableDays = min($monthDays, (int) $start->diffInDays($today) + 1);
 
             $months[] = [
                 'start' => $start,
