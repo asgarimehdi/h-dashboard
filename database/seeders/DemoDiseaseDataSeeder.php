@@ -19,17 +19,21 @@ use RuntimeException;
 use Spatie\Permission\Models\Role;
 
 /**
- * Synthetic demo patients and disease cases for the disease map (#2422).
+ * Synthetic demo patients and disease cases for the disease map (#2422, #2444).
  *
- * Cases cover several geocoded base units in every region and every Jalali
- * month in the rolling map window. Each unit/month/disease cell receives at
- * least five synthetic cases, making the demo map visibly populated.
+ * Each unit/month/disease cell gets a deterministic, hash-driven count with
+ * spatial clusters, disease-specific intensity/pattern and a per-disease
+ * temporal wave. Positive cells are always at least five cases (so small-cell
+ * suppression does not grey out aggregates); sparse and zero cells are
+ * intentional. The hash seed is fixed and no global RNG state is used.
  *
  * Locations come from real seeded unit coordinates; no patient coordinates
  * are fabricated. The map endpoints remain aggregate-only.
  *
- * This seeder is disabled in production and idempotent. Stable synthetic keys
- * ensure repeated runs do not duplicate rows or update real patient records.
+ * This seeder is disabled in production and idempotent: every run converges
+ * only the reserved synthetic namespace (kod_melli prefix 999901) to the
+ * deterministic plan, deleting stale synthetic rows inside the transaction
+ * while leaving manual/real records and staff identities untouched.
  */
 class DemoDiseaseDataSeeder extends Seeder
 {
@@ -48,11 +52,23 @@ class DemoDiseaseDataSeeder extends Seeder
     /** Number of geocoded base units selected from each region. */
     public const UNITS_PER_REGION = 4;
 
-    /** Number of synthetic patients per unit and Jalali month. */
-    public const PATIENTS_PER_UNIT_MONTH = 5;
-
     /** Number of Jalali months covered by the disease-map demo data. */
     public const MONTH_WINDOW = 10;
+
+    /** Fixed deterministic seed for the synthetic distribution (#2444). */
+    public const DISTRIBUTION_SEED = 2444;
+
+    /** Small-cell threshold: positive demo cells are always at least this (#2444). */
+    public const MIN_CELL = 5;
+
+    /** Upper bound for a single unit/month/disease demo cell (#2444). */
+    public const MAX_CELL = 60;
+
+    /** Reserved synthetic patient namespace capacity (prefix + four digits). */
+    public const PATIENT_NAMESPACE_CAPACITY = 9999;
+
+    /** Raw cell-count scale before spatial/temporal weighting. */
+    private const CELL_SCALE = 12.0;
 
     public static function isAllowed(): bool
     {
@@ -120,42 +136,94 @@ class DemoDiseaseDataSeeder extends Seeder
         }
 
         $months = $this->mapMonths();
+        $plan = $this->buildPlan($units, $diseases, $months);
 
-        DB::transaction(function () use ($diseases, $units, $months): void {
+        DB::transaction(function () use ($diseases, $units, $months, $plan): void {
             $staffByUnit = $this->seedUnitUsers($units);
+
+            // Converge only our reserved synthetic namespace: stale uniform
+            // demo rows are replaced, while manual/real records and staff
+            // identities are never deleted.
+            $this->deleteSyntheticPatients();
+
             $now = now()->toDateTimeString();
             $patientIndex = 0;
             $patientRows = [];
-            $patientPlans = [];
+            $casePlans = [];
+            $diseaseCount = $diseases->count();
 
-            foreach ($units as $unit) {
-                $unitId = (int) $unit->getKey();
+            foreach ($plan as $entry) {
+                $unitId = (int) $entry['unit_id'];
+                $monthIndex = (int) $entry['month_index'];
+                $poolSize = (int) $entry['pool_size'];
 
-                foreach ($months as $month) {
-                    for ($slot = 0; $slot < self::PATIENTS_PER_UNIT_MONTH; $slot++) {
-                        $patientIndex++;
-                        $nationalCode = self::RESERVED_N_CODE_PREFIX
-                            .str_pad((string) $patientIndex, 4, '0', STR_PAD_LEFT);
-                        $dayOffset = min(
-                            $month['available_days'] - 1,
-                            intdiv($slot * $month['available_days'], self::PATIENTS_PER_UNIT_MONTH)
+                if ($poolSize <= 0) {
+                    continue;
+                }
+
+                $month = $months[$monthIndex];
+                $pool = [];
+
+                for ($slot = 0; $slot < $poolSize; $slot++) {
+                    $patientIndex++;
+
+                    if ($patientIndex > self::PATIENT_NAMESPACE_CAPACITY) {
+                        throw new RuntimeException(
+                            'DemoDiseaseDataSeeder exceeded its reserved patient namespace capacity.'
                         );
+                    }
 
-                        $patientPlans[] = [
-                            'kod_melli' => $nationalCode,
+                    $nationalCode = self::RESERVED_N_CODE_PREFIX
+                        .str_pad((string) $patientIndex, 4, '0', STR_PAD_LEFT);
+                    $dayOffset = min(
+                        $month['available_days'] - 1,
+                        intdiv($slot * $month['available_days'], max(1, $poolSize))
+                    );
+
+                    $pool[$slot] = [
+                        'kod_melli' => $nationalCode,
+                        'patient_index' => $patientIndex,
+                        'diagnosed_at' => $month['start']->copy()->addDays($dayOffset)->toDateString(),
+                    ];
+                    $patientRows[] = [
+                        'kod_melli' => $nationalCode,
+                        'first_name' => 'بیمار نمونه',
+                        'last_name' => 'نقشه '.str_pad((string) $patientIndex, 4, '0', STR_PAD_LEFT),
+                        'birth_date' => Carbon::create(1960, 1, 1)
+                            ->addDays((($patientIndex - 1) * 137) % 16000)
+                            ->toDateString(),
+                        'gender' => $patientIndex % 2 === 0 ? 'female' : 'male',
+                        'created_at' => $now,
+                        'updated_at' => $now,
+                    ];
+                }
+
+                foreach ($diseases as $diseaseIndex => $disease) {
+                    $diseaseId = (int) $disease->getKey();
+                    $count = (int) ($entry['counts'][$diseaseId] ?? 0);
+
+                    if ($count <= 0) {
+                        continue;
+                    }
+
+                    // Rotate each disease's subset through the shared patient
+                    // pool so diseases are not nested copies of one another.
+                    $offset = $this->hashInt("assign:{$diseaseId}:{$unitId}:{$monthIndex}", $poolSize);
+
+                    for ($assigned = 0; $assigned < $count; $assigned++) {
+                        $slot = ($offset + $assigned) % $poolSize;
+                        $patient = $pool[$slot];
+                        $seed = ($patient['patient_index'] * $diseaseCount) + $diseaseIndex;
+
+                        $casePlans[] = [
+                            'kod_melli' => $patient['kod_melli'],
+                            'disease_id' => $diseaseId,
                             'unit_id' => $unitId,
+                            'subject_unit_id' => $unitId,
                             'recorded_by_user_id' => $staffByUnit[$unitId],
-                            'patient_index' => $patientIndex,
-                            'diagnosed_at' => $month['start']->copy()->addDays($dayOffset)->toDateString(),
-                        ];
-                        $patientRows[] = [
-                            'kod_melli' => $nationalCode,
-                            'first_name' => 'بیمار نمونه',
-                            'last_name' => 'نقشه '.str_pad((string) $patientIndex, 4, '0', STR_PAD_LEFT),
-                            'birth_date' => Carbon::create(1960, 1, 1)
-                                ->addDays((($patientIndex - 1) * 137) % 16000)
-                                ->toDateString(),
-                            'gender' => $patientIndex % 2 === 0 ? 'female' : 'male',
+                            'diagnosed_at' => $patient['diagnosed_at'],
+                            'recorded_at' => $patient['diagnosed_at'],
+                            'fields' => json_encode($this->fieldsFor($disease, $seed)),
                             'created_at' => $now,
                             'updated_at' => $now,
                         ];
@@ -164,73 +232,34 @@ class DemoDiseaseDataSeeder extends Seeder
             }
 
             // Batch the inserts so a dense demo dataset does not pay one
-            // SELECT+INSERT round trip per synthetic patient/case. existing
-            // rows are skipped (never updated) to preserve idempotency and
-            // leave manual records untouched.
-            $nationalCodes = array_column($patientRows, 'kod_melli');
-            $existingCodes = Patient::query()
-                ->whereIn('kod_melli', $nationalCodes)
-                ->pluck('id', 'kod_melli')
-                ->all();
-            $newPatients = array_values(array_filter(
-                $patientRows,
-                static fn (array $row): bool => ! isset($existingCodes[$row['kod_melli']])
-            ));
-
-            foreach (array_chunk($newPatients, 500) as $chunk) {
+            // SELECT+INSERT round trip per synthetic patient/case.
+            foreach (array_chunk($patientRows, 500) as $chunk) {
                 DB::table('patients')->insertOrIgnore($chunk);
             }
 
+            $nationalCodes = array_column($patientRows, 'kod_melli');
             $patientIds = Patient::query()
                 ->whereIn('kod_melli', $nationalCodes)
                 ->pluck('id', 'kod_melli')
                 ->map(static fn ($id): int => (int) $id)
                 ->all();
 
-            $existingCases = [];
-
-            foreach (array_chunk(array_values($patientIds), 1000) as $chunk) {
-                DB::table('disease_cases')
-                    ->whereIn('patient_id', $chunk)
-                    ->get(['patient_id', 'disease_id'])
-                    ->each(static function ($row) use (&$existingCases): void {
-                        $existingCases[$row->patient_id.':'.$row->disease_id] = true;
-                    });
-            }
-
-            $diseaseCount = $diseases->count();
             $caseBatch = [];
 
-            foreach ($patientPlans as $plan) {
-                $patientId = $patientIds[$plan['kod_melli']] ?? null;
+            foreach ($casePlans as $casePlan) {
+                $patientId = $patientIds[$casePlan['kod_melli']] ?? null;
 
                 if ($patientId === null) {
                     continue;
                 }
 
-                foreach ($diseases as $diseaseIndex => $disease) {
-                    if (isset($existingCases[$patientId.':'.$disease->id])) {
-                        continue;
-                    }
+                unset($casePlan['kod_melli']);
+                $casePlan['patient_id'] = $patientId;
+                $caseBatch[] = $casePlan;
 
-                    $seed = ($plan['patient_index'] * $diseaseCount) + $diseaseIndex;
-                    $caseBatch[] = [
-                        'patient_id' => $patientId,
-                        'disease_id' => $disease->id,
-                        'unit_id' => $plan['unit_id'],
-                        'subject_unit_id' => $plan['unit_id'],
-                        'recorded_by_user_id' => $plan['recorded_by_user_id'],
-                        'diagnosed_at' => $plan['diagnosed_at'],
-                        'recorded_at' => $plan['diagnosed_at'],
-                        'fields' => json_encode($this->fieldsFor($disease, $seed)),
-                        'created_at' => $now,
-                        'updated_at' => $now,
-                    ];
-
-                    if (count($caseBatch) >= 500) {
-                        DB::table('disease_cases')->insertOrIgnore($caseBatch);
-                        $caseBatch = [];
-                    }
+                if (count($caseBatch) >= 500) {
+                    DB::table('disease_cases')->insertOrIgnore($caseBatch);
+                    $caseBatch = [];
                 }
             }
 
@@ -302,6 +331,223 @@ class DemoDiseaseDataSeeder extends Seeder
         }
 
         return $usersByUnit;
+    }
+
+    /**
+     * Build the deterministic unit/month/disease count plan and clamp it to
+     * the reserved patient namespace capacity.
+     *
+     * @param  Collection<int, Unit>  $units
+     * @param  Collection<int, Disease>  $diseases
+     * @param  list<array{start: Carbon, available_days: int}>  $months
+     * @return list<array{unit_id: int, month_index: int, counts: array<int, int>, pool_size: int}>
+     */
+    private function buildPlan(Collection $units, Collection $diseases, array $months): array
+    {
+        $plan = [];
+
+        foreach ($units as $unit) {
+            $unitId = (int) $unit->getKey();
+
+            foreach (array_keys($months) as $monthIndex) {
+                $counts = [];
+
+                foreach ($diseases as $diseaseIndex => $disease) {
+                    $counts[(int) $disease->getKey()] = $this->cellCount(
+                        $disease,
+                        (int) $diseaseIndex,
+                        $unit,
+                        (int) $monthIndex
+                    );
+                }
+
+                $plan[] = [
+                    'unit_id' => $unitId,
+                    'month_index' => (int) $monthIndex,
+                    'counts' => $counts,
+                    'pool_size' => $counts === [] ? 0 : max($counts),
+                ];
+            }
+        }
+
+        return $this->scalePlanToCapacity($plan);
+    }
+
+    /**
+     * Deterministic cell count for one unit/month/disease cell (#2444):
+     * hash-driven spatial clusters (hotspot/medium/sparse/zero zones), a
+     * per-disease base intensity, spatial pattern and temporal wave.
+     */
+    private function cellCount(Disease $disease, int $diseaseIndex, Unit $unit, int $monthIndex): int
+    {
+        $diseaseId = (int) $disease->getKey();
+        $unitId = (int) $unit->getKey();
+        $regionId = (int) $unit->region_id;
+
+        $regionRoll = $this->hashFraction("region-zone:{$diseaseId}:{$regionId}");
+        $regionFactor = match (true) {
+            $regionRoll < 0.22 => 1.45,
+            $regionRoll < 0.57 => 1.0,
+            $regionRoll < 0.82 => 0.62,
+            default => 0.22,
+        };
+
+        $unitFactor = 0.55 + 0.95 * $this->hashFraction("unit-factor:{$diseaseId}:{$unitId}");
+        $cellJitter = 0.78 + 0.44 * $this->hashFraction("cell-jitter:{$diseaseId}:{$unitId}:{$monthIndex}");
+        $diseaseBase = 0.70 + 0.18 * ($diseaseIndex % 5) + 0.12 * $this->hashFraction("disease-base:{$diseaseId}");
+
+        $peakMonth = ($diseaseIndex * 2 + $this->hashInt("disease-phase:{$diseaseId}", 2)) % self::MONTH_WINDOW;
+        $sigma = 1.7 + 1.3 * $this->hashFraction("disease-sigma:{$diseaseId}");
+        $trend = ($this->hashFraction("disease-trend:{$diseaseId}") - 0.5) * 0.36;
+
+        $distance = $monthIndex - $peakMonth;
+        $wave = 0.55 + 0.85 * exp(-($distance * $distance) / (2 * $sigma * $sigma));
+        $midpoint = (self::MONTH_WINDOW - 1) / 2;
+        $trendTerm = $trend * (($monthIndex - $midpoint) / $midpoint);
+        $wave = max(0.25, $wave + $trendTerm);
+
+        $raw = self::CELL_SCALE
+            * $diseaseBase
+            * $regionFactor
+            * $unitFactor
+            * $wave
+            * $cellJitter;
+
+        if ($raw < self::MIN_CELL) {
+            return 0;
+        }
+
+        return max(self::MIN_CELL, min(self::MAX_CELL, (int) round($raw)));
+    }
+
+    /**
+     * Scale the plan down deterministically when the patient pool would
+     * exceed the reserved four-digit namespace instead of overflowing codes.
+     *
+     * @param  list<array{unit_id: int, month_index: int, counts: array<int, int>, pool_size: int}>  $plan
+     * @return list<array{unit_id: int, month_index: int, counts: array<int, int>, pool_size: int}>
+     */
+    private function scalePlanToCapacity(array $plan): array
+    {
+        $capacity = self::PATIENT_NAMESPACE_CAPACITY;
+        $needed = $this->planPoolSize($plan);
+
+        if ($needed <= $capacity) {
+            return $plan;
+        }
+
+        $factor = $capacity / $needed;
+
+        for ($attempt = 0; $attempt < 12; $attempt++) {
+            foreach ($plan as &$entry) {
+                foreach ($entry['counts'] as $diseaseId => $count) {
+                    if ($count <= 0) {
+                        continue;
+                    }
+
+                    $scaled = (int) floor($count * $factor);
+                    $entry['counts'][$diseaseId] = max(self::MIN_CELL, min(self::MAX_CELL, $scaled));
+                }
+
+                $entry['pool_size'] = $entry['counts'] === [] ? 0 : max($entry['counts']);
+            }
+            unset($entry);
+
+            $needed = $this->planPoolSize($plan);
+
+            if ($needed <= $capacity) {
+                return $plan;
+            }
+
+            $factor = $capacity / $needed;
+        }
+
+        // Deterministic last resort when every active cell is already at
+        // MIN_CELL: keep only as many active unit-months as the namespace holds.
+        foreach ($plan as &$entry) {
+            foreach ($entry['counts'] as $diseaseId => $count) {
+                if ($count > 0) {
+                    $entry['counts'][$diseaseId] = self::MIN_CELL;
+                }
+            }
+
+            $entry['pool_size'] = $entry['counts'] === [] ? 0 : max($entry['counts']);
+        }
+        unset($entry);
+
+        $maxActiveRows = intdiv($capacity, self::MIN_CELL);
+        $activeRows = 0;
+
+        foreach ($plan as &$entry) {
+            if ($entry['pool_size'] <= 0) {
+                continue;
+            }
+
+            $activeRows++;
+
+            if ($activeRows > $maxActiveRows) {
+                foreach ($entry['counts'] as $diseaseId => $count) {
+                    $entry['counts'][$diseaseId] = 0;
+                }
+
+                $entry['pool_size'] = 0;
+            }
+        }
+        unset($entry);
+
+        return $plan;
+    }
+
+    /**
+     * @param  list<array{unit_id: int, month_index: int, counts: array<int, int>, pool_size: int}>  $plan
+     */
+    private function planPoolSize(array $plan): int
+    {
+        $total = 0;
+
+        foreach ($plan as $entry) {
+            $total += (int) $entry['pool_size'];
+        }
+
+        return $total;
+    }
+
+    /**
+     * Remove only reserved-namespace synthetic patients (and their cases).
+     * Manual/real patients and other records are untouched.
+     */
+    private function deleteSyntheticPatients(): void
+    {
+        $prefix = self::RESERVED_N_CODE_PREFIX.'%';
+        $patientIds = DB::table('patients')
+            ->where('kod_melli', 'like', $prefix)
+            ->pluck('id')
+            ->all();
+
+        foreach (array_chunk($patientIds, 1000) as $chunk) {
+            DB::table('disease_cases')->whereIn('patient_id', $chunk)->delete();
+        }
+
+        DB::table('patients')->where('kod_melli', 'like', $prefix)->delete();
+    }
+
+    /**
+     * Stable hash-based pseudo-random fraction in [0, 1). No global RNG state.
+     */
+    private function hashFraction(string $key): float
+    {
+        $hash = hash('sha256', self::DISTRIBUTION_SEED.':'.$key);
+
+        return hexdec(substr($hash, 0, 8)) / 4294967296.0;
+    }
+
+    private function hashInt(string $key, int $modulo): int
+    {
+        if ($modulo <= 1) {
+            return 0;
+        }
+
+        return (int) floor($this->hashFraction($key) * $modulo);
     }
 
     /**

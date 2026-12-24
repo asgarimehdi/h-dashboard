@@ -182,6 +182,8 @@ export function registerMapDashboard(Alpine) {
       canvas.className = 'disease-heat-surface';
       canvas.dataset.heatLevel = level;
       canvas.dataset.heatPoints = '0';
+      canvas.dataset.heatWeightTotal = '0';
+      canvas.dataset.heatMaxWeight = '0';
       canvas.setAttribute('aria-hidden', 'true');
       canvas.style.position = 'absolute';
       canvas.style.left = '0';
@@ -590,8 +592,70 @@ export function registerMapDashboard(Alpine) {
         return 'نرخ در هر ۱۰٬۰۰۰ نفر — تراکم گزارش‌شده در مرکز مناطق، نه گسترش واقعی بیماری';
       },
 
-      onDiseaseChange() {
+      /**
+       * Read a select's current value straight from the DOM. Alpine may run a
+       * `@change` handler before an `x-model` directive has flushed its update
+       * (#2444), so handlers must not trust stale reactive state alone.
+       * @param {string} id
+       * @returns {string | null}
+       */
+      selectValue(id) {
+        const element = document.getElementById(id);
+
+        if (!element || !('value' in element)) return null;
+
+        return String(/** @type {HTMLSelectElement} */ (element).value);
+      },
+
+      /**
+       * Empty disease selection: remove every trace of the previous payload
+       * (layer, heat surfaces, legend, extras and stats) instead of leaving a
+       * stale map behind. Discards in-flight responses by bumping request ids.
+       */
+      clearDiseaseLayer() {
+        clearTimeout(heatRedrawTimer);
+        heatRedrawTimer = null;
+        heatGridCache.clear();
+        lastHeatPayload = null;
+
+        this.diseaseRequestId += 1;
+        this.diseaseStatsRequestId += 1;
+
+        layerGroups.diseaseRegions?.clearLayers();
+        layerGroups.diseaseUnits?.clearLayers();
+
+        this.clearHeatSurface('region');
+        this.clearHeatSurface('unit');
+
+        this.diseaseLevel = null;
+        this.diseaseLegend = [];
+        this.diseaseBreaks = [];
+        this.diseaseError = '';
+        this.diseaseLoading = false;
+        this.diseaseLastKey = '';
         this.diseaseTopAreas = [];
+        this.diseaseUnmappedLabel = '';
+        this.diseaseStatsLoading = false;
+        this.diseaseStatsError = '';
+        this.diseaseStatsKey = '';
+        this.diseaseStats = { cases: 0, population: null, rate: null, suppressed: false };
+      },
+
+      onDiseaseChange() {
+        const value = this.selectValue('disease-select');
+
+        if (value !== null) {
+          this.disease.id = value === '' ? null : Number(value);
+        }
+
+        this.diseaseTopAreas = [];
+
+        if (!this.disease.id) {
+          this.clearDiseaseLayer();
+
+          return;
+        }
+
         this.loadDiseaseLayer(true);
         this.loadDiseaseStats(true);
       },
@@ -602,6 +666,12 @@ export function registerMapDashboard(Alpine) {
       },
 
       onDiseasePeriodChange() {
+        const fromValue = this.selectValue('disease_month_from');
+        const toValue = this.selectValue('disease_month_to');
+
+        if (fromValue !== null) this.diseaseMonthFrom = fromValue;
+        if (toValue !== null) this.diseaseMonthTo = toValue;
+
         if (!this.diseaseMonthFrom || !this.diseaseMonthTo) return;
 
         if (this.diseaseMonthFrom > this.diseaseMonthTo) {
@@ -621,6 +691,10 @@ export function registerMapDashboard(Alpine) {
       },
 
       onScopeChange() {
+        const value = this.selectValue('disease-scope');
+
+        if (value !== null) this.scopeUnitId = value;
+
         this.diseaseTopAreas = [];
         this.loadDiseaseLayer(true);
         this.loadDiseaseStats(true);
@@ -753,6 +827,8 @@ export function registerMapDashboard(Alpine) {
         }
 
         canvas.dataset.heatPoints = '0';
+        canvas.dataset.heatWeightTotal = '0';
+        canvas.dataset.heatMaxWeight = '0';
       },
 
       /**
@@ -822,6 +898,8 @@ export function registerMapDashboard(Alpine) {
         fieldCtx.globalCompositeOperation = 'lighter';
 
         let drawn = 0;
+        let weightTotal = 0;
+        let maxWeight = 0;
 
         for (const point of points) {
           const projected = map.latLngToContainerPoint([point.lat, point.lng]);
@@ -873,6 +951,11 @@ export function registerMapDashboard(Alpine) {
             drawBlob();
           }
 
+          const weight = Number.isFinite(point.weight) ? point.weight : 0;
+
+          weightTotal += weight;
+          if (weight > maxWeight) maxWeight = weight;
+
           drawn += 1;
         }
 
@@ -906,6 +989,8 @@ export function registerMapDashboard(Alpine) {
         ctx.putImageData(output, 0, 0);
 
         canvas.dataset.heatPoints = String(drawn);
+        canvas.dataset.heatWeightTotal = String(Math.round(weightTotal * 1000) / 1000);
+        canvas.dataset.heatMaxWeight = String(Math.round(maxWeight * 1000) / 1000);
         canvas.dataset.heatZoom = String(zoom);
         canvas.dataset.heatZoomBucket = String(bucket);
         canvas.dataset.heatRadius = String(Math.round(config.radius * 100) / 100);
