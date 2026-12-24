@@ -1074,8 +1074,10 @@ enforced by a DB CHECK.
 
 #### `disease_cases` — recorded disease cases
 
-Recorded cases. `unit_id` is the registering unit, `subject_unit_id` is the patient's unit. All four
-FKs are plain NO ACTION / RESTRICT — health data is never cascaded away.
+Recorded cases. `unit_id` is the registering unit, `subject_unit_id` is the patient's unit, and
+`recorded_by_user_id` is the staff account that recorded the case. Four FKs are plain NO ACTION /
+RESTRICT — health data is never cascaded away — while `recorded_by_user_id` is nullable and SET
+NULL on user deletion so removing a staff account keeps its cases.
 
 | Column | Type | Null | Default | Key |
 |---|---|---|---|---|
@@ -1084,6 +1086,7 @@ FKs are plain NO ACTION / RESTRICT — health data is never cascaded away.
 | `disease_id` | bigint | no | — | FK → `diseases.id`, U |
 | `unit_id` | bigint | no | — | FK → `units.id` |
 | `subject_unit_id` | bigint | no | — | FK → `units.id` |
+| `recorded_by_user_id` | bigint | yes | — | FK → `users.id` |
 | `diagnosed_at` | date | no | — | U |
 | `recorded_at` | date | no | — |  |
 | `fields` | jsonb | no | `'{}'` |  |
@@ -1093,6 +1096,7 @@ FKs are plain NO ACTION / RESTRICT — health data is never cascaded away.
 - **Primary key:** (`id`)
 - **Foreign key:** `disease_id` → `diseases.id` — ON DELETE NO ACTION
 - **Foreign key:** `patient_id` → `patients.id` — ON DELETE NO ACTION
+- **Foreign key:** `recorded_by_user_id` → `users.id` — ON DELETE SET NULL
 - **Foreign key:** `subject_unit_id` → `units.id` — ON DELETE NO ACTION
 - **Foreign key:** `unit_id` → `units.id` — ON DELETE NO ACTION
 - **Unique:** (`patient_id`, `disease_id`, `diagnosed_at`)
@@ -1108,8 +1112,9 @@ FKs are plain NO ACTION / RESTRICT — health data is never cascaded away.
 > - `recorded_at` is NOT NULL and has **no database default**; "today" is application behaviour.
 > - Unique `(patient_id, disease_id, diagnosed_at)` — one case of a disease per patient per diagnosis
 >   day.
-> - All four FKs are plain NO ACTION (`disease_cases_*_foreign`): patients, diseases and units with
->   cases cannot be deleted.
+> - The patient/disease/unit FKs are plain NO ACTION (`disease_cases_*_foreign`): patients, diseases
+>   and units with cases cannot be deleted. `recorded_by_user_id` is nullable and ON DELETE SET NULL
+>   (`disease_cases_recorded_by_user_id_foreign`), so deleting a staff user keeps the case.
 
 ### 4.6 Notifications, audit and operations
 
