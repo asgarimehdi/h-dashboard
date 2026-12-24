@@ -33,6 +33,12 @@ class DemoDiseaseDataSeeder extends Seeder
     /** Reserved synthetic national-code namespace (10 digits total). */
     public const RESERVED_N_CODE_PREFIX = '999901';
 
+    /** Unit type IDs from UnitTypeSeeder: health bases (attached and non-attached). */
+    public const HEALTH_BASE_TYPE_IDS = [8, 10];
+
+    /** Unit type ID from UnitTypeSeeder: health house. */
+    public const HEALTH_HOUSE_TYPE_ID = 9;
+
     /** Number of geocoded base units selected from each region. */
     public const UNITS_PER_REGION = 4;
 
@@ -66,7 +72,10 @@ class DemoDiseaseDataSeeder extends Seeder
         // Sample a few real, geocoded base units from every region. Container
         // units, inactive units and units without coordinates are excluded.
         $units = Unit::query()
-            ->whereIn('unit_type_id', BaseUnitTypes::IDS)
+            ->whereIn('unit_type_id', [
+                ...self::HEALTH_BASE_TYPE_IDS,
+                self::HEALTH_HOUSE_TYPE_ID,
+            ])
             ->where('is_active', true)
             ->whereNotNull('lat')
             ->whereNotNull('lng')
@@ -74,7 +83,30 @@ class DemoDiseaseDataSeeder extends Seeder
             ->orderBy('id')
             ->get()
             ->groupBy('region_id')
-            ->flatMap(fn (Collection $regionUnits) => $regionUnits->take(self::UNITS_PER_REGION))
+            ->flatMap(function (Collection $regionUnits) {
+                // Prefer an even mix in each region: two health houses and
+                // two health bases (attached/non-attached). If one category
+                // is scarce, fill remaining slots from the other category.
+                $houses = $regionUnits
+                    ->where('unit_type_id', self::HEALTH_HOUSE_TYPE_ID)
+                    ->take(intdiv(self::UNITS_PER_REGION, 2));
+                $healthBases = $regionUnits
+                    ->whereIn('unit_type_id', self::HEALTH_BASE_TYPE_IDS)
+                    ->take(intdiv(self::UNITS_PER_REGION, 2));
+                $selected = $houses->concat($healthBases);
+                $remaining = self::UNITS_PER_REGION - $selected->count();
+
+                if ($remaining > 0) {
+                    $selectedIds = $selected->modelKeys();
+                    $selected = $selected->concat(
+                        $regionUnits
+                            ->reject(fn (Unit $unit) => in_array($unit->getKey(), $selectedIds, true))
+                            ->take($remaining)
+                    );
+                }
+
+                return $selected;
+            })
             ->values();
 
         if ($diseases->isEmpty() || $units->isEmpty()) {
