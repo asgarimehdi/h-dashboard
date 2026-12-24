@@ -77,16 +77,43 @@ class DemoDiseaseDataSeederTest extends TestCase
             ->all();
     }
 
-    public function test_it_creates_120_synthetic_patients_and_180_valid_cases(): void
+    /**
+     * Same deterministic regional sample selected by DemoDiseaseDataSeeder.
+     *
+     * @return list<int>
+     */
+    private function demoUnitIds(): array
+    {
+        return Unit::query()
+            ->whereIn('unit_type_id', BaseUnitTypes::IDS)
+            ->where('is_active', true)
+            ->whereNotNull('lat')
+            ->whereNotNull('lng')
+            ->whereNotNull('region_id')
+            ->orderBy('id')
+            ->get()
+            ->groupBy('region_id')
+            ->flatMap(fn ($regionUnits) => $regionUnits->take(DemoDiseaseDataSeeder::UNITS_PER_REGION))
+            ->pluck('id')
+            ->map(fn ($id): int => (int) $id)
+            ->all();
+    }
+
+    public function test_it_creates_dense_synthetic_cases_for_each_unit_disease_and_jalali_month(): void
     {
         $this->seed(DemoDiseaseDataSeeder::class);
 
-        $this->assertSame(120, Patient::query()->count());
-        $this->assertSame(180, DiseaseCase::query()->count());
+        $expectedPatients = count($this->demoUnitIds())
+            * DemoDiseaseDataSeeder::MONTH_WINDOW
+            * DemoDiseaseDataSeeder::PATIENTS_PER_UNIT_MONTH;
+        $expectedCases = $expectedPatients * Disease::query()->where('is_active', true)->count();
+
+        $this->assertSame($expectedPatients, Patient::query()->count());
+        $this->assertSame($expectedCases, DiseaseCase::query()->count());
 
         $patients = Patient::query()->get();
         $this->assertSame(
-            120,
+            $expectedPatients,
             $patients->pluck('kod_melli')->unique()->count(),
             'شناسه ملی بیماران نمونه باید یکتا باشد.'
         );
@@ -189,8 +216,13 @@ class DemoDiseaseDataSeederTest extends TestCase
 
         $this->seed(DemoDiseaseDataSeeder::class);
 
-        $this->assertSame(121, Patient::query()->count());
-        $this->assertSame(181, DiseaseCase::query()->count());
+        $expectedPatients = count($this->demoUnitIds())
+            * DemoDiseaseDataSeeder::MONTH_WINDOW
+            * DemoDiseaseDataSeeder::PATIENTS_PER_UNIT_MONTH;
+        $expectedCases = $expectedPatients * Disease::query()->where('is_active', true)->count();
+
+        $this->assertSame($expectedPatients + 1, Patient::query()->count());
+        $this->assertSame($expectedCases + 1, DiseaseCase::query()->count());
 
         $caseIdsBefore = DiseaseCase::query()->orderBy('id')->pluck('id')->all();
 
@@ -203,8 +235,8 @@ class DemoDiseaseDataSeederTest extends TestCase
             Carbon::setTestNow();
         }
 
-        $this->assertSame(121, Patient::query()->count());
-        $this->assertSame(181, DiseaseCase::query()->count());
+        $this->assertSame($expectedPatients + 1, Patient::query()->count());
+        $this->assertSame($expectedCases + 1, DiseaseCase::query()->count());
         $this->assertSame($caseIdsBefore, DiseaseCase::query()->orderBy('id')->pluck('id')->all());
 
         $this->assertEquals($manualPatientBefore, (array) DB::table('patients')->where('id', $manualPatient->id)->first());
