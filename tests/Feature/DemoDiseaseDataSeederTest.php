@@ -9,6 +9,7 @@ use App\Models\Unit;
 use App\Models\User;
 use App\Services\Disease\DiseaseFieldValidator;
 use App\Services\Disease\DiseaseMapService;
+use App\Support\BaseUnitTypes;
 use Database\Seeders\BoundarySeeder;
 use Database\Seeders\DemoDiseaseDataSeeder;
 use Database\Seeders\DiseaseSeeder;
