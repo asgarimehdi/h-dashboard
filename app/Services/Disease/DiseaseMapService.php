@@ -107,15 +107,20 @@ final class DiseaseMapService
         $units = $this->baseUnitQuery($accessibleIds, $bbox)
             ->get(['id', 'name', 'lat', 'lng']);
 
-        $counts = $this->aggregation->unitCaseCounts($diseaseId, $accessibleIds, $from, $to);
+        $summary = $this->aggregation->unitCellSummary($diseaseId, $accessibleIds, $from, $to);
+        $counts = $summary['counts'];
+        $smallUnitIds = $summary['smallUnitIds'];
 
         $features = [];
         $placedCases = 0;
+        $placedUnitIds = [];
 
         foreach ($units as $unit) {
-            $cases = $counts[(int) $unit->id] ?? 0;
+            $unitId = (int) $unit->id;
+            $cases = $counts[$unitId] ?? 0;
             $placedCases += $cases;
-            $suppression = $this->aggregation->suppress($cases);
+            $placedUnitIds[$unitId] = true;
+            $suppressed = $this->aggregation->isSuppressed($cases) || isset($smallUnitIds[$unitId]);
 
             $features[] = [
                 'type' => 'Feature',
@@ -126,17 +131,28 @@ final class DiseaseMapService
                 ],
                 'properties' => [
                     'level' => 'unit',
-                    'unit_id' => (int) $unit->id,
+                    'unit_id' => $unitId,
                     'name' => $unit->name,
-                    'cases' => $suppression['cases'],
-                    'suppressed' => $suppression['suppressed'],
+                    'cases' => $suppressed ? null : $cases,
+                    'suppressed' => $suppressed,
                 ],
             ];
+        }
+
+        $hasSmallUnmappedUnit = false;
+
+        foreach (array_keys($smallUnitIds) as $unitId) {
+            if (! isset($placedUnitIds[$unitId])) {
+                $hasSmallUnmappedUnit = true;
+
+                break;
+            }
         }
 
         $unmappedSuppression = $this->aggregation->suppress(
             max(0, array_sum($counts) - $placedCases)
         );
+        $unmappedSuppressed = $unmappedSuppression['suppressed'] || $hasSmallUnmappedUnit;
 
         return [
             'features' => $features,
@@ -146,8 +162,8 @@ final class DiseaseMapService
                 'classes' => 0,
                 'breaks' => [],
                 'fallback_provinces' => 0,
-                'unmapped_cases' => $unmappedSuppression['cases'],
-                'unmapped_suppressed' => $unmappedSuppression['suppressed'],
+                'unmapped_cases' => $unmappedSuppressed ? null : $unmappedSuppression['cases'],
+                'unmapped_suppressed' => $unmappedSuppressed,
             ],
         ];
     }
@@ -173,11 +189,27 @@ final class DiseaseMapService
     ): array {
         $counts = $this->aggregation->regionCaseCounts($diseaseId, $accessibleIds, $from, $to);
         $populations = $this->aggregation->regionPopulations($accessibleIds);
+        $smallUnitIds = $this->aggregation->unitCellSummary($diseaseId, $accessibleIds, $from, $to)['smallUnitIds'];
+        $smallUnitRegions = $smallUnitIds === []
+            ? []
+            : DB::table('units')
+                ->whereIn('id', array_keys($smallUnitIds))
+                ->pluck('region_id', 'id')
+                ->all();
+        $smallRegionIds = [];
+
+        foreach ($smallUnitRegions as $regionId) {
+            if ($regionId !== null) {
+                $smallRegionIds[(int) $regionId] = true;
+            }
+        }
 
         $provinces = [];
         $countiesByProvince = [];
         $scopedCountyCounts = [];
         $boundaryIds = [];
+        $regionParents = [];
+        $placedRegionIds = [];
 
         $unitRegions = DB::table('units')
             ->select('region_id')
@@ -204,6 +236,9 @@ final class DiseaseMapService
             ]);
 
         foreach ($regions as $region) {
+            $regionId = (int) $region->id;
+            $regionParents[$regionId] = $region->parent_id === null ? null : (int) $region->parent_id;
+
             if ($region->boundary_id !== null) {
                 $boundaryIds[(int) $region->boundary_id] = true;
             }
@@ -213,6 +248,16 @@ final class DiseaseMapService
             } else {
                 $countiesByProvince[(int) $region->parent_id][] = $region;
                 $scopedCountyCounts[(int) $region->parent_id] = ($scopedCountyCounts[(int) $region->parent_id] ?? 0) + 1;
+            }
+        }
+
+        // A small unit's province aggregate contains it too when the unit sits
+        // in a county below that province.
+        foreach (array_keys($smallRegionIds) as $regionId) {
+            $parentId = $regionParents[$regionId] ?? null;
+
+            if ($parentId !== null) {
+                $smallRegionIds[$parentId] = true;
             }
         }
 
@@ -231,18 +276,21 @@ final class DiseaseMapService
 
             if ($allCountiesMapped) {
                 foreach ($counties as $county) {
-                    $cases = $counts['byRegion'][(int) $county->id] ?? 0;
+                    $countyId = (int) $county->id;
+                    $cases = $counts['byRegion'][$countyId] ?? 0;
                     $placedCases += $cases;
-                    $population = $populations[(int) $county->id] ?? null;
+                    $placedRegionIds[$countyId] = true;
+                    $population = $populations[$countyId] ?? null;
                     $suppression = $this->aggregation->suppress($cases);
+                    $suppressed = $suppression['suppressed'] || isset($smallRegionIds[$countyId]);
 
                     $plans[] = [
                         'region' => $county,
                         'level' => 'county',
-                        'cases' => $suppression['cases'],
-                        'suppressed' => $suppression['suppressed'],
+                        'cases' => $suppressed ? null : $cases,
+                        'suppressed' => $suppressed,
                         'population' => $population,
-                        'rate' => $suppression['suppressed']
+                        'rate' => $suppressed
                             ? null
                             : $this->aggregation->rate($cases, $population),
                     ];
@@ -257,13 +305,17 @@ final class DiseaseMapService
                 continue;
             }
 
-            $cases = $counts['byRegion'][(int) $province->id] ?? 0;
-            $population = $populations[(int) $province->id] ?? null;
+            $provinceId = (int) $province->id;
+            $cases = $counts['byRegion'][$provinceId] ?? 0;
+            $placedRegionIds[$provinceId] = true;
+            $population = $populations[$provinceId] ?? null;
             $hasPopulation = $population !== null;
 
             foreach ($counties as $county) {
-                $cases += $counts['byRegion'][(int) $county->id] ?? 0;
-                $countyPopulation = $populations[(int) $county->id] ?? null;
+                $countyId = (int) $county->id;
+                $cases += $counts['byRegion'][$countyId] ?? 0;
+                $placedRegionIds[$countyId] = true;
+                $countyPopulation = $populations[$countyId] ?? null;
 
                 if ($countyPopulation !== null) {
                     $population = ($population ?? 0) + $countyPopulation;
@@ -279,14 +331,15 @@ final class DiseaseMapService
 
             $provincePopulation = $hasPopulation ? $population : null;
             $suppression = $this->aggregation->suppress($cases);
+            $suppressed = $suppression['suppressed'] || isset($smallRegionIds[$provinceId]);
 
             $plans[] = [
                 'region' => $province,
                 'level' => 'province',
-                'cases' => $suppression['cases'],
-                'suppressed' => $suppression['suppressed'],
+                'cases' => $suppressed ? null : $cases,
+                'suppressed' => $suppressed,
                 'population' => $provincePopulation,
-                'rate' => $suppression['suppressed']
+                'rate' => $suppressed
                     ? null
                     : $this->aggregation->rate($cases, $provincePopulation),
             ];
@@ -338,6 +391,17 @@ final class DiseaseMapService
 
         $totalCases = array_sum($counts['byRegion']) + $counts['unmapped'];
         $unmappedSuppression = $this->aggregation->suppress(max(0, $totalCases - $placedCases));
+        $hasSmallUnmappedUnit = false;
+
+        foreach ($smallUnitRegions as $regionId) {
+            if ($regionId === null || ! isset($placedRegionIds[(int) $regionId])) {
+                $hasSmallUnmappedUnit = true;
+
+                break;
+            }
+        }
+
+        $unmappedSuppressed = $unmappedSuppression['suppressed'] || $hasSmallUnmappedUnit;
 
         return [
             'features' => $features,
@@ -347,8 +411,8 @@ final class DiseaseMapService
                 'classes' => $breaks === [] ? 0 : count($breaks) + 1,
                 'breaks' => $breaks,
                 'fallback_provinces' => $fallbackProvinces,
-                'unmapped_cases' => $unmappedSuppression['cases'],
-                'unmapped_suppressed' => $unmappedSuppression['suppressed'],
+                'unmapped_cases' => $unmappedSuppressed ? null : $unmappedSuppression['cases'],
+                'unmapped_suppressed' => $unmappedSuppressed,
             ],
         ];
     }
