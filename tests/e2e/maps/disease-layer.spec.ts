@@ -951,6 +951,22 @@ test.describe('maps — disease heat redesign and map theme (#2446)', () => {
     expect(darkMap.panelBg).not.toBe(lightMap.panelBg);
     expect(darkMap.panelColor).not.toBe(lightMap.panelColor);
     expect(darkMap.tileFilter).toContain('invert');
+
+    // Fourth combination: light app theme with manual dark map stays dark
+    // and keeps its tile inversion (our scoped rule beats the light app rule).
+    await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'light'));
+    const lightAppDarkMap = await page.evaluate(() => {
+      const panel = document.querySelector('#disease-controls')?.closest('.map-panel');
+      const layer = document.querySelector('#map-container .leaflet-layer');
+      return {
+        panelBg: panel ? getComputedStyle(panel).backgroundColor : '',
+        tileFilter: layer ? getComputedStyle(layer).filter : '',
+        mapTheme: document.querySelector('#map-container')?.getAttribute('data-map-theme'),
+      };
+    });
+    expect(lightAppDarkMap.mapTheme).toBe('dark');
+    expect(lightAppDarkMap.panelBg).toBe(darkMap.panelBg);
+    expect(lightAppDarkMap.tileFilter).toContain('invert');
   });
 
   test('warm heat canvas dataset and legend gradient bar labels are exposed', async ({ page }) => {
@@ -978,8 +994,9 @@ test.describe('maps — disease heat redesign and map theme (#2446)', () => {
 
     const barStyle = await legend.locator('span.inline-block').first().getAttribute('style');
     expect(barStyle).toContain('linear-gradient');
-    expect(barStyle).toContain('#ffffb2');
-    expect(barStyle).toContain('#6a0dad');
+    expect(barStyle).toContain('to left');
+    expect(barStyle).toContain('rgb(255, 255, 178)');
+    expect(barStyle).toContain('rgb(106, 13, 173)');
   });
 
   test('marker toggle hides and shows unit anchors without removing heat', async ({ page }) => {
@@ -1101,5 +1118,32 @@ test.describe('maps — disease heat redesign and map theme (#2446)', () => {
     await expect(page.locator('#disease-error')).toContainText('داده‌ای ثبت نشده است');
     await expect.poll(() => heatPoints(page, 'unit')).toBe(0);
     await expect(page.locator('#disease-legend')).toBeHidden();
+  });
+
+  test('payload with only suppressed or zero cells shows the empty state without heat blobs', async ({ page }) => {
+    await openStubbedMap(page, (route) =>
+      fulfillJson(route, {
+        type: 'FeatureCollection',
+        features: [
+          {
+            type: 'Feature',
+            properties: { level: 'unit', unit_id: 2, name: 'واحد سرکوب‌شده', cases: null, suppressed: true },
+            geometry: { type: 'Point', coordinates: [48.48, 36.67] },
+          },
+          {
+            type: 'Feature',
+            properties: { level: 'unit', unit_id: 3, name: 'واحد صفر', cases: 0, suppressed: false },
+            geometry: { type: 'Point', coordinates: [48.49, 36.67] },
+          },
+        ],
+        meta: UNIT_META,
+      }),
+    );
+    await waitForCatalogue(page);
+
+    await expect(page.locator('#disease-empty')).toBeVisible({ timeout: 15000 });
+    await expect.poll(() => heatPoints(page, 'unit')).toBe(0);
+    // The neutral anchors still render, but carry no heat weight.
+    await expect(page.locator('#map svg path.disease-unit-marker')).toHaveCount(2, { timeout: 15000 });
   });
 });

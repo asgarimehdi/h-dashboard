@@ -408,7 +408,7 @@ return new class extends Component
                     <span class="map-muted">موارد بدون منطقه</span>
                     <strong id="disease-unmapped" x-text="diseaseUnmappedLabel"></strong>
                 </span>
-                <details class="map-chip" x-show="diseaseTopAreas.length">
+                <details class="map-chip" x-show="diseaseTopAreas.length" open>
                     <summary class="cursor-pointer map-muted">مناطق با تراکم بالاتر</summary>
                     <ul id="disease-top-areas" class="mt-1 space-y-0.5 min-w-44">
                         <template x-for="area in diseaseTopAreas" :key="area.id">
@@ -461,7 +461,7 @@ return new class extends Component
          class="map-legend-card absolute bottom-3 left-3 md:bottom-4 md:left-4 z-10 w-64 max-w-[calc(100%-1.5rem)] rounded-box shadow-lg p-2 text-[11px] space-y-1">
         <template x-for="row in diseaseLegend" :key="row.label">
             <div>
-                <span class="flex flex-col gap-0.5 w-full" x-show="row.gradient">
+                <div class="flex flex-col gap-0.5 w-full" x-show="row.gradient">
                     <span class="inline-block w-full h-2.5 rounded-full border border-[color:var(--map-border)]"
                           :style="{ background: row.background }"></span>
                     <span class="flex justify-between text-[10px] map-muted">
@@ -471,7 +471,7 @@ return new class extends Component
                         <span>بسیار زیاد</span>
                     </span>
                     <span class="map-muted" x-text="row.label"></span>
-                </span>
+                </div>
                 <span class="flex items-center gap-1" x-show="row.swatch">
                     <span class="inline-block w-3 h-3 rounded border border-[color:var(--map-border)]"
                           :style="{ background: row.background }"></span>

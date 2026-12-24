@@ -315,8 +315,10 @@ export function registerMapDashboard(Alpine) {
         this.diseasePanelOpen = window.innerWidth >= 768;
         this.diseasePeriodText = this.monthRangeText();
         this.initMapTheme();
-        if (this.$el) {
-          this.$el.setAttribute('data-markers-visible', 'true');
+        const container = document.getElementById('map-container');
+
+        if (container) {
+          container.setAttribute('data-markers-visible', 'true');
         }
 
         window.Alpine.store('map').onReady((readyMap) => {
@@ -424,7 +426,9 @@ export function registerMapDashboard(Alpine) {
 
         this.mapTheme = resolved;
 
-        const root = /** @type {HTMLElement | null} */ (this.$el || document.getElementById('map-container'));
+        // `$el` inside click handlers can be the clicked button, so resolve the
+        // map container by id for runtime theme switches too.
+        const root = /** @type {HTMLElement | null} */ (document.getElementById('map-container') || this.$el);
 
         if (!root) return;
 
@@ -918,8 +922,10 @@ export function registerMapDashboard(Alpine) {
       setDiseaseMarkersVisible(visible) {
         this.diseaseMarkersVisible = visible;
 
-        if (this.$el) {
-          this.$el.setAttribute('data-markers-visible', visible ? 'true' : 'false');
+        const root = document.getElementById('map-container');
+
+        if (root) {
+          root.setAttribute('data-markers-visible', visible ? 'true' : 'false');
         }
 
         if (!map || !layerGroups.diseaseUnits) return;
@@ -1000,6 +1006,16 @@ export function registerMapDashboard(Alpine) {
         targetGroup.clearLayers();
         this.renderDiseaseFeatures(features, level, meta, payloadKey);
         this.diseaseLevel = level;
+        // #2446: features can exist while every cell is suppressed/exact zero;
+        // show the explicit empty state whenever no cell carries heat weight.
+        this.diseaseEmpty =
+          level === 'unit'
+            ? !features.some((feature) => {
+                const weight = unitHeatWeight(feature?.properties ?? {});
+
+                return weight !== null && weight > 0;
+              })
+            : !features.some((feature) => regionHeatClass(feature?.properties ?? {}, meta) !== null);
 
         if (!map) return;
 
