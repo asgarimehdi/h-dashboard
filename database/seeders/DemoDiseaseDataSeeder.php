@@ -6,12 +6,15 @@ use App\Models\Disease;
 use App\Models\DiseaseCase;
 use App\Models\DiseaseFieldDef;
 use App\Models\Patient;
+use App\Models\Person;
 use App\Models\Unit;
+use App\Models\User;
 use App\Support\BaseUnitTypes;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Morilog\Jalali\Jalalian;
 use RuntimeException;
 
@@ -30,8 +33,11 @@ use RuntimeException;
  */
 class DemoDiseaseDataSeeder extends Seeder
 {
-    /** Reserved synthetic national-code namespace (10 digits total). */
+    /** Reserved synthetic patient national-code namespace (10 digits total). */
     public const RESERVED_N_CODE_PREFIX = '999901';
+
+    /** Reserved synthetic staff national-code namespace (10 digits total). */
+    public const STAFF_N_CODE_PREFIX = '999902';
 
     /** Unit type IDs from UnitTypeSeeder: health bases (attached and non-attached). */
     public const HEALTH_BASE_TYPE_IDS = [8, 10];
@@ -116,6 +122,7 @@ class DemoDiseaseDataSeeder extends Seeder
         $months = $this->mapMonths();
 
         DB::transaction(function () use ($diseases, $units, $months): void {
+            $staffByUnit = $this->seedUnitUsers($units);
             $patientIndex = 0;
 
             foreach ($units as $unit) {
@@ -154,6 +161,7 @@ class DemoDiseaseDataSeeder extends Seeder
                                 [
                                     'unit_id' => $unit->id,
                                     'subject_unit_id' => $unit->id,
+                                    'recorded_by_user_id' => $staffByUnit[$unit->id],
                                     'diagnosed_at' => $diagnosedAt,
                                     'recorded_at' => $diagnosedAt,
                                     'fields' => $this->fieldsFor($disease, $seed),
@@ -164,6 +172,66 @@ class DemoDiseaseDataSeeder extends Seeder
                 }
             }
         });
+    }
+
+    /**
+     * Create one synthetic staff identity for each selected health point.
+     *
+     * The Person row is the HR identity required by the users.n_code FK;
+     * UserUnit membership and the primary unit are written through the
+     * sanctioned User model API. Passwords are random and intentionally
+     * undisclosed because these are seed-only demo identities.
+     *
+     * @param  Collection<int, Unit>  $units
+     * @return array<int, int> unit ID => user ID
+     */
+    private function seedUnitUsers(Collection $units): array
+    {
+        $referencePerson = Person::query()->orderBy('id')->first();
+
+        if (! $referencePerson) {
+            throw new RuntimeException('DemoDiseaseDataSeeder requires the reference Person rows to be seeded first.');
+        }
+
+        $usersByUnit = [];
+
+        foreach ($units as $unit) {
+            $nCode = self::STAFF_N_CODE_PREFIX.str_pad((string) $unit->getKey(), 4, '0', STR_PAD_LEFT);
+
+            $person = Person::query()->firstOrCreate(
+                ['n_code' => $nCode],
+                [
+                    'f_name' => 'کاربر نمونه',
+                    'l_name' => 'واحد '.$unit->getKey(),
+                    't_id' => $referencePerson->t_id,
+                    'e_id' => $referencePerson->e_id,
+                    's_id' => $referencePerson->s_id,
+                    'r_id' => $referencePerson->r_id,
+                    'u_id' => $unit->getKey(),
+                ]
+            );
+
+            // A stable identity is paired with a one-time random password.
+            // Re-seeding never resets an existing account's password.
+            $user = User::query()->firstOrCreate(
+                ['n_code' => $person->n_code],
+                ['password' => Str::random(64)]
+            );
+
+            $user->setPrimaryUnit((int) $unit->getKey());
+
+            if (\Spatie\Permission\Models\Role::query()
+                ->where('name', 'user')
+                ->where('guard_name', 'web')
+                ->exists()
+                && ! $user->hasRole('user')) {
+                $user->assignRole('user');
+            }
+
+            $usersByUnit[(int) $unit->getKey()] = (int) $user->getKey();
+        }
+
+        return $usersByUnit;
     }
 
     /**
