@@ -3,9 +3,12 @@
 namespace App\Services\Disease;
 
 use App\Models\DiseaseCase;
+use Carbon\Carbon;
 use DateTimeInterface;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
+use Morilog\Jalali\Jalalian;
 
 /**
  * Count / population / rate for a unit's subtree (spec §5).
@@ -190,10 +193,12 @@ final class DiseaseAggregationService
      *
      * Small-cell suppression (#2430): counts in 1..MIN_CELL-1 return
      * `cases: null`, `suppressed: true` and `rate: null`; population stays.
-     * Complementary suppression (#2433): when any individual unit cell in
-     * the scope is primary-suppressed, the scope total is suppressed too —
-     * otherwise `total - disclosed map cells` would reveal that cell. Totals
-     * whose positive unit cells are all exact (≥ MIN_CELL) stay exact.
+     * Complementary suppression (#2433, #2438): the finest cell is unit x
+     * Jalali month. When any such cell in the scope is primary-suppressed,
+     * the scope total is suppressed too — otherwise `total - disclosed map
+     * cells` (or differencing overlapping month windows) would reveal that
+     * cell. Totals whose positive unit-month cells are all exact (>= MIN_CELL)
+     * stay exact.
      *
      * @param  array<int>  $accessibleUnitIds
      * @return array{cases: int|null, population: int|null, rate: float|null, suppressed: bool}
@@ -210,17 +215,9 @@ final class DiseaseAggregationService
             return ['cases' => 0, 'population' => null, 'rate' => null, 'suppressed' => false];
         }
 
-        $unitCounts = $this->unitCaseCounts($diseaseId, $unitIds, $from, $to);
-        $cases = array_sum($unitCounts);
-        $hasSmallUnitCell = false;
-
-        foreach ($unitCounts as $count) {
-            if ($this->isSuppressed($count)) {
-                $hasSmallUnitCell = true;
-
-                break;
-            }
-        }
+        $summary = $this->unitCellSummary($diseaseId, $unitIds, $from, $to);
+        $cases = array_sum($summary['counts']);
+        $hasSmallUnitCell = $summary['smallUnitIds'] !== [];
 
         $population = $this->populationOf($unitIds);
         $suppression = $this->suppress($cases);
@@ -232,6 +229,189 @@ final class DiseaseAggregationService
             'rate' => $suppressed ? null : $this->rate($cases, $population),
             'suppressed' => $suppressed,
         ];
+    }
+
+    /**
+     * Per-unit period totals plus the units holding at least one
+     * primary-suppressed unit x Jalali month cell (#2438).
+     *
+     * One grouped query returns both so complementary suppression never needs
+     * N+1 lookups. When either period bound is absent (a direct service call
+     * without a Jalali window), the unbounded range is one cell and only the
+     * per-unit totals are checked; every API aggregate passes snapped bounds.
+     *
+     * @param  array<int>  $unitIds
+     * @return array{counts: array<int, int>, smallUnitIds: array<int, true>}
+     */
+    public function unitCellSummary(
+        int $diseaseId,
+        array $unitIds,
+        ?DateTimeInterface $from = null,
+        ?DateTimeInterface $to = null
+    ): array {
+        $this->assertRange($from, $to);
+
+        if ($unitIds === []) {
+            return ['counts' => [], 'smallUnitIds' => []];
+        }
+
+        $query = DB::table('disease_cases')
+            ->where('disease_id', $diseaseId)
+            ->whereIn('subject_unit_id', $unitIds);
+
+        if ($from !== null) {
+            $query->where('diagnosed_at', '>=', $from->format('Y-m-d'));
+        }
+
+        if ($to !== null) {
+            $query->where('diagnosed_at', '<=', $to->format('Y-m-d'));
+        }
+
+        if ($from === null || $to === null) {
+            $rows = $query
+                ->selectRaw('subject_unit_id, COUNT(*) AS cases')
+                ->groupBy('subject_unit_id')
+                ->get();
+
+            $counts = [];
+            $smallUnitIds = [];
+
+            foreach ($rows as $row) {
+                $unitId = (int) $row->subject_unit_id;
+                $cases = (int) $row->cases;
+                $counts[$unitId] = $cases;
+
+                if ($this->isSuppressed($cases)) {
+                    $smallUnitIds[$unitId] = true;
+                }
+            }
+
+            return ['counts' => $counts, 'smallUnitIds' => $smallUnitIds];
+        }
+
+        $monthCells = $this->monthCellCounts($query, $from, $to);
+        $counts = [];
+        $smallUnitIds = [];
+
+        foreach ($monthCells as $unitId => $months) {
+            $counts[$unitId] = array_sum($months);
+
+            foreach ($months as $cases) {
+                if ($this->isSuppressed($cases)) {
+                    $smallUnitIds[$unitId] = true;
+
+                    break;
+                }
+            }
+        }
+
+        return ['counts' => $counts, 'smallUnitIds' => $smallUnitIds];
+    }
+
+    /**
+     * Case counts per unit and Jalali month, in one query.
+     *
+     * Bounded windows bucket dates with one CASE expression per Jalali month
+     * (month ends derived from the same calendar as periodBounds); unusually
+     * long ranges fall back to grouping by unit/day and folding months in PHP.
+     *
+     * @return array<int, array<int, int>>
+     */
+    private function monthCellCounts(Builder $query, DateTimeInterface $from, DateTimeInterface $to): array
+    {
+        $ends = $this->jalaliMonthEnds($from, $to);
+        $buckets = count($ends);
+        $cells = [];
+
+        if ($buckets === 1) {
+            $rows = $query
+                ->selectRaw('subject_unit_id, COUNT(*) AS cases')
+                ->groupBy('subject_unit_id')
+                ->get();
+
+            foreach ($rows as $row) {
+                $cells[(int) $row->subject_unit_id][0] = (int) $row->cases;
+            }
+
+            return $cells;
+        }
+
+        if ($buckets <= 48) {
+            $caseSql = 'CASE';
+            $bindings = [];
+            $last = $buckets - 1;
+
+            for ($index = 0; $index < $last; $index++) {
+                $caseSql .= ' WHEN diagnosed_at <= ? THEN ?';
+                $bindings[] = $ends[$index]->format('Y-m-d');
+                $bindings[] = $index;
+            }
+
+            $caseSql .= ' ELSE ? END';
+            $bindings[] = $last;
+
+            $rows = $query
+                ->selectRaw("subject_unit_id, {$caseSql} AS month_bucket, COUNT(*) AS cases", $bindings)
+                ->groupBy('subject_unit_id')
+                ->groupByRaw('2')
+                ->get();
+
+            foreach ($rows as $row) {
+                $unitId = (int) $row->subject_unit_id;
+                $cells[$unitId][(int) $row->month_bucket] = (int) $row->cases;
+            }
+
+            return $cells;
+        }
+
+        $rows = $query
+            ->selectRaw('subject_unit_id, diagnosed_at, COUNT(*) AS cases')
+            ->groupBy('subject_unit_id', 'diagnosed_at')
+            ->get();
+
+        foreach ($rows as $row) {
+            $unitId = (int) $row->subject_unit_id;
+            $month = Jalalian::fromCarbon(Carbon::parse((string) $row->diagnosed_at));
+            $key = $month->getYear() * 12 + $month->getMonth();
+            $cells[$unitId][$key] = ($cells[$unitId][$key] ?? 0) + (int) $row->cases;
+        }
+
+        return $cells;
+    }
+
+    /**
+     * Last calendar day of every Jalali month intersecting the range.
+     *
+     * @return list<Carbon>
+     */
+    private function jalaliMonthEnds(DateTimeInterface $from, DateTimeInterface $to): array
+    {
+        $start = Jalalian::fromCarbon(Carbon::instance($from));
+        $finish = Jalalian::fromCarbon(Carbon::instance($to));
+
+        $year = (int) $start->getYear();
+        $month = (int) $start->getMonth();
+        $lastKey = (int) $finish->getYear() * 12 + (int) $finish->getMonth();
+
+        $ends = [];
+
+        while (true) {
+            $jalaliMonth = new Jalalian($year, $month, 1);
+            $ends[] = $jalaliMonth->toCarbon()->addDays((int) $jalaliMonth->getMonthDays() - 1);
+
+            if ($year * 12 + $month >= $lastKey) {
+                break;
+            }
+
+            $month++;
+
+            if ($month > 12) {
+                $month = 1;
+                $year++;
+            }
+        }
+
+        return $ends;
     }
 
     /**
