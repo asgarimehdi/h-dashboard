@@ -300,6 +300,48 @@ const UNIT_META = {
   unmapped_suppressed: false,
 };
 
+function unitPayloadWithWeights(first: number, second: number) {
+  return {
+    type: 'FeatureCollection',
+    features: [
+      {
+        type: 'Feature',
+        properties: {
+          level: 'unit',
+          unit_id: 1,
+          name: 'واحد الف',
+          cases: first,
+          suppressed: false,
+        },
+        geometry: { type: 'Point', coordinates: [48.47, 36.67] },
+      },
+      {
+        type: 'Feature',
+        properties: {
+          level: 'unit',
+          unit_id: 2,
+          name: 'واحد سرکوب‌شده',
+          cases: null,
+          suppressed: true,
+        },
+        geometry: { type: 'Point', coordinates: [48.48, 36.67] },
+      },
+      {
+        type: 'Feature',
+        properties: {
+          level: 'unit',
+          unit_id: 3,
+          name: 'واحد دوم',
+          cases: second,
+          suppressed: false,
+        },
+        geometry: { type: 'Point', coordinates: [48.49, 36.67] },
+      },
+    ],
+    meta: UNIT_META,
+  };
+}
+
 const UNIT_PAYLOAD = {
   type: 'FeatureCollection',
   features: [
@@ -482,6 +524,17 @@ function heatPoints(page: Page, level: 'region' | 'unit') {
   }, level);
 }
 
+function heatSignature(page: Page, level: 'region' | 'unit') {
+  return page.evaluate((targetLevel) => {
+    const canvas = document.querySelector(`.disease-heat-surface[data-heat-level="${targetLevel}"]`);
+    return {
+      points: Number(canvas?.getAttribute('data-heat-points') ?? -1),
+      weightTotal: Number(canvas?.getAttribute('data-heat-weight-total') ?? -1),
+      maxWeight: Number(canvas?.getAttribute('data-heat-max-weight') ?? -1),
+    };
+  }, level);
+}
+
 test.describe('maps — disease continuous heat surface (#2436)', () => {
   test('region heat is clipped and zoom-scaled without duplicate sub-threshold requests', async ({ page }) => {
     let mapRequests = 0;
@@ -634,5 +687,151 @@ test.describe('maps — disease continuous heat surface (#2436)', () => {
     await openStubbedMap(page, (route) => fulfillJson(route, { message: 'Server Error' }, 500));
 
     await expect(page.locator('#disease-error')).toContainText('بارگذاری لایه بیماری ناموفق بود.', { timeout: 15000 });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Issue #2444 — filter handlers must read the DOM value directly, and the
+// rendered heat payload must expose a weight signature so tests can prove the
+// data actually changed even when the point count stays identical.
+// ---------------------------------------------------------------------------
+
+test.describe('maps — disease filter re-render (#2444)', () => {
+  test('disease, month, scope and view changes send the new parameter and change heat/legend', async ({
+    page,
+  }) => {
+    let unitWeights: [number, number] = [10, 20];
+
+    await openStubbedMap(page, async (route, url) => {
+      const zoom = Number(url.searchParams.get('zoom'));
+
+      if (zoom < 9) {
+        await fulfillJson(route, regionPayload([10, 20, 30, 40], 2));
+        return;
+      }
+
+      await fulfillJson(route, unitPayloadWithWeights(unitWeights[0], unitWeights[1]));
+    });
+
+    await expect(page.locator('#disease-controls')).toBeVisible({ timeout: 15000 });
+    await page.waitForFunction(
+      () => (document.querySelector('#disease-select') as HTMLSelectElement | null)?.options.length === 3,
+      undefined,
+      { timeout: 15000 },
+    );
+    await expect.poll(() => heatPoints(page, 'unit'), { timeout: 15000 }).toBe(2);
+
+    const baseline = await heatSignature(page, 'unit');
+    expect(baseline).toEqual({ points: 2, weightTotal: 30, maxWeight: 20 });
+
+    // Disease change: same point count, new weights → new request AND signature.
+    const diseaseRequest = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return (
+        url.pathname === '/api/gis/disease-map' &&
+        url.searchParams.get('disease') === '2' &&
+        Number(url.searchParams.get('zoom')) >= 9
+      );
+    });
+    unitWeights = [30, 45];
+    await page.locator('#disease-select').selectOption('2');
+    await diseaseRequest;
+    await expect
+      .poll(() => heatSignature(page, 'unit'), { timeout: 15000 })
+      .toEqual({ points: 2, weightTotal: 75, maxWeight: 45 });
+
+    // Month-from change: request carries the new `from`; signature changes again
+    // with the same two heat points.
+    const monthOptions = await page
+      .locator('#disease_month_from option')
+      .evaluateAll((options) => options.map((option) => (option as HTMLOptionElement).value));
+    const earlierMonth = monthOptions[0];
+
+    const monthRequest = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return (
+        url.pathname === '/api/gis/disease-map' &&
+        url.searchParams.get('from') === `${earlierMonth}/01` &&
+        Number(url.searchParams.get('zoom')) >= 9
+      );
+    });
+    unitWeights = [15, 33];
+    await page.locator('#disease_month_from').selectOption(earlierMonth);
+    await monthRequest;
+    await expect
+      .poll(() => heatSignature(page, 'unit'), { timeout: 15000 })
+      .toEqual({ points: 2, weightTotal: 48, maxWeight: 33 });
+
+    // Organization scope change: request carries the new unit_id; signature
+    // changes with the same point count.
+    const scopeOptions = await page
+      .locator('#disease-scope option')
+      .evaluateAll((options) => options.map((option) => (option as HTMLOptionElement).value));
+    expect(scopeOptions.length).toBeGreaterThan(1);
+    const chosenUnit = scopeOptions[scopeOptions.length - 1];
+
+    const scopeRequest = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return (
+        url.pathname === '/api/gis/disease-map' &&
+        url.searchParams.get('unit_id') === chosenUnit &&
+        Number(url.searchParams.get('zoom')) >= 9
+      );
+    });
+    unitWeights = [25, 40];
+    await page.locator('#disease-scope').selectOption(chosenUnit);
+    await scopeRequest;
+    await expect
+      .poll(() => heatSignature(page, 'unit'), { timeout: 15000 })
+      .toEqual({ points: 2, weightTotal: 65, maxWeight: 40 });
+
+    // View change: choropleth requests the region zoom (<9) and replaces the
+    // unit heat legend with the region quantile legend.
+    const legendBeforeView = (await page.locator('#disease-legend').innerText()).trim();
+    const viewRequest = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return (
+        url.pathname === '/api/gis/disease-map' &&
+        url.searchParams.get('disease') === '2' &&
+        Number(url.searchParams.get('zoom')) < 9
+      );
+    });
+    await page.locator('#disease-view-choropleth').click();
+    await viewRequest;
+    await expect(page.locator('#disease-view-choropleth')).toHaveClass(/btn-primary/);
+    await expect.poll(() => page.locator('#disease-legend').innerText(), { timeout: 15000 }).not.toBe(legendBeforeView);
+    await expect(page.locator('#disease-legend')).toContainText('≤');
+  });
+
+  test('selecting the empty disease option clears layer, heat, legend, extras and stats without error', async ({
+    page,
+  }) => {
+    await openStubbedMap(page, (route) => fulfillJson(route, unitPayloadWithWeights(10, 20)));
+
+    await expect(page.locator('#disease-controls')).toBeVisible({ timeout: 15000 });
+    await page.waitForFunction(
+      () => (document.querySelector('#disease-select') as HTMLSelectElement | null)?.options.length === 3,
+      undefined,
+      { timeout: 15000 },
+    );
+    await expect.poll(() => heatPoints(page, 'unit'), { timeout: 15000 }).toBe(2);
+    await expect(page.locator('#disease-top-areas')).toBeVisible();
+    await expect(page.locator('#disease-legend')).toBeVisible();
+    await expect(page.locator('#disease-unmapped')).toBeVisible();
+    await expect(page.locator('#map svg path.disease-unit-marker')).toHaveCount(3, { timeout: 15000 });
+
+    await page.locator('#disease-select').selectOption('');
+
+    await expect
+      .poll(() => heatSignature(page, 'unit'), { timeout: 15000 })
+      .toEqual({ points: 0, weightTotal: 0, maxWeight: 0 });
+    await expect(page.locator('#disease-legend')).toBeHidden();
+    await expect(page.locator('#disease-top-areas')).toBeHidden();
+    await expect(page.locator('#disease-unmapped')).toBeHidden();
+    await expect(page.locator('#disease-error')).toBeHidden();
+    await expect(page.locator('#disease-stats-cases')).toHaveText('۰');
+    await expect(page.locator('#disease-stats-population')).toHaveText('—');
+    await expect(page.locator('#disease-stats-rate')).toHaveText('—');
+    await expect(page.locator('#map svg path.disease-unit-marker')).toHaveCount(0, { timeout: 15000 });
   });
 });
