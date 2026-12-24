@@ -2,26 +2,36 @@ import { describe, expect, it } from 'vitest';
 
 import {
   DISEASE_COLORS,
+  DISEASE_HEAT_ALPHA_FLOOR,
+  DISEASE_HEAT_ALPHA_GAMMA,
   DISEASE_HEAT_MAX_OPACITY,
+  DISEASE_HEAT_RADIUS_HIGH,
+  DISEASE_HEAT_RADIUS_LOW,
   DISEASE_HEAT_ZERO_COLOR,
   DISEASE_SUPPRESSED_COLOR,
   DISEASE_HEAT_GRADIENT,
+  MAP_THEME_STORAGE_KEY,
   buildRegionHeatLegendRows,
   buildRegionHeatPoints,
   buildUnitHeatLegendRows,
   buildUnitHeatPoints,
   diseaseColor,
+  heatAlphaForRatio,
   heatBlobRadius,
   heatBlobStrength,
   heatGradientColorAt,
   heatGradientCss,
+  heatMapThemeConfig,
   heatZoomBucket,
   heatZoomConfig,
+  normalizeMapThemeMode,
   numericOrNull,
+  parseMapThemeMode,
   pointInGeometry,
   regionHeatClass,
   regionHeatWeight,
   representativePoint,
+  resolveMapTheme,
   unitHeatFill,
   unitHeatWeight,
 } from '../../resources/js/disease-heat.js';
@@ -58,11 +68,12 @@ describe('disease heat weights (#2432)', () => {
     expect(regionHeatWeight({ rate: 7, class: 9, suppressed: false }, meta)).toBeNull();
   });
 
-  it('maps classes into the accessible sequential palette', () => {
-    expect(diseaseColor(0)).toBe('#eff3ff');
-    expect(diseaseColor(4)).toBe('#08519c');
-    expect(diseaseColor(99)).toBe('#08519c');
-    expect(unitHeatFill(20, 20)).toBe('#08519c');
+  it('maps classes into the warm sequential palette shared with the heat gradient', () => {
+    expect(diseaseColor(0)).toBe('#ffffb2');
+    expect(diseaseColor(4)).toBe('#6a0dad');
+    expect(diseaseColor(99)).toBe('#6a0dad');
+    expect(unitHeatFill(20, 20)).toBe('#6a0dad');
+    expect(DISEASE_COLORS.every((color) => DISEASE_HEAT_GRADIENT.some((stop) => stop.color === color))).toBe(true);
   });
 
   it('numericOrNull distinguishes null/empty from zero', () => {
@@ -76,15 +87,28 @@ describe('disease heat weights (#2432)', () => {
   });
 });
 
-describe('disease continuous heat surface (#2436)', () => {
-  it('derives a multi-stop gradient from the existing DISEASE_COLORS palette', () => {
-    expect(DISEASE_HEAT_GRADIENT.map((stop) => stop.color)).toEqual(DISEASE_COLORS);
+describe('disease continuous heat surface (#2436, #2446)', () => {
+  it('uses a warm multi-stop gradient shared by the canvas and legend CSS', () => {
+    const stops = DISEASE_HEAT_GRADIENT.map((stop) => stop.color);
+
     expect(DISEASE_HEAT_GRADIENT[0].offset).toBe(0);
     expect(DISEASE_HEAT_GRADIENT[DISEASE_HEAT_GRADIENT.length - 1].offset).toBe(1);
-    expect(heatGradientColorAt(0)).toBe(DISEASE_COLORS[0]);
-    expect(heatGradientColorAt(1)).toBe(DISEASE_COLORS[DISEASE_COLORS.length - 1]);
-    expect(heatGradientCss()).toContain(DISEASE_COLORS[0]);
-    expect(heatGradientCss()).toContain(DISEASE_COLORS[DISEASE_COLORS.length - 1]);
+    expect(stops).toEqual(['#ffffb2', '#fecc5c', '#fd8d3c', '#f03b20', '#bd0026', '#6a0dad']);
+    expect(heatGradientColorAt(0)).toBe('#ffffb2');
+    expect(heatGradientColorAt(0.25)).toBe('#fecc5c');
+    expect(heatGradientColorAt(1)).toBe('#6a0dad');
+
+    // Blue sequential stops are gone from the heat scale.
+    expect(stops).not.toContain('#eff3ff');
+    expect(stops).not.toContain('#08519c');
+
+    const css = heatGradientCss();
+    expect(css).toContain('linear-gradient');
+    expect(css).toContain('to left');
+    for (const stop of DISEASE_HEAT_GRADIENT) {
+      expect(css).toContain(`${stop.color} ${Math.round(stop.offset * 100)}%`);
+    }
+    expect(css).toBe(buildUnitHeatLegendRows(true)[0].background);
   });
 
   it('configures radius/intensity/opacity smoothly with zoom and caps opacity', () => {
@@ -94,7 +118,15 @@ describe('disease continuous heat surface (#2436)', () => {
 
     expect(low.radius).toBeGreaterThan(mid.radius);
     expect(mid.radius).toBeGreaterThan(high.radius);
+    expect(low.radius).toBe(DISEASE_HEAT_RADIUS_LOW);
+    expect(high.radius).toBe(DISEASE_HEAT_RADIUS_HIGH);
+    // Province zoom fills into a continuous surface (55–65px), close zoom stays controlled (~28–34px).
+    expect(mid.radius).toBeGreaterThanOrEqual(55);
+    expect(mid.radius).toBeLessThanOrEqual(65);
+    expect(high.radius).toBeGreaterThanOrEqual(28);
+    expect(high.radius).toBeLessThanOrEqual(34);
     expect(low.intensity).toBeGreaterThan(high.intensity);
+    expect(high.intensity).toBeCloseTo(0.7);
     expect(low.opacity).toBeGreaterThan(high.opacity);
     const top = heatZoomConfig(20);
     const bottom = heatZoomConfig(2);
@@ -109,9 +141,65 @@ describe('disease continuous heat surface (#2436)', () => {
     expect(DISEASE_HEAT_MAX_OPACITY).toBeCloseTo(0.75);
 
     // No jump across the zoom range or the region/unit switch.
-    expect(Math.abs(heatZoomConfig(9).radius - heatZoomConfig(9.05).radius)).toBeLessThan(0.25);
-    expect(Math.abs(heatZoomConfig(8.99).radius - heatZoomConfig(9.01).radius)).toBeLessThan(0.1);
-    expect(Math.abs(heatZoomConfig(8).radius - heatZoomConfig(8.25).radius)).toBeLessThan(1);
+    expect(Math.abs(heatZoomConfig(9).radius - heatZoomConfig(9.05).radius)).toBeLessThan(0.5);
+    expect(Math.abs(heatZoomConfig(8.99).radius - heatZoomConfig(9.01).radius)).toBeLessThan(0.2);
+    expect(Math.abs(heatZoomConfig(8).radius - heatZoomConfig(8.25).radius)).toBeLessThan(1.5);
+  });
+
+  it('shapes alpha non-linearly with a visibility floor and hard opacity cap', () => {
+    const cap = DISEASE_HEAT_MAX_OPACITY;
+
+    expect(heatAlphaForRatio(0, cap)).toBe(0);
+    expect(heatAlphaForRatio(-1, cap)).toBe(0);
+    expect(heatAlphaForRatio(0.001, cap)).toBeCloseTo(DISEASE_HEAT_ALPHA_FLOOR * cap);
+    expect(heatAlphaForRatio(0.01, cap)).toBeGreaterThan(0);
+    expect(heatAlphaForRatio(0.25, cap)).toBeCloseTo(Math.pow(0.25, DISEASE_HEAT_ALPHA_GAMMA) * cap);
+    expect(heatAlphaForRatio(0.5, cap)).toBeGreaterThan(heatAlphaForRatio(0.25, cap));
+    expect(heatAlphaForRatio(0.9, cap)).toBeGreaterThan(heatAlphaForRatio(0.5, cap));
+    expect(heatAlphaForRatio(1, cap)).toBeCloseTo(cap);
+    expect(heatAlphaForRatio(5, cap)).toBeCloseTo(cap);
+    expect(heatAlphaForRatio(0.5, 5)).toBeLessThanOrEqual(cap);
+    expect(heatAlphaForRatio(0.5, 0)).toBe(0);
+    expect(DISEASE_HEAT_ALPHA_GAMMA).toBeGreaterThanOrEqual(0.55);
+    expect(DISEASE_HEAT_ALPHA_GAMMA).toBeLessThanOrEqual(0.7);
+  });
+
+  it('exposes the same warm gradient and cap on both map themes', () => {
+    const light = heatMapThemeConfig('light');
+    const dark = heatMapThemeConfig('dark');
+
+    expect(light.gradient).toBe('warm');
+    expect(dark.gradient).toBe('warm');
+    expect(light.opacityCap).toBe(DISEASE_HEAT_MAX_OPACITY);
+    expect(dark.opacityCap).toBe(DISEASE_HEAT_MAX_OPACITY);
+    expect(light.tileFilter).toBe('muted');
+    expect(dark.tileFilter).toBe('inverted');
+    expect(heatAlphaForRatio(0.5, light.opacityCap)).toBeGreaterThan(0);
+    expect(heatAlphaForRatio(0.5, dark.opacityCap)).toBeGreaterThan(0);
+  });
+
+  it('normalizes and resolves persisted map theme modes without touching app theme', () => {
+    expect(MAP_THEME_STORAGE_KEY).toBe('disease-map-theme');
+    expect(normalizeMapThemeMode('light')).toBe('light');
+    expect(normalizeMapThemeMode(' DARK ')).toBe('dark');
+    expect(normalizeMapThemeMode('auto')).toBe('auto');
+    expect(normalizeMapThemeMode('sepia')).toBe('auto');
+    expect(normalizeMapThemeMode(null)).toBe('auto');
+
+    expect(parseMapThemeMode(null)).toBe('auto');
+    expect(parseMapThemeMode('"dark"')).toBe('dark');
+    expect(parseMapThemeMode('light')).toBe('light');
+    expect(parseMapThemeMode('"nonsense"')).toBe('auto');
+    expect(parseMapThemeMode('{broken')).toBe('auto');
+
+    expect(resolveMapTheme('auto', 'dark')).toBe('dark');
+    expect(resolveMapTheme('auto', 'synthwave')).toBe('dark');
+    expect(resolveMapTheme('auto', 'light')).toBe('light');
+    expect(resolveMapTheme('auto', 'fantasy')).toBe('light');
+    expect(resolveMapTheme('auto', '', true)).toBe('dark');
+    expect(resolveMapTheme('auto', '', false)).toBe('light');
+    expect(resolveMapTheme('light', 'dark')).toBe('light');
+    expect(resolveMapTheme('dark', 'light')).toBe('dark');
   });
 
   it('scales blob radius and strength by relative weight and zoom', () => {
@@ -243,22 +331,34 @@ describe('disease continuous heat surface (#2436)', () => {
 
   it('keeps unit and region legends synced with the shared gradient and real breaks', () => {
     const unitRows = buildUnitHeatLegendRows(true);
+    expect(unitRows[0].gradient).toBe(true);
     expect(unitRows[0].background).toBe(heatGradientCss());
+    expect(unitRows[0].background).toContain('#ffffb2');
+    expect(unitRows[0].background).toContain('#6a0dad');
     expect(unitRows.map((row) => row.label).join(' ')).toContain('شدت نسبی موارد گزارش‌شده');
     expect(unitRows.map((row) => row.label).join(' ')).toContain('کمتر از ۵');
     expect(unitRows.map((row) => row.label).join(' ')).toContain('بدون مورد');
+    expect(unitRows.filter((row) => row.swatch)).toHaveLength(2);
     expect(buildUnitHeatLegendRows(false)).toHaveLength(2);
+    expect(buildUnitHeatLegendRows(false).every((row) => row.swatch)).toBe(true);
 
     const regionRows = buildRegionHeatLegendRows([1, 2, 3, 4], true, (value, digits = 0) => value.toFixed(digits));
-    expect(regionRows[0].label).toBe('≤ 1.0');
-    expect(regionRows[1].label).toBe('1.0 – 2.0');
-    expect(regionRows[regionRows.length - 2].label).toBe('> 4.0');
-    expect(regionRows[0].background).toBe(heatGradientColorAt(0));
-    expect(regionRows[1].background).toBe(heatGradientColorAt(0.25));
+    expect(regionRows[0].gradient).toBe(true);
+    expect(regionRows[0].background).toBe(heatGradientCss());
+    expect(regionRows[1].label).toBe('≤ 1.0');
+    expect(regionRows[2].label).toBe('1.0 – 2.0');
+    expect(regionRows[5].label).toBe('> 4.0');
+    expect(regionRows[1].background).toBe(heatGradientColorAt(0));
+    expect(regionRows[2].background).toBe(heatGradientColorAt(0.25));
+    expect(regionRows[5].background).toBe(heatGradientColorAt(1));
+    expect(regionRows.map((row) => row.label).join(' ')).toContain('نرخ قابل محاسبه نیست');
     expect(regionRows[regionRows.length - 1].label).toContain('کمتر از ۵');
+    expect(regionRows.filter((row) => row.swatch).length).toBe(7);
 
     const noRateRows = buildRegionHeatLegendRows([], false, (value) => String(value));
     expect(noRateRows[0].label).toContain('نرخ قابل محاسبه نیست');
+    expect(noRateRows[0].background).toBe('#9ca3af');
     expect(noRateRows[noRateRows.length - 1].label).toContain('کمتر از ۵');
+    expect(noRateRows.every((row) => row.swatch)).toBe(true);
   });
 });
