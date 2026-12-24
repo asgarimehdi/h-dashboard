@@ -36,6 +36,7 @@ class DiseaseCase extends Model
         'patient_id',
         'disease_id',
         'unit_id',
+        'recorded_by_user_id',
         'subject_unit_id',
         'diagnosed_at',
         'recorded_at',
