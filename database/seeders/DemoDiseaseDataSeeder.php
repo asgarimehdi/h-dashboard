@@ -194,7 +194,7 @@ class DemoDiseaseDataSeeder extends Seeder
 
             foreach ($diseases as $diseaseIndex => $disease) {
                 $diseaseId = (int) $disease->getKey();
-                $offset = $this->hashInt("disease-order:{$diseaseId}", $patientCount);
+                $offset = $this->hashInt('disease-order:'.$disease->slug, $patientCount);
                 $assigned = 0;
 
                 foreach ($plan as $entry) {
@@ -534,11 +534,18 @@ class DemoDiseaseDataSeeder extends Seeder
      */
     private function cellCount(Disease $disease, int $diseaseIndex, Unit $unit, int $monthIndex): int
     {
-        $diseaseId = (int) $disease->getKey();
-        $unitId = (int) $unit->getKey();
+        // Hash stable seed identities, never auto-increment IDs: test database
+        // sequences drift between parallel workers, which otherwise reshuffles
+        // the distribution between runs (#2444).
+        $diseaseKey = (string) $disease->slug;
+        $unitKey = implode('|', [
+            (string) $unit->name,
+            (int) $unit->region_id,
+            (int) $unit->unit_type_id,
+        ]);
         $regionId = (int) $unit->region_id;
 
-        $regionRoll = $this->hashFraction("region-zone:{$diseaseId}:{$regionId}");
+        $regionRoll = $this->hashFraction("region-zone:{$diseaseKey}:{$regionId}");
         $regionFactor = match (true) {
             $regionRoll < 0.22 => 1.45,
             $regionRoll < 0.57 => 1.0,
@@ -546,13 +553,13 @@ class DemoDiseaseDataSeeder extends Seeder
             default => 0.22,
         };
 
-        $unitFactor = 0.55 + 0.95 * $this->hashFraction("unit-factor:{$diseaseId}:{$unitId}");
-        $cellJitter = 0.78 + 0.44 * $this->hashFraction("cell-jitter:{$diseaseId}:{$unitId}:{$monthIndex}");
-        $diseaseBase = 0.70 + 0.18 * ($diseaseIndex % 5) + 0.12 * $this->hashFraction("disease-base:{$diseaseId}");
+        $unitFactor = 0.55 + 0.95 * $this->hashFraction("unit-factor:{$diseaseKey}:{$unitKey}");
+        $cellJitter = 0.78 + 0.44 * $this->hashFraction("cell-jitter:{$diseaseKey}:{$unitKey}:{$monthIndex}");
+        $diseaseBase = 0.70 + 0.18 * ($diseaseIndex % 5) + 0.12 * $this->hashFraction("disease-base:{$diseaseKey}");
 
-        $peakMonth = ($diseaseIndex * 2 + $this->hashInt("disease-phase:{$diseaseId}", 2)) % self::MONTH_WINDOW;
-        $sigma = 1.7 + 1.3 * $this->hashFraction("disease-sigma:{$diseaseId}");
-        $trend = ($this->hashFraction("disease-trend:{$diseaseId}") - 0.5) * 0.36;
+        $peakMonth = ($diseaseIndex * 2 + $this->hashInt("disease-phase:{$diseaseKey}", 2)) % self::MONTH_WINDOW;
+        $sigma = 1.7 + 1.3 * $this->hashFraction("disease-sigma:{$diseaseKey}");
+        $trend = ($this->hashFraction("disease-trend:{$diseaseKey}") - 0.5) * 0.36;
 
         $distance = $monthIndex - $peakMonth;
         $wave = 0.55 + 0.85 * exp(-($distance * $distance) / (2 * $sigma * $sigma));
