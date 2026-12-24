@@ -469,20 +469,27 @@
 #map-container[data-map-theme] .map-panel .btn,
 #map-container[data-map-theme] .map-panel .select,
 #map-container[data-map-theme] .map-panel .input {
-    background-color: var(--map-surface);
-    border-color: var(--map-border);
-    color: var(--map-text);
+    background-color: var(--map-surface) !important;
+    border-color: var(--map-border) !important;
+    color: var(--map-text) !important;
 }
 
 #map-container[data-map-theme] .map-panel .btn-ghost {
-    background-color: transparent;
+    background-color: transparent !important;
 }
 
+/* daisyUI 5 marks `.btn` background with `!important` and resolves it from
+   `--btn-bg`; override both the variable and the property inside the map
+   theme so active pills use the map accent, not the app theme primary. */
 #map-container[data-map-theme] .map-panel .btn-primary,
 #map-container[data-map-theme] .map-panel .join-item[aria-pressed="true"] {
-    background-color: var(--map-accent);
-    border-color: var(--map-accent);
-    color: var(--map-accent-content);
+    --btn-color: var(--map-accent);
+    --btn-fg: var(--map-accent-content);
+    --btn-bg: var(--map-accent);
+    --btn-border: var(--map-accent);
+    background-color: var(--map-accent) !important;
+    border-color: var(--map-accent) !important;
+    color: var(--map-accent-content) !important;
 }
 
 #map-container[data-map-theme] .map-panel .btn:hover,
