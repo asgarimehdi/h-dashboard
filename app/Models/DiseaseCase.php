@@ -15,6 +15,7 @@ use Illuminate\Support\Carbon;
  * @property int $disease_id
  * @property int $unit_id
  * @property int $subject_unit_id
+ * @property int|null $recorded_by_user_id
  * @property Carbon $diagnosed_at
  * @property Carbon $recorded_at
  * @property array<string, mixed> $fields
@@ -24,6 +25,7 @@ use Illuminate\Support\Carbon;
  * @property-read Disease $disease
  * @property-read Unit $unit
  * @property-read Unit $subjectUnit
+ * @property-read User|null $recordedBy
  *
  * @method static Builder<static> visibleTo(array<int> $accessibleUnitIds)
  */
@@ -60,6 +62,16 @@ class DiseaseCase extends Model
     public function disease(): BelongsTo
     {
         return $this->belongsTo(Disease::class);
+    }
+
+    /**
+     * The authenticated staff account that recorded the case.
+     *
+     * @return BelongsTo<User, $this>
+     */
+    public function recordedBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'recorded_by_user_id');
     }
 
     /**
