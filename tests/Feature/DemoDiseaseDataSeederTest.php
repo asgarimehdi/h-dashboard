@@ -14,6 +14,7 @@ use Database\Seeders\BoundarySeeder;
 use Database\Seeders\DemoDiseaseDataSeeder;
 use Database\Seeders\DiseaseSeeder;
 use Database\Seeders\PermissionSeeder;
+use Database\Seeders\PersonsTableSeeder;
 use Database\Seeders\RegionSeeder;
 use Database\Seeders\UnitSeeder;
 use Database\Seeders\UnitTypeSeeder;
@@ -52,6 +53,7 @@ class DemoDiseaseDataSeederTest extends TestCase
         $this->seed(UnitTypeSeeder::class);
         $this->seed(RegionSeeder::class);
         $this->seed(UnitSeeder::class);
+        $this->seed(PersonsTableSeeder::class);
         $this->seed(DiseaseSeeder::class);
         $this->seed(PermissionSeeder::class);
     }
