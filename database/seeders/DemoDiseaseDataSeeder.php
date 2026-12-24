@@ -1,46 +1,52 @@
 <?php
 
-namespace Database\Seeders;
+namespace Database\\Seeders;
 
-use App\Models\Disease;
-use App\Models\DiseaseCase;
-use App\Models\DiseaseFieldDef;
-use App\Models\Patient;
-use App\Models\Unit;
-use App\Support\BaseUnitTypes;
-use Carbon\Carbon;
-use Illuminate\Database\Eloquent\Collection;
-use Illuminate\Database\Seeder;
-use Illuminate\Support\Facades\DB;
+use App\\Models\\Disease;
+use App\\Models\\DiseaseCase;
+use App\\Models\\DiseaseFieldDef;
+use App\\Models\\Patient;
+use App\\Models\\Unit;
+use App\\Support\\BaseUnitTypes;
+use Carbon\\Carbon;
+use Illuminate\\Database\\Eloquent\\Collection;
+use Illuminate\\Database\\Seeder;
+use Illuminate\\Support\\Facades\\DB;
+use Morilog\\Jalali\\Jalalian;
 use RuntimeException;
 
 /**
  * Synthetic demo patients and disease cases for the disease map (#2422).
  *
- * Everything created here is fabricated sample data, not real people:
- * patients use the reserved `999900` national-code namespace and no patient
- * location is invented — cases inherit the coordinates/region of a seeded,
- * active base unit. The map endpoints stay aggregate-only.
+ * Demo cases are attached only to active, geocoded base units. The sample
+ * deliberately covers several units in every region and every Jalali month
+ * in the rolling ten-month map window, so each unit/month/disease cell has
+ * enough observations to make the map useful during a presentation.
  *
- * Runs only outside production (`isAllowed()` is fail-closed to local,
- * testing and development) and is idempotent: patients are looked up by the
- * fixed national-code key and cases by `(patient_id, disease_id)`, so a
- * repeated `db:seed` adds no duplicates and never edits manual/real rows.
+ * Patients use a dedicated synthetic national-code namespace. No patient
+ * coordinates are fabricated: map locations come from the real seeded unit
+ * coordinates, and map endpoints remain aggregate-only.
+ *
+ * This seeder is disabled in production and idempotent. It creates rows with
+ * stable synthetic keys and never updates existing patient or case records.
  */
 class DemoDiseaseDataSeeder extends Seeder
 {
     /** Reserved synthetic national-code namespace (10 digits total). */
-    public const RESERVED_N_CODE_PREFIX = '999900';
+    public const RESERVED_N_CODE_PREFIX = '999901';
 
-    public const PATIENT_COUNT = 120;
+    /** Number of geocoded base units selected from each region. */
+    public const UNITS_PER_REGION = 4;
 
-    public const CASE_COUNT = 180;
+    /** Number of synthetic patients per unit and Jalali month. */
+    public const PATIENTS_PER_UNIT_MONTH = 5;
+
+    /** Number of Jalali months covered by the disease-map demo data. */
+    public const MONTH_WINDOW = 10;
 
     /**
-     * Demo health data has no business in production (#2422, following the
-     * #2322 guarded-seeder pattern). The decision intentionally lives here and
-     * not at the call site; DatabaseSeeder asks before calling and run() still
-     * refuses independently.
+     * Demo health data has no business in production (#2422).
+     * The guard is repeated here even though DatabaseSeeder also checks it.
      */
     public static function isAllowed(): bool
     {
@@ -63,8 +69,8 @@ class DemoDiseaseDataSeeder extends Seeder
             ->orderBy('id')
             ->get();
 
-        // Base units only, active, with real coordinates AND a county, so the
-        // synthetic cases are visible in both unit-marker and region layers.
+        // Select a small, geographically distributed sample. Container units,
+        // inactive units, and units without real coordinates are excluded.
         $units = Unit::query()
             ->whereIn('unit_type_id', BaseUnitTypes::IDS)
             ->where('is_active', true)
@@ -72,86 +78,101 @@ class DemoDiseaseDataSeeder extends Seeder
             ->whereNotNull('lng')
             ->whereNotNull('region_id')
             ->orderBy('id')
-            ->get();
+            ->get()
+            ->groupBy('region_id')
+            ->flatMap(fn (Collection $regionUnits) => $regionUnits->take(self::UNITS_PER_REGION))
+            ->values();
 
         if ($diseases->isEmpty() || $units->isEmpty()) {
             return;
         }
 
-        DB::transaction(function () use ($diseases, $units): void {
-            $patients = $this->seedPatients();
-            $this->seedCases($patients, $diseases, $units);
+        $months = $this->mapMonths();
+
+        DB::transaction(function () use ($diseases, $units, $months): void {
+            $patientIndex = 0;
+
+            foreach ($units as $unit) {
+                foreach ($months as $month) {
+                    for ($slot = 0; $slot < self::PATIENTS_PER_UNIT_MONTH; $slot++) {
+                        $patientIndex++;
+                        $nationalCode = self::RESERVED_N_CODE_PREFIX
+                            .str_pad((string) $patientIndex, 4, '0', STR_PAD_LEFT);
+
+                        $patient = Patient::query()->firstOrCreate(
+                            ['kod_melli' => $nationalCode],
+                            [
+                                'first_name' => 'بیمار نمونه',
+                                'last_name' => 'نقشه '.str_pad((string) $patientIndex, 4, '0', STR_PAD_LEFT),
+                                'birth_date' => Carbon::create(1960, 1, 1)
+                                    ->addDays((($patientIndex - 1) * 137) % 16000)
+                                    ->toDateString(),
+                                'gender' => $patientIndex % 2 === 0 ? 'female' : 'male',
+                            ]
+                        );
+
+                        $dayOffset = min(
+                            $month['available_days'] - 1,
+                            intdiv($slot * $month['available_days'], self::PATIENTS_PER_UNIT_MONTH)
+                        );
+                        $diagnosedAt = $month['start']->copy()->addDays($dayOffset)->toDateString();
+
+                        foreach ($diseases as $diseaseIndex => $disease) {
+                            $seed = ($patientIndex * $diseases->count()) + $diseaseIndex;
+
+                            DiseaseCase::query()->firstOrCreate(
+                                [
+                                    'patient_id' => $patient->id,
+                                    'disease_id' => $disease->id,
+                                ],
+                                [
+                                    'unit_id' => $unit->id,
+                                    'subject_unit_id' => $unit->id,
+                                    'diagnosed_at' => $diagnosedAt,
+                                    'recorded_at' => $diagnosedAt,
+                                    'fields' => $this->fieldsFor($disease, $seed),
+                                ]
+                            );
+                        }
+                    }
+                }
+            }
         });
     }
 
-    /** @return list<Patient> */
-    private function seedPatients(): array
-    {
-        $patients = [];
-
-        for ($i = 1; $i <= self::PATIENT_COUNT; $i++) {
-            $nCode = self::RESERVED_N_CODE_PREFIX.str_pad((string) $i, 4, '0', STR_PAD_LEFT);
-
-            $patients[] = Patient::query()->firstOrCreate(
-                ['kod_melli' => $nCode],
-                [
-                    'first_name' => 'بیمار نمونه',
-                    'last_name' => 'ساختگی '.str_pad((string) $i, 3, '0', STR_PAD_LEFT),
-                    'birth_date' => Carbon::create(1960, 1, 1)
-                        ->addDays((($i - 1) * 137) % 16000)
-                        ->toDateString(),
-                    'gender' => $i % 2 === 0 ? 'female' : 'male',
-                ]
-            );
-        }
-
-        return $patients;
-    }
-
     /**
-     * @param  list<Patient>  $patients
-     * @param  Collection<int, Disease>  $diseases
-     * @param  Collection<int, Unit>  $units
+     * Rolling Jalali month window ending in the current month.
+     *
+     * @return list<array{start: Carbon, available_days: int}>
      */
-    private function seedCases(array $patients, Collection $diseases, Collection $units): void
+    private function mapMonths(): array
     {
-        $diseaseCount = $diseases->count();
-        $unitCount = $units->count();
-        $patientsWithTwoCases = self::CASE_COUNT - self::PATIENT_COUNT;
-        $caseIndex = 0;
         $today = Carbon::today();
+        $current = Jalalian::fromCarbon($today);
+        $year = (int) $current->getYear();
+        $month = (int) $current->getMonth();
+        $months = [];
 
-        foreach ($patients as $patientIndex => $patient) {
-            if ($caseIndex >= self::CASE_COUNT) {
-                break;
-            }
+        for ($index = 0; $index < self::MONTH_WINDOW; $index++) {
+            $jalaliMonth = new Jalalian($year, $month, 1);
+            $start = Carbon::instance($jalaliMonth->toCarbon())->startOfDay();
+            $monthDays = (int) $jalaliMonth->getMonthDays();
+            $availableDays = min($monthDays, $start->diffInDays($today) + 1);
 
-            $casesForPatient = $patientIndex < $patientsWithTwoCases ? 2 : 1;
+            $months[] = [
+                'start' => $start,
+                'available_days' => max(1, $availableDays),
+            ];
 
-            for ($slot = 0; $slot < $casesForPatient && $caseIndex < self::CASE_COUNT; $slot++) {
-                $disease = $diseases[$caseIndex % $diseaseCount];
-                $unit = $units[$caseIndex % $unitCount];
+            $month--;
 
-                $diagnosedAt = $today->copy()->subDays(5 + (($caseIndex * 2) % 350));
-                $recordedAt = $diagnosedAt->copy()->addDays(1 + ($caseIndex % 4));
-
-                DiseaseCase::query()->firstOrCreate(
-                    [
-                        'patient_id' => $patient->id,
-                        'disease_id' => $disease->id,
-                    ],
-                    [
-                        'unit_id' => $unit->id,
-                        'subject_unit_id' => $unit->id,
-                        'diagnosed_at' => $diagnosedAt->toDateString(),
-                        'recorded_at' => $recordedAt->toDateString(),
-                        'fields' => $this->fieldsFor($disease, $caseIndex),
-                    ]
-                );
-
-                $caseIndex++;
+            if ($month < 1) {
+                $month = 12;
+                $year--;
             }
         }
+
+        return array_reverse($months);
     }
 
     /**
