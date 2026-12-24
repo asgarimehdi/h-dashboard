@@ -72,8 +72,10 @@ final class MapPopupEscapingTest extends TestCase
             }
         }
 
-        // A zero means the scan broke (renamed dir, changed regex), not that sinks vanished.
-        expect($sinks)->toBeGreaterThanOrEqual(5, 'هیچ sinkای در resources/js پیدا نشد — اسکن بی‌اثر شده.');
+        // Non-zero guards against a broken scan (renamed dir, changed regex).
+        // #2436 consolidated the region heat-marker popup into the polygon
+        // popup, leaving four legitimate sinks under resources/js/.
+        expect($sinks)->toBeGreaterThanOrEqual(4, 'هیچ sinkای در resources/js پیدا نشد — اسکن بی‌اثر شده.');
 
         expect($problems)->toBe([], implode("\n", array_merge(
             ['sinkهای Leaflet که محتوایشان escape نشده (CVE-2025-69993):'],

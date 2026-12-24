@@ -126,3 +126,560 @@ export function unitHeatFill(weight, maxWeight) {
 
   return diseaseColor(index);
 }
+
+// ---------------------------------------------------------------------------
+// Continuous heat surface (#2436)
+//
+// The renderer is a plain Canvas layer drawn on the existing Leaflet 1.9.4
+// map — no new dependency. One gradient is the single source of truth for the
+// painted surface and the legend, so the two can never drift apart.
+// ---------------------------------------------------------------------------
+
+/** Maximum alpha at a heat blob centre; keeps basemap and boundaries readable. */
+export const DISEASE_HEAT_MAX_OPACITY = 0.75;
+
+/** Multi-stop gradient sampled directly from the sequential DISEASE_COLORS. */
+export const DISEASE_HEAT_GRADIENT = DISEASE_COLORS.map((color, index) => ({
+  offset: DISEASE_COLORS.length > 1 ? index / (DISEASE_COLORS.length - 1) : 0,
+  color,
+}));
+
+/**
+ * @param {number} value
+ * @returns {number}
+ */
+function clamp01(value) {
+  if (!Number.isFinite(value)) return 0;
+
+  return Math.max(0, Math.min(1, value));
+}
+
+/**
+ * @param {string} hex
+ * @returns {[number, number, number]}
+ */
+function hexToRgb(hex) {
+  const raw = String(hex).replace('#', '');
+  const full =
+    raw.length === 3
+      ? raw
+          .split('')
+          .map((char) => char + char)
+          .join('')
+      : raw;
+
+  return [
+    parseInt(full.slice(0, 2), 16) || 0,
+    parseInt(full.slice(2, 4), 16) || 0,
+    parseInt(full.slice(4, 6), 16) || 0,
+  ];
+}
+
+/**
+ * @param {number} red
+ * @param {number} green
+ * @param {number} blue
+ * @returns {string}
+ */
+function rgbToHex(red, green, blue) {
+  const part = (/** @type {number} */ value) =>
+    Math.max(0, Math.min(255, Math.round(value)))
+      .toString(16)
+      .padStart(2, '0');
+
+  return `#${part(red)}${part(green)}${part(blue)}`;
+}
+
+/**
+ * Sample the shared continuous gradient at a normalized intensity in [0, 1].
+ * @param {number} ratio
+ * @returns {string}
+ */
+export function heatGradientColorAt(ratio) {
+  const value = clamp01(ratio);
+
+  for (let index = 0; index < DISEASE_HEAT_GRADIENT.length - 1; index++) {
+    const start = DISEASE_HEAT_GRADIENT[index];
+    const end = DISEASE_HEAT_GRADIENT[index + 1];
+
+    if (value <= end.offset) {
+      const span = end.offset - start.offset;
+      const local = span > 0 ? (value - start.offset) / span : 0;
+      const from = hexToRgb(start.color);
+      const to = hexToRgb(end.color);
+
+      return rgbToHex(
+        from[0] + (to[0] - from[0]) * local,
+        from[1] + (to[1] - from[1]) * local,
+        from[2] + (to[2] - from[2]) * local,
+      );
+    }
+  }
+
+  return DISEASE_HEAT_GRADIENT[DISEASE_HEAT_GRADIENT.length - 1].color;
+}
+
+/**
+ * CSS gradient used by the legend swatch — built from the same stops as the
+ * painted heat surface.
+ * @returns {string}
+ */
+export function heatGradientCss() {
+  const stops = DISEASE_HEAT_GRADIENT.map((stop) => `${stop.color} ${Math.round(stop.offset * 100)}%`).join(', ');
+
+  return `linear-gradient(90deg, ${stops})`;
+}
+
+/**
+ * Smooth, clamped zoom-dependent surface configuration. Radius shrinks and
+ * intensity/opacity ease down as zoom grows, so high zooms do not saturate
+ * and low zooms stay readable without a jump at the region/unit switch.
+ * @param {number | null | undefined} zoom
+ * @returns {{ zoom: number, radius: number, intensity: number, opacity: number }}
+ */
+export function heatZoomConfig(zoom) {
+  const parsed = numericOrNull(zoom);
+  const z = parsed === null ? 8 : parsed;
+  const t = clamp01((z - 7) / 6);
+  const eased = t * t * (3 - 2 * t);
+
+  return {
+    zoom: z,
+    radius: 34 - 16 * eased,
+    intensity: 1 - 0.3 * eased,
+    opacity: DISEASE_HEAT_MAX_OPACITY * (1 - 0.12 * eased),
+  };
+}
+
+/**
+ * Grid/cache bucket for a zoom level (#2436). Half-zoom steps keep the cache
+ * small while avoiding visible recomputation on tiny zoom changes.
+ * @param {number | null | undefined} zoom
+ * @returns {number}
+ */
+export function heatZoomBucket(zoom) {
+  const parsed = numericOrNull(zoom);
+  const z = parsed === null ? 8 : parsed;
+
+  return Math.round(z * 2) / 2;
+}
+
+/**
+ * @param {number} weightRatio
+ * @param {number | null | undefined} zoom
+ * @returns {number}
+ */
+export function heatBlobRadius(weightRatio, zoom) {
+  return heatZoomConfig(zoom).radius * (0.7 + 0.5 * clamp01(weightRatio));
+}
+
+/**
+ * @param {number} weightRatio
+ * @param {number | null | undefined} zoom
+ * @returns {number}
+ */
+export function heatBlobStrength(weightRatio, zoom) {
+  return Math.min(1, (0.35 + 0.65 * clamp01(weightRatio)) * heatZoomConfig(zoom).intensity);
+}
+
+/**
+ * Normalize a GeoJSON Polygon/MultiPolygon into polygons of lenient rings
+ * (`[[ring], ...]` outer first, then holes), skipping malformed coordinates.
+ * @param {any} geometry
+ * @returns {Array<Array<Array<[number, number]>>>}
+ */
+export function geometryPolygons(geometry) {
+  if (!geometry || !Array.isArray(geometry.coordinates)) return [];
+
+  const raw =
+    geometry.type === 'Polygon' ? [geometry.coordinates] : geometry.type === 'MultiPolygon' ? geometry.coordinates : [];
+
+  /** @type {Array<Array<Array<[number, number]>>>} */
+  const polygons = [];
+
+  for (const polygon of raw) {
+    if (!Array.isArray(polygon) || polygon.length === 0) continue;
+
+    const outer = ringPoints(polygon[0]);
+
+    if (outer.length < 3) continue;
+
+    const rings = [outer];
+
+    for (let index = 1; index < polygon.length; index++) {
+      const hole = ringPoints(polygon[index]);
+
+      if (hole.length >= 3) rings.push(hole);
+    }
+
+    polygons.push(rings);
+  }
+
+  return polygons;
+}
+
+/**
+ * @param {any} ring
+ * @returns {Array<[number, number]>}
+ */
+function ringPoints(ring) {
+  if (!Array.isArray(ring)) return [];
+
+  /** @type {Array<[number, number]>} */
+  const points = [];
+
+  for (const point of ring) {
+    if (Array.isArray(point) && point.length >= 2 && Number.isFinite(point[0]) && Number.isFinite(point[1])) {
+      points.push([point[0], point[1]]);
+    }
+  }
+
+  return points;
+}
+
+/**
+ * @param {Array<[number, number]>} ring
+ * @returns {number}
+ */
+function ringArea(ring) {
+  let area = 0;
+
+  for (let index = 0; index < ring.length; index++) {
+    const next = (index + 1) % ring.length;
+    area += ring[index][0] * ring[next][1] - ring[next][0] * ring[index][1];
+  }
+
+  return area / 2;
+}
+
+/**
+ * @param {Array<[number, number]>} ring
+ * @returns {[number, number]} [lng, lat]
+ */
+function ringCentroid(ring) {
+  let twiceArea = 0;
+  let cx = 0;
+  let cy = 0;
+
+  for (let index = 0; index < ring.length; index++) {
+    const next = (index + 1) % ring.length;
+    const factor = ring[index][0] * ring[next][1] - ring[next][0] * ring[index][1];
+    twiceArea += factor;
+    cx += (ring[index][0] + ring[next][0]) * factor;
+    cy += (ring[index][1] + ring[next][1]) * factor;
+  }
+
+  if (Math.abs(twiceArea) < 1e-12) {
+    const sum = ring.reduce(
+      (acc, point) => {
+        acc[0] += point[0];
+        acc[1] += point[1];
+
+        return acc;
+      },
+      [0, 0],
+    );
+
+    return [sum[0] / ring.length, sum[1] / ring.length];
+  }
+
+  return [cx / (3 * twiceArea), cy / (3 * twiceArea)];
+}
+
+/**
+ * @param {number} lng
+ * @param {number} lat
+ * @param {Array<[number, number]>} ring
+ * @returns {boolean}
+ */
+function pointInRing(lng, lat, ring) {
+  let inside = false;
+
+  for (let index = 0, previous = ring.length - 1; index < ring.length; previous = index++) {
+    const [xi, yi] = ring[index];
+    const [xj, yj] = ring[previous];
+    const intersects = yi > lat !== yj > lat && lng < ((xj - xi) * (lat - yi)) / (yj - yi) + xi;
+
+    if (intersects) inside = !inside;
+  }
+
+  return inside;
+}
+
+/**
+ * @param {number} lng
+ * @param {number} lat
+ * @param {Array<Array<[number, number]>>} rings
+ * @returns {boolean}
+ */
+function pointInRings(lng, lat, rings) {
+  if (rings.length === 0 || !pointInRing(lng, lat, rings[0])) return false;
+
+  for (let index = 1; index < rings.length; index++) {
+    if (pointInRing(lng, lat, rings[index])) return false;
+  }
+
+  return true;
+}
+
+/**
+ * @param {any} geometry
+ * @param {number} lat
+ * @param {number} lng
+ * @returns {boolean}
+ */
+export function pointInGeometry(geometry, lat, lng) {
+  return geometryPolygons(geometry).some((rings) => pointInRings(lng, lat, rings));
+}
+
+/**
+ * Widest horizontal scanline interval inside the polygon, used when the
+ * centroid falls outside a concave shape.
+ * @param {Array<Array<[number, number]>>} rings
+ * @returns {{ lat: number, lng: number } | null}
+ */
+function scanlineInteriorPoint(rings) {
+  const outer = rings[0];
+  const xs = outer.map((point) => point[0]);
+  const ys = outer.map((point) => point[1]);
+  const minX = Math.min(...xs);
+  const maxX = Math.max(...xs);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
+  const spans = [0.5, 0.35, 0.65, 0.2, 0.8, 0.1, 0.9];
+  let best = null;
+  let bestWidth = -1;
+
+  for (const fraction of spans) {
+    const y = minY + (maxY - minY) * fraction;
+
+    if (!(y > minY && y < maxY)) continue;
+
+    /** @type {number[]} */
+    const crossings = [];
+
+    for (let index = 0; index < outer.length; index++) {
+      const next = (index + 1) % outer.length;
+      const [x1, y1] = outer[index];
+      const [x2, y2] = outer[next];
+
+      if (y1 > y !== y2 > y) {
+        crossings.push(x1 + ((y - y1) * (x2 - x1)) / (y2 - y1));
+      }
+    }
+
+    crossings.sort((a, b) => a - b);
+
+    for (let index = 0; index + 1 < crossings.length; index += 2) {
+      const left = Math.max(crossings[index], minX);
+      const right = Math.min(crossings[index + 1], maxX);
+      const width = right - left;
+
+      if (width <= 0 || width <= bestWidth) continue;
+
+      const x = left + width / 2;
+
+      if (pointInRings(x, y, rings)) {
+        best = { lat: y, lng: x };
+        bestWidth = width;
+      }
+    }
+  }
+
+  return best;
+}
+
+/**
+ * Representative interior point of a GeoJSON Polygon/MultiPolygon (#2436).
+ * The bounding-box centre can fall outside a non-convex polygon; use the
+ * largest polygon's centroid only when it is inside, otherwise a scanline
+ * interior interval.
+ * @param {any} geometry
+ * @returns {{ lat: number, lng: number } | null}
+ */
+export function representativePoint(geometry) {
+  const polygons = geometryPolygons(geometry);
+
+  if (polygons.length === 0) return null;
+
+  let chosen = polygons[0];
+  let largest = Math.abs(ringArea(chosen[0]));
+
+  for (let index = 1; index < polygons.length; index++) {
+    const area = Math.abs(ringArea(polygons[index][0]));
+
+    if (area > largest) {
+      chosen = polygons[index];
+      largest = area;
+    }
+  }
+
+  const [lng, lat] = ringCentroid(chosen[0]);
+
+  if (Number.isFinite(lng) && Number.isFinite(lat) && pointInRings(lng, lat, chosen)) {
+    return { lat, lng };
+  }
+
+  return scanlineInteriorPoint(chosen);
+}
+
+/**
+ * Valid weighted unit heat points. Suppressed / missing / zero cells carry no
+ * weight and are absent (never fabricated); ratios are relative to the
+ * payload's largest valid weight.
+ * @param {any[]} features
+ * @returns {Array<{ lat: number, lng: number, weight: number, ratio: number, props: Record<string, any> }>}
+ */
+export function buildUnitHeatPoints(features) {
+  /** @type {Array<{ lat: number, lng: number, weight: number, ratio: number, props: Record<string, any> }>} */
+  const points = [];
+  let maxWeight = 0;
+
+  for (const feature of features ?? []) {
+    if (feature?.geometry?.type !== 'Point') continue;
+
+    const coords = Array.isArray(feature.geometry.coordinates) ? feature.geometry.coordinates : [];
+    const [lng, lat] = coords;
+
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+
+    const props = feature.properties ?? {};
+    const weight = unitHeatWeight(props);
+
+    if (weight === null || weight <= 0) continue;
+
+    if (weight > maxWeight) maxWeight = weight;
+
+    points.push({ lat, lng, weight, ratio: 0, props });
+  }
+
+  return points.map((point) => ({
+    ...point,
+    ratio: maxWeight > 0 ? clamp01(point.weight / maxWeight) : 0,
+  }));
+}
+
+/**
+ * Valid weighted region heat points from the server-assigned class. Cells
+ * without a valid rate/class or suppressed cells produce no point; each point
+ * carries the polygon geometry used to clip the painted surface.
+ * @param {any[]} features
+ * @param {Record<string, any> | null | undefined} meta
+ * @returns {Array<{ lat: number, lng: number, weight: number, ratio: number, cls: number, props: Record<string, any>, geometry: any }>}
+ */
+export function buildRegionHeatPoints(features, meta) {
+  /** @type {Array<{ lat: number, lng: number, weight: number, ratio: number, cls: number, props: Record<string, any>, geometry: any }>} */
+  const points = [];
+
+  for (const feature of features ?? []) {
+    const props = feature?.properties ?? {};
+    const cls = regionHeatClass(props, meta);
+    const weight = regionHeatWeight(props, meta);
+
+    if (cls === null || weight === null) continue;
+
+    const point = representativePoint(feature?.geometry);
+
+    if (!point) continue;
+
+    points.push({
+      lat: point.lat,
+      lng: point.lng,
+      weight,
+      ratio: clamp01(weight),
+      cls,
+      props,
+      geometry: feature.geometry,
+    });
+  }
+
+  return points;
+}
+
+/**
+ * Unit legend rows. Suppression and exact-zero rows are always present; the
+ * gradient row is built from the shared gradient constants.
+ * @param {boolean} hasWeighted
+ * @returns {Array<{ color: string, background: string, gradient?: boolean, label: string }>}
+ */
+export function buildUnitHeatLegendRows(hasWeighted) {
+  /** @type {Array<{ color: string, background: string, gradient?: boolean, label: string }>} */
+  const rows = [];
+
+  if (hasWeighted) {
+    rows.push({
+      color: DISEASE_COLORS[DISEASE_COLORS.length - 1],
+      background: heatGradientCss(),
+      gradient: true,
+      label: 'شدت نسبی موارد گزارش‌شده (کم‌رنگ → پررنگ)',
+    });
+  }
+
+  rows.push({
+    color: DISEASE_HEAT_ZERO_COLOR,
+    background: DISEASE_HEAT_ZERO_COLOR,
+    label: 'بدون مورد (۰)',
+  });
+  rows.push({
+    color: DISEASE_SUPPRESSED_COLOR,
+    background: DISEASE_SUPPRESSED_COLOR,
+    label: 'کمتر از ۵ (سرکوب‌شده)',
+  });
+
+  return rows;
+}
+
+/**
+ * Region legend rows from the server's real `meta.breaks`; swatch colours are
+ * sampled from the same gradient as the painted surface.
+ * @param {number[]} breaks
+ * @param {boolean} hasRate
+ * @param {(value: number, digits?: number) => string} [formatNumber]
+ * @returns {Array<{ color: string, background: string, label: string }>}
+ */
+export function buildRegionHeatLegendRows(breaks, hasRate, formatNumber) {
+  /** @type {Array<{ color: string, background: string, label: string }>} */
+  const rows = [];
+  const fa =
+    typeof formatNumber === 'function'
+      ? formatNumber
+      : (/** @type {number} */ value, /** @type {number} */ digits = 0) =>
+          Number(value).toLocaleString('fa-IR', {
+            minimumFractionDigits: digits,
+            maximumFractionDigits: digits,
+          });
+  const swatch = (/** @type {number} */ index) =>
+    heatGradientColorAt(Math.min(1, index / Math.max(1, DISEASE_COLORS.length - 1)));
+
+  if (hasRate && breaks.length > 0) {
+    breaks.forEach((upper, index) => {
+      const color = swatch(index);
+      rows.push({
+        color,
+        background: color,
+        label: index === 0 ? `≤ ${fa(upper, 1)}` : `${fa(breaks[index - 1], 1)} – ${fa(upper, 1)}`,
+      });
+    });
+
+    const color = swatch(rows.length);
+    rows.push({
+      color,
+      background: color,
+      label: `> ${fa(breaks[breaks.length - 1], 1)}`,
+    });
+  } else {
+    rows.push({
+      color: DISEASE_NO_DATA_COLOR,
+      background: DISEASE_NO_DATA_COLOR,
+      label: 'نرخ قابل محاسبه نیست (جمعیت ثبت نشده)',
+    });
+  }
+
+  rows.push({
+    color: DISEASE_SUPPRESSED_COLOR,
+    background: DISEASE_SUPPRESSED_COLOR,
+    label: 'کمتر از ۵ (سرکوب‌شده)',
+  });
+
+  return rows.slice(0, DISEASE_COLORS.length + 1);
+}

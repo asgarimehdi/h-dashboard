@@ -1,4 +1,5 @@
 import { test, expect, login } from '../shared/fixtures';
+import type { Page, Route } from '@playwright/test';
 
 /**
  * Issue #1385 — CSP-safe Livewire build rejected two Alpine directive
@@ -55,9 +56,7 @@ async function navigateByMenu(page: import('@playwright/test').Page, href: strin
     return !!details && !details.open;
   });
   if (collapsed) {
-    await link
-      .locator('xpath=ancestor::details/summary')
-      .click({ force: true });
+    await link.locator('xpath=ancestor::details/summary').click({ force: true });
   }
 
   await link.scrollIntoViewIfNeeded();
@@ -145,9 +144,12 @@ async function assertLegendSwatch(page: import('@playwright/test').Page) {
   // region-mode render a moment before looking for the legend.
   await page.waitForTimeout(1500);
 
-  const swatch = page.locator('#disease-legend span').filter({
-    has: page.locator('span.inline-block'),
-  }).first();
+  const swatch = page
+    .locator('#disease-legend span')
+    .filter({
+      has: page.locator('span.inline-block'),
+    })
+    .first();
 
   await expect(swatch).toBeVisible({ timeout: 15000 });
 
@@ -163,7 +165,9 @@ test.describe('maps — disease layer (#1385, #2432)', () => {
     await waitForMap(page);
   });
 
-  test('fresh page.goto(/map) renders the disease-first page with heatmap, month filter and summary', async ({ page }) => {
+  test('fresh page.goto(/map) renders the disease-first page with heatmap, month filter and summary', async ({
+    page,
+  }) => {
     await expect(page.locator('#disease-controls')).toBeVisible({ timeout: 15000 });
     await expect(page.locator('#disease-view-heatmap')).toHaveClass(/btn-primary/);
     await expect(page.locator('#disease-view-choropleth')).not.toHaveClass(/btn-primary/);
@@ -186,10 +190,7 @@ test.describe('maps — disease layer (#1385, #2432)', () => {
     const regionRequest = page.waitForResponse(
       (response) => {
         const url = new URL(response.url());
-        return (
-          url.pathname === '/api/gis/disease-map' &&
-          Number(url.searchParams.get('zoom')) < 9
-        );
+        return url.pathname === '/api/gis/disease-map' && Number(url.searchParams.get('zoom')) < 9;
       },
       { timeout: 15000 },
     );
@@ -202,10 +203,7 @@ test.describe('maps — disease layer (#1385, #2432)', () => {
     const heatmapRequest = page.waitForResponse(
       (response) => {
         const url = new URL(response.url());
-        return (
-          url.pathname === '/api/gis/disease-map' &&
-          Number(url.searchParams.get('zoom')) >= 9
-        );
+        return url.pathname === '/api/gis/disease-map' && Number(url.searchParams.get('zoom')) >= 9;
       },
       { timeout: 15000 },
     );
@@ -218,18 +216,15 @@ test.describe('maps — disease layer (#1385, #2432)', () => {
     await expect(page.locator('#disease-controls')).toBeVisible({ timeout: 15000 });
 
     // Select an earlier month; the server still snaps it to a full month.
-    const monthOptions = await page.locator('#disease_month_from option').evaluateAll((options) =>
-      options.map((option) => (option as HTMLOptionElement).value),
-    );
+    const monthOptions = await page
+      .locator('#disease_month_from option')
+      .evaluateAll((options) => options.map((option) => (option as HTMLOptionElement).value));
     const earlierMonth = monthOptions[0];
 
     const monthRequest = page.waitForResponse(
       (response) => {
         const url = new URL(response.url());
-        return (
-          url.pathname === '/api/gis/disease-map' &&
-          url.searchParams.get('from') === `${earlierMonth}/01`
-        );
+        return url.pathname === '/api/gis/disease-map' && url.searchParams.get('from') === `${earlierMonth}/01`;
       },
       { timeout: 15000 },
     );
@@ -237,18 +232,15 @@ test.describe('maps — disease layer (#1385, #2432)', () => {
     await monthRequest;
 
     // Choosing a scope option narrows the request with a validated `unit_id`.
-    const scopeOptions = await page.locator('#disease-scope option').evaluateAll((options) =>
-      options.map((option) => (option as HTMLOptionElement).value),
-    );
+    const scopeOptions = await page
+      .locator('#disease-scope option')
+      .evaluateAll((options) => options.map((option) => (option as HTMLOptionElement).value));
     if (scopeOptions.length > 1) {
       const chosenUnit = scopeOptions[scopeOptions.length - 1];
       const scopeRequest = page.waitForResponse(
         (response) => {
           const url = new URL(response.url());
-          return (
-            url.pathname === '/api/gis/disease-map' &&
-            url.searchParams.get('unit_id') === chosenUnit
-          );
+          return url.pathname === '/api/gis/disease-map' && url.searchParams.get('unit_id') === chosenUnit;
         },
         { timeout: 15000 },
       );
@@ -285,5 +277,362 @@ test.describe('maps — disease layer (#1385, #2432)', () => {
     expect(diseaseId, 'a disease must be selected after the toggle').toBeGreaterThan(0);
 
     await assertLegendSwatch(page);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Issue #2436 — continuous Canvas heat surface, zoom behaviour, legend sync,
+// suppression and loading/empty/error states. Payloads are stubbed so the
+// assertions do not depend on disease_cases seeded in the e2e database.
+// ---------------------------------------------------------------------------
+
+const TILE_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  'base64',
+);
+
+const UNIT_META = {
+  level: 'unit',
+  zoom_switch: 9,
+  classes: 0,
+  breaks: [],
+  unmapped_cases: 0,
+  unmapped_suppressed: false,
+};
+
+const UNIT_PAYLOAD = {
+  type: 'FeatureCollection',
+  features: [
+    {
+      type: 'Feature',
+      properties: {
+        level: 'unit',
+        unit_id: 1,
+        name: 'واحد الف',
+        cases: 10,
+        suppressed: false,
+      },
+      geometry: { type: 'Point', coordinates: [48.47, 36.67] },
+    },
+    {
+      type: 'Feature',
+      properties: {
+        level: 'unit',
+        unit_id: 2,
+        name: 'واحد سرکوب‌شده',
+        cases: null,
+        suppressed: true,
+      },
+      geometry: { type: 'Point', coordinates: [48.48, 36.67] },
+    },
+    {
+      type: 'Feature',
+      properties: {
+        level: 'unit',
+        unit_id: 3,
+        name: 'واحد صفر',
+        cases: 0,
+        suppressed: false,
+      },
+      geometry: { type: 'Point', coordinates: [48.49, 36.67] },
+    },
+  ],
+  meta: UNIT_META,
+};
+
+function lPolygon(lng: number, lat: number) {
+  return {
+    type: 'Polygon',
+    coordinates: [
+      [
+        [lng, lat],
+        [lng + 0.2, lat],
+        [lng + 0.2, lat + 0.05],
+        [lng + 0.05, lat + 0.05],
+        [lng + 0.05, lat + 0.2],
+        [lng, lat + 0.2],
+        [lng, lat],
+      ],
+    ],
+  };
+}
+
+function regionPayload(breaks: number[], validCount: number) {
+  const features = [
+    {
+      type: 'Feature',
+      properties: {
+        level: 'county',
+        region_id: 1,
+        name: 'منطقه معتبر',
+        cases: 12,
+        population: 1000,
+        rate: 120,
+        class: 2,
+        suppressed: false,
+      },
+      geometry: lPolygon(48.35, 36.5),
+    },
+    {
+      type: 'Feature',
+      properties: {
+        level: 'county',
+        region_id: 2,
+        name: 'منطقه سرکوب‌شده',
+        cases: null,
+        population: 1000,
+        rate: null,
+        class: null,
+        suppressed: true,
+      },
+      geometry: lPolygon(48.6, 36.5),
+    },
+    {
+      type: 'Feature',
+      properties: {
+        level: 'county',
+        region_id: 3,
+        name: 'منطقه بدون نرخ',
+        cases: null,
+        population: null,
+        rate: null,
+        class: null,
+        suppressed: false,
+      },
+      geometry: lPolygon(48.35, 36.75),
+    },
+  ];
+
+  if (validCount > 1) {
+    features.push({
+      type: 'Feature',
+      properties: {
+        level: 'county',
+        region_id: 4,
+        name: 'منطقه دوم',
+        cases: 30,
+        population: 1000,
+        rate: 300,
+        class: 4,
+        suppressed: false,
+      },
+      geometry: lPolygon(48.6, 36.75),
+    });
+  }
+
+  return {
+    type: 'FeatureCollection',
+    features,
+    meta: {
+      level: 'region',
+      zoom_switch: 9,
+      classes: 5,
+      breaks,
+      unmapped_cases: 0,
+      unmapped_suppressed: false,
+    },
+  };
+}
+
+async function fulfillJson(route: Route, payload: unknown, status = 200) {
+  await route.fulfill({
+    status,
+    contentType: 'application/json',
+    body: JSON.stringify(payload),
+  });
+}
+
+async function openStubbedMap(page: Page, mapHandler: (route: Route, url: URL) => Promise<void> | void) {
+  await page.route(/\/tiles\//, (route) => route.fulfill({ status: 200, contentType: 'image/png', body: TILE_PNG }));
+  await page.route('**/api/gis/diseases', (route) =>
+    fulfillJson(route, [
+      { id: 1, name_fa: 'بیماری آزمایشی' },
+      { id: 2, name_fa: 'بیماری دوم' },
+    ]),
+  );
+  await page.route('**/api/gis/disease-stats**', (route) =>
+    fulfillJson(route, { cases: null, population: null, rate: null, suppressed: true }),
+  );
+  await page.route('**/api/gis/disease-map**', async (route) => mapHandler(route, new URL(route.request().url())));
+
+  await login(page);
+  await page.goto('/map');
+}
+
+async function setMapZoom(page: Page, zoom: number) {
+  // The maps.map component may create the live instance after the host's
+  // first paint; wait for the store (and its onReady consumers) instead of
+  // silently dropping setZoom() on a null map.
+  await page.waitForFunction(
+    (value) => {
+      const map = (window as any).Alpine?.store('map')?.get();
+      if (!map) return false;
+      map.setZoom(value);
+      return Math.abs(map.getZoom() - value) < 1e-6;
+    },
+    zoom,
+    { timeout: 15000 },
+  );
+}
+
+function heatPoints(page: Page, level: 'region' | 'unit') {
+  return page.evaluate((targetLevel) => {
+    const canvas = document.querySelector(`.disease-heat-surface[data-heat-level="${targetLevel}"]`);
+    return Number(canvas?.getAttribute('data-heat-points') ?? -1);
+  }, level);
+}
+
+test.describe('maps — disease continuous heat surface (#2436)', () => {
+  test('region heat is clipped and zoom-scaled without duplicate sub-threshold requests', async ({ page }) => {
+    let mapRequests = 0;
+
+    await openStubbedMap(page, async (route, url) => {
+      mapRequests += 1;
+      const zoom = Number(url.searchParams.get('zoom'));
+      await fulfillJson(route, zoom < 9 ? regionPayload([1, 2, 3, 4], 1) : UNIT_PAYLOAD);
+    });
+
+    await expect(page.locator('#disease-controls')).toBeVisible({ timeout: 15000 });
+
+    await setMapZoom(page, 8);
+    await expect.poll(() => heatPoints(page, 'region'), { timeout: 15000 }).toBe(1);
+
+    const canvas = page.locator('.disease-heat-surface[data-heat-level="region"]');
+    await expect(canvas).toHaveAttribute('data-heat-clip', 'polygons');
+    await expect(canvas).toHaveAttribute('data-heat-zoom', '8');
+    await expect(canvas).toHaveAttribute('data-heat-max-opacity', '0.75');
+    await expect(page.locator('#disease-legend')).toContainText('کمتر از ۵');
+    await expect(page.locator('#disease-legend-hint')).toContainText('مرکز مناطق');
+    await expect(page.locator('#disease-legend-hint')).toContainText('نه گسترش واقعی بیماری');
+
+    await page.waitForTimeout(500);
+    const requestsAtRegion = mapRequests;
+    const radiusAt8 = Number(await canvas.getAttribute('data-heat-radius'));
+
+    // Still below the region/unit switch: same payload key, no new request,
+    // but the smooth zoom config enlarges the blobs.
+    await setMapZoom(page, 6);
+    await expect(canvas).toHaveAttribute('data-heat-zoom', '6', { timeout: 15000 });
+    const radiusAt6 = Number(await canvas.getAttribute('data-heat-radius'));
+    expect(radiusAt6).toBeGreaterThan(radiusAt8);
+
+    await page.waitForTimeout(600);
+    expect(mapRequests).toBe(requestsAtRegion);
+  });
+
+  test('unit heat weights only valid counts and keeps the relative legend meaning', async ({ page }) => {
+    await openStubbedMap(page, async (route, url) => {
+      const zoom = Number(url.searchParams.get('zoom'));
+      await fulfillJson(route, zoom < 9 ? regionPayload([1, 2, 3, 4], 1) : UNIT_PAYLOAD);
+    });
+
+    await expect(page.locator('#disease-controls')).toBeVisible({ timeout: 15000 });
+    await expect.poll(() => heatPoints(page, 'unit'), { timeout: 15000 }).toBe(1);
+
+    const canvas = page.locator('.disease-heat-surface[data-heat-level="unit"]');
+    await expect(canvas).toHaveAttribute('data-heat-clip', 'radial');
+    await expect(page.locator('#map svg path.disease-unit-marker')).toHaveCount(3, {
+      timeout: 15000,
+    });
+    await expect(page.locator('#disease-legend-hint')).toContainText('شدت نسبی');
+    await expect(page.locator('#disease-legend-hint')).toContainText('مرکز واحدها');
+    await expect(page.locator('#disease-legend-hint')).toContainText('نه گسترش واقعی بیماری');
+
+    const legend = page.locator('#disease-legend');
+    await expect(legend).toContainText('شدت نسبی موارد گزارش‌شده');
+    await expect(legend).toContainText('بدون مورد');
+    await expect(legend).toContainText('کمتر از ۵');
+
+    const style = await legend.locator('span.inline-block').first().getAttribute('style');
+    expect(style).toContain('linear-gradient');
+  });
+
+  test('changing a filter updates heat points and legend together', async ({ page }) => {
+    await openStubbedMap(page, async (route, url) => {
+      const zoom = Number(url.searchParams.get('zoom'));
+      const disease = url.searchParams.get('disease');
+
+      if (zoom >= 9) {
+        await fulfillJson(route, UNIT_PAYLOAD);
+        return;
+      }
+
+      await fulfillJson(route, disease === '2' ? regionPayload([10, 20, 30, 40], 2) : regionPayload([1, 2, 3, 4], 1));
+    });
+
+    await expect(page.locator('#disease-controls')).toBeVisible({ timeout: 15000 });
+    await page.waitForFunction(
+      () => (document.querySelector('#disease-select') as HTMLSelectElement | null)?.options.length === 3,
+      undefined,
+      { timeout: 15000 },
+    );
+
+    await setMapZoom(page, 8);
+    await expect.poll(() => heatPoints(page, 'region'), { timeout: 15000 }).toBe(1);
+
+    const legend = page.locator('#disease-legend');
+    const before = (await legend.innerText()).trim();
+
+    const nextRegionRequest = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return (
+        url.pathname === '/api/gis/disease-map' &&
+        url.searchParams.get('disease') === '2' &&
+        Number(url.searchParams.get('zoom')) < 9
+      );
+    });
+    await page.locator('#disease-select').selectOption('2');
+    await nextRegionRequest;
+
+    await expect.poll(() => heatPoints(page, 'region'), { timeout: 15000 }).toBe(2);
+    const after = (await legend.innerText()).trim();
+    expect(after).not.toBe(before);
+    expect(after).toContain('کمتر از ۵');
+  });
+
+  test('shows a loading spinner until the disease payload arrives', async ({ page }) => {
+    let release = () => {};
+
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    await openStubbedMap(page, async (route) => {
+      await gate;
+      await fulfillJson(route, UNIT_PAYLOAD);
+    });
+
+    await expect(page.locator('#disease-controls')).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('#disease-loading')).toBeVisible({ timeout: 15000 });
+
+    release();
+
+    await expect(page.locator('#disease-loading')).toBeHidden({ timeout: 15000 });
+    await expect.poll(() => heatPoints(page, 'unit'), { timeout: 15000 }).toBe(1);
+  });
+
+  test('renders an explicit empty state with no heat points', async ({ page }) => {
+    await openStubbedMap(page, (route) =>
+      fulfillJson(route, {
+        type: 'FeatureCollection',
+        features: [],
+        meta: UNIT_META,
+      }),
+    );
+
+    await expect(page.locator('#disease-error')).toContainText('داده‌ای ثبت نشده است', {
+      timeout: 15000,
+    });
+    await expect(page.locator('.disease-heat-surface[data-heat-level="unit"]')).toHaveAttribute(
+      'data-heat-points',
+      '0',
+    );
+    await expect(page.locator('#disease-legend')).toBeHidden();
+  });
+
+  test('renders an error message when the disease map request fails', async ({ page }) => {
+    await openStubbedMap(page, (route) => fulfillJson(route, { message: 'Server Error' }, 500));
+
+    await expect(page.locator('#disease-error')).toContainText('بارگذاری لایه بیماری ناموفق بود.', { timeout: 15000 });
   });
 });
