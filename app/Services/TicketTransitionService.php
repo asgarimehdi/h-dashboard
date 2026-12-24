@@ -46,7 +46,9 @@ use Illuminate\Support\Facades\DB;
  *      complete — locked status is `accepted`;
  *      reject  — locked status is one of `Ticket::OPEN_STATUSES` (#1609);
  *      forward — only the closed guard (#929); no status rule, matching the
- *                two single-ticket web paths it replaces.
+ *                two single-ticket web paths it replaces. A repeat forward
+ *                to the row's current unit while already `forwarded` is a
+ *                no-op (#2442).
  *  - The service never calls `auth()`, `session()` or `Storage`. The actor id
  *    is a parameter (#836); the adapters keep permission checks, request
  *    validation, scoped reads, file storage and user-facing messages.
@@ -263,6 +265,18 @@ final class TicketTransitionService
      * stored are recorded against the new activity row. No `ActivityLog` and no
      * creator notification.
      *
+     * #2442 (following #2434 on assign): forwarding to the unit the locked row
+     * already sits in while `status = 'forwarded'` is a retry, not a
+     * transition. With no attachments it succeeds without writing the ticket
+     * row, creating a `forwarded` Activity or notifying the unit — even when
+     * an assignee exists, so a late retry cannot unassign the ticket or clear
+     * `accepted_at`. A non-empty note is new information: only its Activity is
+     * recorded, with no unit notification. Attachments opt out of the no-op
+     * (the adapter already stored them before this transaction, so skipping
+     * the write would orphan the files). The check runs after the
+     * lock/scope/closed/destination gates, leaving their order (#2378/#929/#2307)
+     * unchanged.
+     *
      * @param  list<array{path: string, file_name: string, file_size: int}>  $attachments
      * @param  array<int|string>|null  $accessibleUnitIds
      */
@@ -306,6 +320,29 @@ final class TicketTransitionService
 
             $targetUnitName = (string) $targetUnit->name;
 
+            $description = 'ارجاع تیکت به واحد: '.$targetUnitName;
+
+            if ($note !== null && $note !== '') {
+                $description .= ' | توضیحات: '.$note;
+            }
+
+            $isRepeatSameUnitForward = (int) $row->unit_id === $targetUnitId
+                && (string) $row->status === 'forwarded'
+                && $attachments === [];
+
+            if ($isRepeatSameUnitForward) {
+                if ($note !== null && $note !== '') {
+                    $ticket->activities()->create([
+                        'user_id' => $actorId,
+                        'action' => 'forwarded',
+                        'description' => $description,
+                        'to_unit_id' => $targetUnitId,
+                    ]);
+                }
+
+                return TicketTransitionResult::success($ticket);
+            }
+
             $ticket->update([
                 'unit_id' => $targetUnitId,
                 'status' => 'forwarded',
@@ -314,12 +351,6 @@ final class TicketTransitionService
                 // acceptance" state, so a previous acceptance timestamp is stale.
                 'accepted_at' => null,
             ]);
-
-            $description = 'ارجاع تیکت به واحد: '.$targetUnitName;
-
-            if ($note !== null && $note !== '') {
-                $description .= ' | توضیحات: '.$note;
-            }
 
             $activity = $ticket->activities()->create([
                 'user_id' => $actorId,

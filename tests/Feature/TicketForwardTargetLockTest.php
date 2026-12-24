@@ -212,6 +212,56 @@ class TicketForwardTargetLockTest extends TestCase
     }
 
     /**
+     * #2442 decision 3: an attachment-bearing web forward opts out of the
+     * same-unit no-op. The adapter already stored the file before the service
+     * transaction, so the normal transition must still run and record the
+     * Activity + attachment row instead of orphaning the file.
+     */
+    public function test_forward_repeat_to_current_unit_with_attachments_still_records_activity_and_attachment(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->actor();
+        $unit->update(['is_active' => true, 'can_receive_tickets' => true]);
+
+        $ticket = $this->makeTicket($user, $unit, [
+            'status' => 'forwarded',
+            'current_assignee_id' => $user->id,
+            'accepted_at' => now()->subHour(),
+        ]);
+
+        $result = app(TicketTransitionService::class)->forward(
+            $ticket,
+            $user->id,
+            $unit->id,
+            'یادداشت پیوست',
+            [['path' => 'attachments/keep.pdf', 'file_name' => 'keep.pdf', 'file_size' => 123]],
+        );
+
+        $this->assertTrue($result->ok);
+
+        $fresh = $ticket->fresh();
+        $this->assertSame('forwarded', $fresh->status);
+        $this->assertSame($unit->id, $fresh->unit_id);
+        $this->assertNull($fresh->current_assignee_id);
+        $this->assertNull($fresh->accepted_at);
+
+        $activity = TaskActivity::query()
+            ->where('ticket_id', $ticket->id)
+            ->where('action', 'forwarded')
+            ->sole();
+
+        $this->assertDatabaseHas('attachments', [
+            'ticket_id' => $ticket->id,
+            'activity_id' => $activity->id,
+            'file_path' => 'attachments/keep.pdf',
+            'file_name' => 'keep.pdf',
+            'file_size' => 123,
+        ]);
+        $this->assertSame(1, DB::table('notifications')
+            ->where('type', 'ticket_forwarded')
+            ->count());
+    }
+
+    /**
      * @param  list<string>  $sql
      */
     private function firstLockingIndex(array $sql, string $needle): ?int

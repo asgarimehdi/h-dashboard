@@ -17,6 +17,7 @@ use Illuminate\Database\DatabaseManager;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Session;
 use Illuminate\Support\Facades\Storage;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Spatie\Permission\PermissionRegistrar;
@@ -2632,6 +2633,244 @@ class TicketApiTest extends TestCase
             ->where('type', 'ticket_forwarded')
             ->count());
         $this->assertSame(0, DB::table('activity_logs')->count());
+    }
+
+    /**
+     * #2442: a repeated forward to the unit the ticket already sits in while
+     * it is `forwarded` is a retry, not a new transition. It must not add a
+     * second `forwarded` Activity or notify the unit again.
+     */
+    public function test_forward_repeat_to_current_unit_without_note_is_a_noop(): void
+    {
+        ['user' => $user, 'target' => $target, 'recipient' => $recipient, 'ticket' => $ticket, 'token' => $token] = $this->sameUnitForwardRetryFixture();
+
+        $this->apiPost("/api/tickets/{$ticket->id}/forward", [
+            'unit_id' => $target->id,
+        ], $token)
+            ->assertStatus(200)
+            ->assertJsonPath('data.status', 'forwarded')
+            ->assertJsonPath('data.unit_id', $target->id);
+
+        $activitiesAfterFirst = TaskActivity::query()
+            ->where('ticket_id', $ticket->id)
+            ->where('action', 'forwarded')
+            ->count();
+        $notificationsAfterFirst = DB::table('notifications')
+            ->where('type', 'ticket_forwarded')
+            ->count();
+
+        $this->assertSame(1, $activitiesAfterFirst);
+        $this->assertSame(1, DB::table('notifications')
+            ->where('user_id', $recipient->id)
+            ->where('type', 'ticket_forwarded')
+            ->count());
+
+        // The ticket now lives in the target, so the retrying caller's scope
+        // is the target unit.
+        Session::put('current_unit_id', $target->id);
+
+        $response = $this->apiPost("/api/tickets/{$ticket->id}/forward", [
+            'unit_id' => $target->id,
+        ], $token);
+
+        $response->assertStatus(200)
+            ->assertJsonPath('data.status', 'forwarded')
+            ->assertJsonPath('data.unit_id', $target->id)
+            ->assertJsonPath('data.current_assignee_id', null);
+
+        $fresh = $ticket->fresh();
+        $this->assertSame('forwarded', $fresh->status);
+        $this->assertSame($target->id, $fresh->unit_id);
+        $this->assertNull($fresh->current_assignee_id);
+        $this->assertNull($fresh->accepted_at);
+        $this->assertSame($activitiesAfterFirst, TaskActivity::query()
+            ->where('ticket_id', $ticket->id)
+            ->where('action', 'forwarded')
+            ->count());
+        $this->assertSame($notificationsAfterFirst, DB::table('notifications')
+            ->where('type', 'ticket_forwarded')
+            ->count());
+        $this->assertSame(1, DB::table('notifications')
+            ->where('user_id', $recipient->id)
+            ->where('type', 'ticket_forwarded')
+            ->count());
+    }
+
+    /**
+     * #2442: a late retry after the ticket was assigned to a user in the
+     * destination unit must not silently unassign it or clear `accepted_at`,
+     * and must not write another Activity or notification.
+     */
+    public function test_forward_repeat_to_current_unit_after_assign_preserves_assignee_and_accepted_at(): void
+    {
+        ['target' => $target, 'ticket' => $ticket, 'token' => $token] = $this->sameUnitForwardRetryFixture();
+        $teammate = $this->createSecondUserInUnit($target);
+
+        $this->apiPost("/api/tickets/{$ticket->id}/forward", [
+            'unit_id' => $target->id,
+        ], $token)->assertStatus(200);
+
+        Session::put('current_unit_id', $target->id);
+
+        $this->apiPost("/api/tickets/{$ticket->id}/assign", [
+            'assignee_id' => $teammate->id,
+        ], $token)->assertStatus(200)
+            ->assertJsonPath('data.current_assignee_id', $teammate->id);
+
+        $acceptedAt = now()->subHour()->startOfSecond();
+        $ticket->fresh()->update(['accepted_at' => $acceptedAt]);
+
+        $activityCountBefore = TaskActivity::query()->where('ticket_id', $ticket->id)->count();
+        $notificationCountBefore = DB::table('notifications')->count();
+
+        $response = $this->apiPost("/api/tickets/{$ticket->id}/forward", [
+            'unit_id' => $target->id,
+        ], $token);
+
+        $response->assertStatus(200)
+            ->assertJsonPath('data.status', 'forwarded')
+            ->assertJsonPath('data.unit_id', $target->id)
+            ->assertJsonPath('data.current_assignee_id', $teammate->id);
+
+        $fresh = $ticket->fresh();
+        $this->assertSame('forwarded', $fresh->status);
+        $this->assertSame($target->id, $fresh->unit_id);
+        $this->assertSame($teammate->id, $fresh->current_assignee_id);
+        $this->assertNotNull($fresh->accepted_at);
+        $this->assertTrue($fresh->accepted_at->equalTo($acceptedAt));
+        $this->assertSame($activityCountBefore, TaskActivity::query()->where('ticket_id', $ticket->id)->count());
+        $this->assertSame($notificationCountBefore, DB::table('notifications')->count());
+    }
+
+    /**
+     * #2442 negative control: the repeat guard only applies to the current
+     * unit. Forwarding to a DIFFERENT unit still performs the full transition:
+     * move, unassign, clear `accepted_at`, record the Activity and notify.
+     */
+    public function test_forward_to_a_different_unit_still_moves_and_notifies(): void
+    {
+        ['source' => $source, 'target' => $target, 'recipient' => $recipient, 'ticket' => $ticket, 'token' => $token] = $this->sameUnitForwardRetryFixture();
+        $assignee = $this->createSecondUserInUnit($source);
+        $acceptedAt = now()->subHour()->startOfSecond();
+
+        $ticket->update([
+            'status' => 'forwarded',
+            'current_assignee_id' => $assignee->id,
+            'accepted_at' => $acceptedAt,
+        ]);
+
+        $response = $this->apiPost("/api/tickets/{$ticket->id}/forward", [
+            'unit_id' => $target->id,
+        ], $token);
+
+        $response->assertStatus(200)
+            ->assertJsonPath('data.status', 'forwarded')
+            ->assertJsonPath('data.unit_id', $target->id)
+            ->assertJsonPath('data.current_assignee_id', null);
+
+        $fresh = $ticket->fresh();
+        $this->assertSame('forwarded', $fresh->status);
+        $this->assertSame($target->id, $fresh->unit_id);
+        $this->assertNull($fresh->current_assignee_id);
+        $this->assertNull($fresh->accepted_at);
+
+        $activity = TaskActivity::query()
+            ->where('ticket_id', $ticket->id)
+            ->where('action', 'forwarded')
+            ->firstOrFail();
+        $this->assertSame($target->id, $activity->to_unit_id);
+        $this->assertSame(1, DB::table('notifications')
+            ->where('user_id', $recipient->id)
+            ->where('type', 'ticket_forwarded')
+            ->count());
+    }
+
+    /**
+     * #2442 decision 2: a repeated forward with a non-empty note records only
+     * the note Activity; it leaves status/assignee/accepted_at untouched and
+     * does not notify the unit again.
+     */
+    public function test_forward_repeat_to_current_unit_with_note_records_only_the_note_activity(): void
+    {
+        ['target' => $target, 'ticket' => $ticket, 'token' => $token] = $this->sameUnitForwardRetryFixture();
+        $teammate = $this->createSecondUserInUnit($target);
+
+        $this->apiPost("/api/tickets/{$ticket->id}/forward", [
+            'unit_id' => $target->id,
+        ], $token)->assertStatus(200);
+
+        Session::put('current_unit_id', $target->id);
+
+        $this->apiPost("/api/tickets/{$ticket->id}/assign", [
+            'assignee_id' => $teammate->id,
+        ], $token)->assertStatus(200);
+
+        $acceptedAt = now()->subHour()->startOfSecond();
+        $ticket->fresh()->update(['accepted_at' => $acceptedAt]);
+
+        $activityCountBefore = TaskActivity::query()->where('ticket_id', $ticket->id)->count();
+        $notificationCountBefore = DB::table('notifications')->count();
+
+        $response = $this->apiPost("/api/tickets/{$ticket->id}/forward", [
+            'unit_id' => $target->id,
+            'note' => 'یادداشت تکراری',
+        ], $token);
+
+        $response->assertStatus(200)
+            ->assertJsonPath('data.status', 'forwarded')
+            ->assertJsonPath('data.unit_id', $target->id)
+            ->assertJsonPath('data.current_assignee_id', $teammate->id);
+
+        $fresh = $ticket->fresh();
+        $this->assertSame('forwarded', $fresh->status);
+        $this->assertSame($target->id, $fresh->unit_id);
+        $this->assertSame($teammate->id, $fresh->current_assignee_id);
+        $this->assertNotNull($fresh->accepted_at);
+        $this->assertTrue($fresh->accepted_at->equalTo($acceptedAt));
+        $this->assertSame($activityCountBefore + 1, TaskActivity::query()->where('ticket_id', $ticket->id)->count());
+        $this->assertSame($notificationCountBefore, DB::table('notifications')->count());
+
+        $noteActivity = TaskActivity::query()
+            ->where('ticket_id', $ticket->id)
+            ->orderByDesc('id')
+            ->firstOrFail();
+        $this->assertSame('forwarded', $noteActivity->action);
+        $this->assertSame($target->id, $noteActivity->to_unit_id);
+        $this->assertStringContainsString('یادداشت تکراری', (string) $noteActivity->description);
+        $this->assertStringContainsString($target->name, (string) $noteActivity->description);
+    }
+
+    /**
+     * #2442: a forward from the caller's source unit into a receiving target,
+     * with the caller also a member of the target so retries after the move
+     * still pass the adapter's source-unit scope gate.
+     *
+     * @return array{user: User, source: Unit, target: Unit, recipient: User, ticket: Ticket, token: string}
+     */
+    private function sameUnitForwardRetryFixture(): array
+    {
+        ['user' => $user, 'unit' => $source] = $this->createUserWithUnit([
+            'create_ticket',
+            'view_assigned_tickets',
+            'view_all_tickets',
+            'manage_unit_tickets',
+        ], 'admin');
+
+        $target = Unit::factory()->create(['is_active' => true, 'can_receive_tickets' => true]);
+        $recipient = $this->createSecondUserInUnit($target);
+        $user->units()->attach($target->id, ['role' => 'staff', 'is_primary' => false]);
+
+        $ticket = $this->createAssignedTicket($user, $source, 'created');
+        $token = $this->createApiToken($user, ['tickets:write']);
+
+        return [
+            'user' => $user,
+            'source' => $source,
+            'target' => $target,
+            'recipient' => $recipient,
+            'ticket' => $ticket,
+            'token' => $token,
+        ];
     }
 
     public function test_forward_closed_ticket_returns_422(): void
