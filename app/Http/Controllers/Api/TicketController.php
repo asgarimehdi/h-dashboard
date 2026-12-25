@@ -27,6 +27,7 @@ use Dedoc\Scramble\Attributes\QueryParameter;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
@@ -484,12 +485,51 @@ class TicketController extends Controller
         // #1633: a closed ticket is immutable. Same locked-row guard as assign()
         // (#1608) — a pre-check on the bound model would leave the same
         // check-then-act window a concurrent complete()/reject() can slip through.
+        //
+        // #2453: the diff against the validated payload is taken on the locked
+        // row BEFORE any write, so a same-value or empty retry is a true no-op
+        // (no updated_at bump, Activity or notification) and a real edit's
+        // before/after cannot come from the stale pre-lock bound model.
+        $actorId = (int) $request->user()->id;
+        $activityId = 0;
+        /** @var int|null $creatorId */
+        $creatorId = null;
+        /** @var int|null $assigneeId */
+        $assigneeId = null;
+        $changedFieldsText = '';
+
         $transition = $this->atomicTransition(
             $ticket,
             [],
             $validated,
             rejectClosed: true,
             accessibleUnitIds: $request->accessibleIds(),
+            noopWhen: fn (object $row): bool => $this->ticketUpdateChanges($row, $validated) === [],
+            afterWrite: function (object $lockedRow) use (
+                $ticket,
+                $actorId,
+                $validated,
+                &$activityId,
+                &$creatorId,
+                &$assigneeId,
+                &$changedFieldsText,
+            ): void {
+                $changes = $this->ticketUpdateChanges($lockedRow, $validated);
+                $changedFieldsText = implode('، ', $this->ticketUpdateFieldLabels($changes));
+
+                $creatorId = ($lockedRow->user_id ?? null) === null ? null : (int) $lockedRow->user_id;
+                $assigneeId = ($lockedRow->current_assignee_id ?? null) === null
+                    ? null
+                    : (int) $lockedRow->current_assignee_id;
+
+                $activity = $ticket->activities()->create([
+                    'user_id' => $actorId,
+                    'action' => 'updated',
+                    'description' => $this->ticketUpdateDescription($changes),
+                ]);
+
+                $activityId = (int) $activity->id;
+            },
         );
 
         if ($transition === self::TRANSITION_OUT_OF_SCOPE) {
@@ -500,8 +540,50 @@ class TicketController extends Controller
             return response()->json(['message' => 'Ticket no longer exists.'], 422);
         }
 
-        if ($transition !== self::TRANSITION_OK) {
+        if ($transition !== self::TRANSITION_OK && $transition !== self::TRANSITION_NOOP) {
             return response()->json(['message' => 'Closed tickets cannot be edited.'], 422);
+        }
+
+        // #2453: creator + current assignee, both from the locked row, exclude
+        // the actor, dedupe and skip nulls. The dedupe key is the update
+        // Activity (one per real edit), like #2434 assign. atomicTransition()
+        // has already committed here; a dispatch failure must not turn the
+        // committed edit into a 500.
+        if ($transition === self::TRANSITION_OK && $activityId > 0) {
+            $recipientIds = [];
+
+            foreach ([$creatorId, $assigneeId] as $recipientId) {
+                if ($recipientId === null
+                    || $recipientId === $actorId
+                    || in_array($recipientId, $recipientIds, true)) {
+                    continue;
+                }
+
+                $recipientIds[] = $recipientId;
+            }
+
+            foreach ($recipientIds as $recipientId) {
+                try {
+                    SendNotificationJob::dispatch(
+                        $recipientId,
+                        'ticket_updated',
+                        'تیکت ویرایش شد',
+                        "تیکت #{$ticket->ticket_code} ویرایش شد - فیلدهای تغییرکرده: {$changedFieldsText}",
+                        'o-ticket',
+                        'text-info',
+                        route('tickets.inbox', $ticket->id),
+                        ['ticket_id' => (int) $ticket->id],
+                        "ticket_updated:{$ticket->id}:{$activityId}",
+                    );
+                } catch (\Throwable $e) {
+                    Log::error('Ticket update notification dispatch failed', [
+                        'ticket_id' => (int) $ticket->id,
+                        'recipient_id' => $recipientId,
+                        'activity_id' => $activityId,
+                        'error' => $e->getMessage(),
+                    ]);
+                }
+            }
         }
 
         return response()->json([
@@ -897,6 +979,7 @@ class TicketController extends Controller
      * @param  array{status?: string, current_assignee_id?: int}  $expected
      * @param  array<string, mixed>  $attributes
      * @param  array<int|string>|null  $accessibleUnitIds
+     * @param  (Closure(object): bool)|null  $noopWhen
      * @return string one of the TRANSITION_* constants
      */
     private function atomicTransition(
@@ -906,9 +989,10 @@ class TicketController extends Controller
         bool $rejectClosed = false,
         ?array $accessibleUnitIds = null,
         bool $noopOnSameAssigneeForwarded = false,
+        ?Closure $noopWhen = null,
         ?Closure $afterWrite = null,
     ): string {
-        return DB::transaction(function () use ($ticket, $expected, $attributes, $rejectClosed, $accessibleUnitIds, $noopOnSameAssigneeForwarded, $afterWrite): string {
+        return DB::transaction(function () use ($ticket, $expected, $attributes, $rejectClosed, $accessibleUnitIds, $noopOnSameAssigneeForwarded, $noopWhen, $afterWrite): string {
             // #2140: the raw `SELECT ... FOR UPDATE` lives in one shared helper
             // (TicketTransitionService::lockTicket) so the attachment upload
             // path does not copy a third spelling of it.
@@ -946,6 +1030,12 @@ class TicketController extends Controller
                 && (string) $row->status === 'forwarded'
                 && $row->current_assignee_id !== null
                 && (int) $row->current_assignee_id === (int) ($attributes['current_assignee_id'] ?? 0)) {
+                return self::TRANSITION_NOOP;
+            }
+
+            // #2453: caller-supplied no-op predicate evaluated on the locked
+            // row before any write (update() uses it for its field diff).
+            if ($noopWhen !== null && $noopWhen($row)) {
                 return self::TRANSITION_NOOP;
             }
 
@@ -1050,6 +1140,131 @@ class TicketController extends Controller
         }
 
         return ActorLabel::name($user) ?? 'کاربر بدون پروفایل';
+    }
+
+    /**
+     * #2453: fields that actually changed between the locked row snapshot and
+     * the validated update payload. Only keys present in `$validated` count
+     * (`deadline: null` clears; an absent key leaves the field untouched).
+     * Deadlines compare by parsed timestamp so the API's `Y-m-d` and the
+     * database's datetime spelling of the same moment are equal.
+     *
+     * @param  array<string, mixed>  $validated
+     * @return array<string, array{from: mixed, to: mixed}>
+     */
+    private function ticketUpdateChanges(object $row, array $validated): array
+    {
+        $changes = [];
+
+        foreach (['subject', 'content'] as $field) {
+            $old = $row->{$field} ?? null;
+
+            if (array_key_exists($field, $validated) && (string) $old !== (string) $validated[$field]) {
+                $changes[$field] = ['from' => null, 'to' => null];
+            }
+        }
+
+        if (array_key_exists('priority', $validated)) {
+            $old = $row->priority ?? null;
+
+            if ((string) $old !== (string) $validated['priority']) {
+                $changes['priority'] = ['from' => $old, 'to' => $validated['priority']];
+            }
+        }
+
+        if (array_key_exists('deadline', $validated)) {
+            $old = $row->deadline ?? null;
+
+            if ($this->deadlineTimestamp($old) !== $this->deadlineTimestamp($validated['deadline'])) {
+                $changes['deadline'] = ['from' => $old, 'to' => $validated['deadline']];
+            }
+        }
+
+        return $changes;
+    }
+
+    private function deadlineTimestamp(mixed $value): ?int
+    {
+        if ($value === null || $value === '') {
+            return null;
+        }
+
+        return Carbon::parse((string) $value)->getTimestamp();
+    }
+
+    /**
+     * @param  array<string, array{from: mixed, to: mixed}>  $changes
+     * @return list<string>
+     */
+    private function ticketUpdateFieldLabels(array $changes): array
+    {
+        $labels = [];
+
+        if (array_key_exists('subject', $changes)) {
+            $labels[] = 'موضوع';
+        }
+
+        if (array_key_exists('content', $changes)) {
+            $labels[] = 'محتوا';
+        }
+
+        if (array_key_exists('priority', $changes)) {
+            $labels[] = 'اولویت';
+        }
+
+        if (array_key_exists('deadline', $changes)) {
+            $labels[] = 'مهلت';
+        }
+
+        return $labels;
+    }
+
+    /**
+     * @param  array<string, array{from: mixed, to: mixed}>  $changes
+     */
+    private function ticketUpdateDescription(array $changes): string
+    {
+        $parts = [];
+
+        if (array_key_exists('subject', $changes)) {
+            $parts[] = 'موضوع';
+        }
+
+        if (array_key_exists('content', $changes)) {
+            $parts[] = 'محتوا';
+        }
+
+        if (array_key_exists('priority', $changes)) {
+            $parts[] = 'اولویت: '
+                .$this->priorityLabel($changes['priority']['from'])
+                .' ← '
+                .$this->priorityLabel($changes['priority']['to']);
+        }
+
+        if (array_key_exists('deadline', $changes)) {
+            $parts[] = 'مهلت: '
+                .$this->deadlineLabel($changes['deadline']['from'])
+                .' ← '
+                .$this->deadlineLabel($changes['deadline']['to']);
+        }
+
+        return 'تیکت ویرایش شد. فیلدهای تغییرکرده: '.implode('، ', $parts).'.';
+    }
+
+    private function priorityLabel(mixed $value): string
+    {
+        $value = (string) $value;
+
+        return Ticket::PRIORITY_LABELS[$value] ?? $value;
+    }
+
+    private function deadlineLabel(mixed $value): string
+    {
+        if ($value === null || $value === '') {
+            return 'بدون مهلت';
+        }
+
+        return Carbon::parse((string) $value)->format('Y-m-d');
     }
 
     /**

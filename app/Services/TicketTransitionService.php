@@ -515,8 +515,11 @@ final class TicketTransitionService
      */
     public static function lockTicket(int $ticketId): ?object
     {
+        // #2453: the update diff reads subject, content, priority, deadline and
+        // user_id from this same locked snapshot (no migration; extra columns
+        // are ignored by the transition callers).
         $locked = DB::select(
-            'SELECT id, status, current_assignee_id, archived_at, unit_id FROM tickets WHERE id = ? FOR UPDATE',
+            'SELECT id, status, current_assignee_id, archived_at, unit_id, subject, content, priority, deadline, user_id FROM tickets WHERE id = ? FOR UPDATE',
             [$ticketId]
         );
 
