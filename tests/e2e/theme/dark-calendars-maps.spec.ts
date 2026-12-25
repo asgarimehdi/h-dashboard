@@ -132,9 +132,13 @@ test.describe('fresh OS-dark visit (empty storage)', () => {
     await expect(page.locator('#calendar')).toHaveAttribute('data-color-scheme', 'dark');
 
     // /map has no header toggle: the dark tile filter and token colours must
-    // still apply from the `prefers-color-scheme: dark` fallback.
+    // still apply from the `prefers-color-scheme: dark` fallback, and the map
+    // follows that global theme with no independent selector or storage key.
     await page.goto('/map');
     await page.waitForSelector('.leaflet-container');
+    await expect(page.locator('#map-container')).toHaveAttribute('data-map-theme', 'dark');
+    await expect(page.locator('#map-theme-auto')).toHaveCount(0);
+    expect(await page.evaluate(() => localStorage.getItem('disease-map-theme'))).toBeNull();
     const map = await page.evaluate(() => {
       const layer = document.querySelector('.leaflet-layer');
       const zoom = document.querySelector('.leaflet-control-zoom-in');

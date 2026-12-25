@@ -484,7 +484,16 @@ async function fulfillJson(route: Route, payload: unknown, status = 200) {
   });
 }
 
-async function openStubbedMap(page: Page, mapHandler: (route: Route, url: URL) => Promise<void> | void) {
+interface InitialTheme {
+  theme: string;
+  familyClass: 'light' | 'dark';
+}
+
+async function openStubbedMap(
+  page: Page,
+  mapHandler: (route: Route, url: URL) => Promise<void> | void,
+  options: { initialTheme?: InitialTheme; retiredMapTheme?: string } = {},
+) {
   await page.route(/\/tiles\//, (route) => route.fulfill({ status: 200, contentType: 'image/png', body: TILE_PNG }));
   await page.route('**/api/gis/diseases', (route) =>
     fulfillJson(route, [
@@ -498,7 +507,81 @@ async function openStubbedMap(page: Page, mapHandler: (route: Route, url: URL) =
   await page.route('**/api/gis/disease-map**', async (route) => mapHandler(route, new URL(route.request().url())));
 
   await login(page);
+  if (options.initialTheme || options.retiredMapTheme !== undefined) {
+    await page.evaluate(({ initialTheme, retiredMapTheme }) => {
+      if (initialTheme) {
+        localStorage.setItem('mary-theme', JSON.stringify(initialTheme.theme));
+        localStorage.setItem('mary-class', JSON.stringify(initialTheme.familyClass));
+      }
+      if (retiredMapTheme !== undefined) {
+        localStorage.setItem('disease-map-theme', retiredMapTheme);
+      }
+    }, options);
+  }
   await page.goto('/map');
+}
+
+/**
+ * Change the global app theme the way the header/settings theme control does:
+ * data-theme + mary-class on documentElement and the MaryUI storage keys.
+ */
+async function applyGlobalTheme(page: Page, theme: string, familyClass: 'light' | 'dark') {
+  await page.evaluate(
+    ({ nextTheme, nextClass }) => {
+      document.documentElement.setAttribute('data-theme', nextTheme);
+      document.documentElement.setAttribute('class', nextClass);
+      localStorage.setItem('mary-theme', JSON.stringify(nextTheme));
+      localStorage.setItem('mary-class', JSON.stringify(nextClass));
+    },
+    { nextTheme: theme, nextClass: familyClass },
+  );
+}
+
+function readMapThemeSurface(page: Page) {
+  return page.evaluate(() => {
+    const container = document.querySelector('#map-container');
+    const panel = document.querySelector('#disease-controls')?.closest('.map-panel');
+    const legend = document.querySelector('#disease-legend');
+    const layer = document.querySelector('#map-container .leaflet-layer');
+    const zoom = document.querySelector('.leaflet-control-zoom-in');
+    const marker = document.querySelector(
+      '#map-container svg path.disease-heat-anchor, #map-container svg path.disease-unit-marker',
+    );
+    const heat = document.querySelector('.disease-heat-surface[data-heat-level="unit"]');
+    return {
+      rootTheme: document.documentElement.getAttribute('data-theme'),
+      mapTheme: container?.getAttribute('data-map-theme') ?? null,
+      panelBg: panel ? getComputedStyle(panel).backgroundColor : '',
+      panelColor: panel ? getComputedStyle(panel).color : '',
+      legendBg: legend ? getComputedStyle(legend).backgroundColor : '',
+      tileFilter: layer ? getComputedStyle(layer).filter : '',
+      controlBg: zoom ? getComputedStyle(zoom).backgroundColor : '',
+      controlColor: zoom ? getComputedStyle(zoom).color : '',
+      markerFill: marker ? getComputedStyle(marker).fill : '',
+      markerStroke: marker ? getComputedStyle(marker).stroke : '',
+      heatTheme: heat?.getAttribute('data-heat-map-theme') ?? null,
+      heatPoints: Number(heat?.getAttribute('data-heat-points') ?? -1),
+    };
+  });
+}
+
+function readMapState(page: Page) {
+  return page.evaluate(() => {
+    const map = (window as any).Alpine?.store('map')?.get();
+    const center = map.getCenter();
+    const heat = document.querySelector('.disease-heat-surface[data-heat-level="unit"]');
+    return {
+      disease: (document.querySelector('#disease-select') as HTMLSelectElement).value,
+      monthFrom: (document.querySelector('#disease_month_from') as HTMLSelectElement).value,
+      monthTo: (document.querySelector('#disease_month_to') as HTMLSelectElement).value,
+      scope: (document.querySelector('#disease-scope') as HTMLSelectElement).value,
+      center: [center.lat, center.lng],
+      zoom: map.getZoom(),
+      heatPoints: Number(heat?.getAttribute('data-heat-points') ?? -1),
+      heatWeightTotal: Number(heat?.getAttribute('data-heat-weight-total') ?? -1),
+      heatMaxWeight: Number(heat?.getAttribute('data-heat-max-weight') ?? -1),
+    };
+  });
 }
 
 async function setMapZoom(page: Page, zoom: number) {
@@ -835,11 +918,12 @@ test.describe('maps — disease filter re-render (#2444)', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Issue #2446 — warm continuous heat redesign, map-only theme control,
-// marker toggle, reset filters and explicit empty state.
+// Issue #2446/#2450 — warm continuous heat redesign, global app theme
+// integration (no map-local theme control/storage), marker toggle, reset
+// filters and explicit empty state.
 // ---------------------------------------------------------------------------
 
-test.describe('maps — disease heat redesign and map theme (#2446)', () => {
+test.describe('maps — disease heat redesign and global map theme (#2446, #2450)', () => {
   async function waitForCatalogue(page: Page) {
     await expect(page.locator('#disease-controls')).toBeVisible({ timeout: 15000 });
     await page.waitForFunction(
@@ -849,124 +933,154 @@ test.describe('maps — disease heat redesign and map theme (#2446)', () => {
     );
   }
 
-  test('map theme control switches, persists and auto follows app data-theme', async ({ page }) => {
-    await openStubbedMap(page, async (route, url) => {
-      const zoom = Number(url.searchParams.get('zoom'));
-      await fulfillJson(route, zoom < 9 ? regionPayload([1, 2, 3, 4], 1) : UNIT_PAYLOAD);
-    });
-    await waitForCatalogue(page);
-
-    const container = page.locator('#map-container');
-    const layerFilter = () =>
-      page.evaluate(() => {
-        const layer = document.querySelector('#map-container .leaflet-layer');
-        return layer ? getComputedStyle(layer).filter : '';
-      });
-
-    await expect(page.locator('#map-theme-auto')).toBeVisible();
-    await expect(page.locator('#map-theme-light')).toBeVisible();
-    await expect(page.locator('#map-theme-dark')).toBeVisible();
-    await expect(container).toHaveAttribute('data-map-theme-mode', 'auto');
-    await expect(page.locator('#map-theme-auto')).toHaveAttribute('aria-pressed', 'true');
-
-    await page.locator('#map-theme-light').click();
-    await expect(container).toHaveAttribute('data-map-theme', 'light');
-    await expect(container).toHaveAttribute('data-map-theme-mode', 'light');
-    await expect(page.locator('#map-theme-light')).toHaveAttribute('aria-pressed', 'true');
-    await expect(page.locator('#map-theme-auto')).toHaveAttribute('aria-pressed', 'false');
-    await expect.poll(() => page.evaluate(() => localStorage.getItem('disease-map-theme'))).toBe('"light"');
-    await expect.poll(layerFilter).not.toContain('invert');
-
-    await page.locator('#map-theme-dark').click();
-    await expect(container).toHaveAttribute('data-map-theme', 'dark');
-    await expect(page.locator('#map-theme-dark')).toHaveAttribute('aria-pressed', 'true');
-    await expect.poll(() => page.evaluate(() => localStorage.getItem('disease-map-theme'))).toBe('"dark"');
-    await expect.poll(layerFilter).toContain('invert');
-
-    // Persists across a full reload from localStorage.
-    await page.reload();
-    await page.waitForSelector('#map');
-    await waitForCatalogue(page);
-    await expect(page.locator('#map-container')).toHaveAttribute('data-map-theme', 'dark');
-    await expect(page.locator('#map-theme-dark')).toHaveAttribute('aria-pressed', 'true');
-
-    // Auto follows runtime app theme mutations without touching app storage.
-    await page.locator('#map-theme-auto').click();
-    await expect(page.locator('#map-container')).toHaveAttribute('data-map-theme-mode', 'auto');
-    await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'light'));
-    await expect(page.locator('#map-container')).toHaveAttribute('data-map-theme', 'light');
-    await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
-    await expect(page.locator('#map-container')).toHaveAttribute('data-map-theme', 'dark');
-
-    const appThemeBefore = await page.evaluate(() => localStorage.getItem('mary-theme'));
-    await page.locator('#map-theme-light').click();
-    await expect(page.locator('#map-container')).toHaveAttribute('data-map-theme', 'light');
-    expect(await page.evaluate(() => localStorage.getItem('mary-theme'))).toBe(appThemeBefore);
-  });
-
-  test('manual map theme keeps surface contrast against the opposite app theme', async ({ page }) => {
-    await openStubbedMap(page, (route) => fulfillJson(route, UNIT_PAYLOAD));
+  test('map follows the global app theme live without a local key, refetch or state reset', async ({ page }) => {
+    await openStubbedMap(
+      page,
+      async (route, url) => {
+        const zoom = Number(url.searchParams.get('zoom'));
+        await fulfillJson(route, zoom < 9 ? regionPayload([1, 2, 3, 4], 1) : UNIT_PAYLOAD);
+      },
+      { initialTheme: { theme: 'light', familyClass: 'light' }, retiredMapTheme: '"dark"' },
+    );
     await waitForCatalogue(page);
     await expect.poll(() => heatPoints(page, 'unit'), { timeout: 15000 }).toBe(1);
 
-    await page.evaluate(() => {
-      localStorage.setItem('mary-theme', JSON.stringify('dark'));
-      localStorage.setItem('mary-class', JSON.stringify('dark'));
-      document.documentElement.setAttribute('data-theme', 'dark');
-    });
+    const container = page.locator('#map-container');
+    await expect(container).toHaveAttribute('data-map-theme', 'light');
+    expect(await container.getAttribute('data-map-theme-mode')).toBeNull();
+    await expect(page.locator('#map-theme-auto, #map-theme-light, #map-theme-dark')).toHaveCount(0);
+    await expect(page.locator('#disease-controls')).not.toContainText('تم نقشه');
 
-    await page.locator('#map-theme-light').click();
-    await expect(page.locator('#map-container')).toHaveAttribute('data-map-theme', 'light');
+    // The retired map-only preference is removed on init and never recreated.
+    expect(await page.evaluate(() => localStorage.getItem('disease-map-theme'))).toBeNull();
+    expect(await page.evaluate(() => localStorage.getItem('mary-theme'))).toBe('"light"');
 
-    const lightMap = await page.evaluate(() => {
-      const panel = document.querySelector('#disease-controls')?.closest('.map-panel');
-      const legend = document.querySelector('#disease-legend');
-      const layer = document.querySelector('#map-container .leaflet-layer');
-      return {
-        panelBg: panel ? getComputedStyle(panel).backgroundColor : '',
-        panelColor: panel ? getComputedStyle(panel).color : '',
-        legendBg: legend ? getComputedStyle(legend).backgroundColor : '',
-        tileFilter: layer ? getComputedStyle(layer).filter : '',
-      };
-    });
+    const initial = await readMapThemeSurface(page);
+    expect(initial.rootTheme).toBe('light');
+    expect(initial.mapTheme).toBe('light');
+    expect(initial.heatTheme).toBe('light');
+    expect(initial.tileFilter).not.toContain('invert');
+    expect(initial.panelBg).not.toBe('');
+    expect(initial.legendBg).not.toBe('');
+    expect(initial.controlBg).not.toBe('');
+    expect(initial.markerFill).not.toBe('');
 
-    expect(lightMap.panelBg).not.toBe('rgb(15, 23, 42)');
-    expect(lightMap.panelColor).not.toBe('rgb(241, 245, 249)');
-    expect(lightMap.legendBg).not.toBe('rgb(15, 23, 42)');
-    expect(lightMap.tileFilter).not.toContain('invert');
+    const stateBefore = await readMapState(page);
+
+    const requestsDuringSwitch = { map: 0, stats: 0 };
+    const onRequest = (request: import('@playwright/test').Request) => {
+      const path = new URL(request.url()).pathname;
+      if (path === '/api/gis/disease-map') requestsDuringSwitch.map += 1;
+      if (path === '/api/gis/disease-stats') requestsDuringSwitch.stats += 1;
+    };
+    page.on('request', onRequest);
+
+    // Runtime global theme change: every map surface follows, the heat canvas
+    // redraws its metadata from the same payload and no API request is fired.
+    await applyGlobalTheme(page, 'dark', 'dark');
+    await expect(container).toHaveAttribute('data-map-theme', 'dark');
+    await expect(page.locator('.disease-heat-surface[data-heat-level="unit"]')).toHaveAttribute(
+      'data-heat-map-theme',
+      'dark',
+    );
+
+    const dark = await readMapThemeSurface(page);
+    expect(dark.rootTheme).toBe('dark');
+    expect(dark.mapTheme).toBe('dark');
+    expect(dark.heatTheme).toBe('dark');
+    expect(dark.panelBg).not.toBe(initial.panelBg);
+    expect(dark.panelColor).not.toBe(initial.panelColor);
+    expect(dark.legendBg).not.toBe(initial.legendBg);
+    expect(dark.tileFilter).toContain('invert');
+    expect(dark.controlBg).not.toBe(initial.controlBg);
+    expect(dark.controlColor).not.toBe(initial.controlColor);
+    expect(dark.markerFill).not.toBe(initial.markerFill);
+    expect(dark.markerStroke).not.toBe(initial.markerStroke);
+    expect(dark.heatPoints).toBe(initial.heatPoints);
+    expect(await page.evaluate(() => localStorage.getItem('disease-map-theme'))).toBeNull();
     expect(await page.evaluate(() => localStorage.getItem('mary-theme'))).toBe('"dark"');
 
-    await page.locator('#map-theme-dark').click();
-    await expect(page.locator('#map-container')).toHaveAttribute('data-map-theme', 'dark');
-    const darkMap = await page.evaluate(() => {
-      const panel = document.querySelector('#disease-controls')?.closest('.map-panel');
-      const layer = document.querySelector('#map-container .leaflet-layer');
-      return {
-        panelBg: panel ? getComputedStyle(panel).backgroundColor : '',
-        panelColor: panel ? getComputedStyle(panel).color : '',
-        tileFilter: layer ? getComputedStyle(layer).filter : '',
-      };
+    await page.waitForTimeout(400);
+    expect(requestsDuringSwitch).toEqual({ map: 0, stats: 0 });
+    expect(await readMapState(page)).toEqual(stateBefore);
+
+    // Back to light: follows again, still without touching map state or refetching.
+    await applyGlobalTheme(page, 'light', 'light');
+    await expect(container).toHaveAttribute('data-map-theme', 'light');
+    await expect(page.locator('.disease-heat-surface[data-heat-level="unit"]')).toHaveAttribute(
+      'data-heat-map-theme',
+      'light',
+    );
+
+    const lightAgain = await readMapThemeSurface(page);
+    expect(lightAgain.panelBg).toBe(initial.panelBg);
+    expect(lightAgain.panelColor).toBe(initial.panelColor);
+    expect(lightAgain.legendBg).toBe(initial.legendBg);
+    expect(lightAgain.tileFilter).not.toContain('invert');
+    expect(lightAgain.controlBg).toBe(initial.controlBg);
+    expect(lightAgain.markerFill).toBe(initial.markerFill);
+    expect(lightAgain.heatPoints).toBe(1);
+
+    await page.waitForTimeout(400);
+    expect(requestsDuringSwitch).toEqual({ map: 0, stats: 0 });
+    expect(await readMapState(page)).toEqual(stateBefore);
+    expect(await page.evaluate(() => localStorage.getItem('disease-map-theme'))).toBeNull();
+    page.off('request', onRequest);
+  });
+
+  test('direct load follows a pre-existing dark global theme from the first paint without a wrong-theme flash', async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      const history: (string | null)[] = [];
+      (window as unknown as { __mapThemeHistory: (string | null)[] }).__mapThemeHistory = history;
+      const observer = new MutationObserver((mutations) => {
+        for (const mutation of mutations) {
+          if (mutation.type !== 'attributes' || mutation.attributeName !== 'data-map-theme') continue;
+          const target = mutation.target as Element;
+          if (target.id === 'map-container') {
+            history.push(target.getAttribute('data-map-theme'));
+          }
+        }
+      });
+      observer.observe(document, { subtree: true, attributes: true, attributeFilter: ['data-map-theme'] });
     });
 
-    expect(darkMap.panelBg).not.toBe(lightMap.panelBg);
-    expect(darkMap.panelColor).not.toBe(lightMap.panelColor);
-    expect(darkMap.tileFilter).toContain('invert');
+    await openStubbedMap(
+      page,
+      async (route, url) => {
+        const zoom = Number(url.searchParams.get('zoom'));
+        await fulfillJson(route, zoom < 9 ? regionPayload([1, 2, 3, 4], 1) : UNIT_PAYLOAD);
+      },
+      { initialTheme: { theme: 'dark', familyClass: 'dark' }, retiredMapTheme: '"light"' },
+    );
+    await waitForCatalogue(page);
+    await expect.poll(() => heatPoints(page, 'unit'), { timeout: 15000 }).toBe(1);
 
-    // Fourth combination: light app theme with manual dark map stays dark
-    // and keeps its tile inversion (our scoped rule beats the light app rule).
-    await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'light'));
-    const lightAppDarkMap = await page.evaluate(() => {
-      const panel = document.querySelector('#disease-controls')?.closest('.map-panel');
-      const layer = document.querySelector('#map-container .leaflet-layer');
-      return {
-        panelBg: panel ? getComputedStyle(panel).backgroundColor : '',
-        tileFilter: layer ? getComputedStyle(layer).filter : '',
-        mapTheme: document.querySelector('#map-container')?.getAttribute('data-map-theme'),
-      };
-    });
-    expect(lightAppDarkMap.mapTheme).toBe('dark');
-    expect(lightAppDarkMap.panelBg).toBe(darkMap.panelBg);
-    expect(lightAppDarkMap.tileFilter).toContain('invert');
+    const container = page.locator('#map-container');
+    await expect(container).toHaveAttribute('data-map-theme', 'dark');
+    await expect(page.locator('#map-theme-auto, #map-theme-light, #map-theme-dark')).toHaveCount(0);
+    expect(await container.getAttribute('data-map-theme-mode')).toBeNull();
+    expect(await page.evaluate(() => localStorage.getItem('disease-map-theme'))).toBeNull();
+
+    await expect
+      .poll(() =>
+        page.evaluate(() => (window as unknown as { __mapThemeHistory: (string | null)[] }).__mapThemeHistory),
+      )
+      .toContain('dark');
+    const history = await page.evaluate(
+      () => (window as unknown as { __mapThemeHistory: (string | null)[] }).__mapThemeHistory,
+    );
+    expect(history).not.toContain('light');
+    expect(history.every((value) => value === 'dark')).toBe(true);
+
+    const initial = await readMapThemeSurface(page);
+    expect(initial.rootTheme).toBe('dark');
+    expect(initial.mapTheme).toBe('dark');
+    expect(initial.heatTheme).toBe('dark');
+    expect(initial.tileFilter).toContain('invert');
+    expect(initial.panelBg).not.toBe('rgba(255, 255, 255, 0.94)');
+    expect(initial.controlBg).not.toBe('rgb(255, 255, 255)');
   });
 
   test('warm heat canvas dataset and legend gradient bar labels are exposed', async ({ page }) => {

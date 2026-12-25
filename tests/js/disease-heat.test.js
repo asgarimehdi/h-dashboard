@@ -10,7 +10,7 @@ import {
   DISEASE_HEAT_ZERO_COLOR,
   DISEASE_SUPPRESSED_COLOR,
   DISEASE_HEAT_GRADIENT,
-  MAP_THEME_STORAGE_KEY,
+  DARK_APP_THEMES,
   buildRegionHeatLegendRows,
   buildRegionHeatPoints,
   buildUnitHeatLegendRows,
@@ -24,9 +24,7 @@ import {
   heatMapThemeConfig,
   heatZoomBucket,
   heatZoomConfig,
-  normalizeMapThemeMode,
   numericOrNull,
-  parseMapThemeMode,
   pointInGeometry,
   regionHeatClass,
   regionHeatWeight,
@@ -35,6 +33,7 @@ import {
   unitHeatFill,
   unitHeatWeight,
 } from '../../resources/js/disease-heat.js';
+import * as diseaseHeatModule from '../../resources/js/disease-heat.js';
 
 describe('disease heat weights (#2432)', () => {
   it('gives a suppressed unit cell no heat weight even when cases is null', () => {
@@ -178,28 +177,28 @@ describe('disease continuous heat surface (#2436, #2446)', () => {
     expect(heatAlphaForRatio(0.5, dark.opacityCap)).toBeGreaterThan(0);
   });
 
-  it('normalizes and resolves persisted map theme modes without touching app theme', () => {
-    expect(MAP_THEME_STORAGE_KEY).toBe('disease-map-theme');
-    expect(normalizeMapThemeMode('light')).toBe('light');
-    expect(normalizeMapThemeMode(' DARK ')).toBe('dark');
-    expect(normalizeMapThemeMode('auto')).toBe('auto');
-    expect(normalizeMapThemeMode('sepia')).toBe('auto');
-    expect(normalizeMapThemeMode(null)).toBe('auto');
+  it('resolves the map theme from the app data-theme with an OS fallback only when absent', () => {
+    // #2450: no independent map storage key or mode helpers remain.
+    expect('MAP_THEME_STORAGE_KEY' in diseaseHeatModule).toBe(false);
+    expect('parseMapThemeMode' in diseaseHeatModule).toBe(false);
+    expect('normalizeMapThemeMode' in diseaseHeatModule).toBe(false);
 
-    expect(parseMapThemeMode(null)).toBe('auto');
-    expect(parseMapThemeMode('"dark"')).toBe('dark');
-    expect(parseMapThemeMode('light')).toBe('light');
-    expect(parseMapThemeMode('"nonsense"')).toBe('auto');
-    expect(parseMapThemeMode('{broken')).toBe('auto');
+    expect(resolveMapTheme('light')).toBe('light');
+    expect(resolveMapTheme('fantasy')).toBe('light');
+    expect(resolveMapTheme('dark')).toBe('dark');
+    expect(resolveMapTheme('synthwave')).toBe('dark');
+    expect(resolveMapTheme(' DARK ')).toBe('dark');
+    for (const theme of DARK_APP_THEMES) {
+      expect(resolveMapTheme(theme)).toBe('dark');
+    }
 
-    expect(resolveMapTheme('auto', 'dark')).toBe('dark');
-    expect(resolveMapTheme('auto', 'synthwave')).toBe('dark');
-    expect(resolveMapTheme('auto', 'light')).toBe('light');
-    expect(resolveMapTheme('auto', 'fantasy')).toBe('light');
-    expect(resolveMapTheme('auto', '', true)).toBe('dark');
-    expect(resolveMapTheme('auto', '', false)).toBe('light');
-    expect(resolveMapTheme('light', 'dark')).toBe('light');
-    expect(resolveMapTheme('dark', 'light')).toBe('dark');
+    // OS preference is only the fallback when data-theme is absent.
+    expect(resolveMapTheme('', true)).toBe('dark');
+    expect(resolveMapTheme('', false)).toBe('light');
+    expect(resolveMapTheme(null, true)).toBe('dark');
+    expect(resolveMapTheme(undefined, false)).toBe('light');
+    expect(resolveMapTheme('light', true)).toBe('light');
+    expect(resolveMapTheme('dark', false)).toBe('dark');
   });
 
   it('scales blob radius and strength by relative weight and zoom', () => {

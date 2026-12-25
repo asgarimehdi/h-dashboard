@@ -172,12 +172,10 @@ export const DISEASE_HEAT_INTENSITY_LOW = 1;
 export const DISEASE_HEAT_INTENSITY_HIGH = 0.7;
 
 /**
- * Map theme preferences (#2446). The mode is persisted separately from the
- * global app theme (`mary-theme` / `mary-class`) so a manual map choice never
- * mutates the application theme.
+ * App-theme families that resolve to the dark map surface (#2446, #2450).
+ * Mirrors `App\Support\ThemeFamilies::DARK`; the map always follows the
+ * application's global `data-theme` and never stores a theme of its own.
  */
-export const MAP_THEME_STORAGE_KEY = 'disease-map-theme';
-export const MAP_THEME_MODES = ['auto', 'light', 'dark'];
 export const DARK_APP_THEMES = [
   'dark',
   'synthwave',
@@ -196,57 +194,13 @@ export const DARK_APP_THEMES = [
 ];
 
 /**
- * Normalize a stored/selected map theme mode; invalid values fall back to auto.
- * @param {any} value
- * @returns {'auto' | 'light' | 'dark'}
- */
-export function normalizeMapThemeMode(value) {
-  const normalized = typeof value === 'string' ? value.trim().toLowerCase() : '';
-
-  return MAP_THEME_MODES.includes(normalized) ? /** @type {'auto' | 'light' | 'dark'} */ (normalized) : 'auto';
-}
-
-/**
- * Parse a localStorage value using the app's JSON-stringified preference
- * format, tolerating legacy plain strings and invalid storage.
- * @param {string | null | undefined} raw
- * @returns {'auto' | 'light' | 'dark'}
- */
-export function parseMapThemeMode(raw) {
-  if (raw === null || raw === undefined) return 'auto';
-
-  let parsed = raw;
-
-  if (typeof raw === 'string') {
-    const trimmed = raw.trim();
-
-    if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
-      try {
-        parsed = JSON.parse(trimmed);
-      } catch {
-        parsed = trimmed.replaceAll('"', '');
-      }
-    } else {
-      parsed = trimmed;
-    }
-  }
-
-  return normalizeMapThemeMode(parsed);
-}
-
-/**
- * Resolve the applied map theme from the selected mode, the app's
- * `data-theme` value, and the OS preference fallback for a fresh visit.
- * @param {any} mode
+ * Resolve the applied map theme from the app's `data-theme` value, falling
+ * back to the OS preference only on a fresh visit with no stored app theme.
  * @param {string | null | undefined} appTheme
  * @param {boolean} [prefersDark]
  * @returns {'light' | 'dark'}
  */
-export function resolveMapTheme(mode, appTheme, prefersDark = false) {
-  const normalized = normalizeMapThemeMode(mode);
-
-  if (normalized === 'light' || normalized === 'dark') return normalized;
-
+export function resolveMapTheme(appTheme, prefersDark = false) {
   const theme = typeof appTheme === 'string' ? appTheme.trim().toLowerCase() : '';
 
   if (theme) return DARK_APP_THEMES.includes(theme) ? 'dark' : 'light';
@@ -257,8 +211,7 @@ export function resolveMapTheme(mode, appTheme, prefersDark = false) {
 /**
  * Per-theme surface configuration (#2446). The same 0.75 cap and warm gradient
  * are used on both poles so the heat stays visible; tile filters live in the
- * scoped CSS. Kept pure so the four app-theme × map-theme combinations are
- * unit-testable.
+ * scoped CSS. Kept pure so both resolved app themes are unit-testable.
  * @param {any} theme
  * @returns {{ theme: 'light' | 'dark', gradient: 'warm', opacityCap: number, tileFilter: 'muted' | 'inverted' }}
  */

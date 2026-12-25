@@ -336,33 +336,6 @@ return new class extends Component
                         </div>
                     </div>
 
-                    <div class="flex flex-col gap-0.5 text-[11px]">
-                        <span class="map-muted">تم نقشه</span>
-                        <div class="join" role="group" aria-label="تم نقشه">
-                            <button type="button" id="map-theme-auto"
-                                    class="btn btn-sm join-item"
-                                    :class="{ 'btn-primary': mapThemeMode === 'auto' }"
-                                    :aria-pressed="mapThemeMode === 'auto' ? 'true' : 'false'"
-                                    @click="setMapThemeMode('auto')">
-                                خودکار
-                            </button>
-                            <button type="button" id="map-theme-light"
-                                    class="btn btn-sm join-item"
-                                    :class="{ 'btn-primary': mapThemeMode === 'light' }"
-                                    :aria-pressed="mapThemeMode === 'light' ? 'true' : 'false'"
-                                    @click="setMapThemeMode('light')">
-                                روشن
-                            </button>
-                            <button type="button" id="map-theme-dark"
-                                    class="btn btn-sm join-item"
-                                    :class="{ 'btn-primary': mapThemeMode === 'dark' }"
-                                    :aria-pressed="mapThemeMode === 'dark' ? 'true' : 'false'"
-                                    @click="setMapThemeMode('dark')">
-                                تاریک
-                            </button>
-                        </div>
-                    </div>
-
                     <button type="button" id="disease-markers-toggle"
                             class="btn btn-sm gap-1"
                             :class="{ 'btn-primary': diseaseMarkersVisible }"
@@ -524,9 +497,9 @@ return new class extends Component
     .map-popup { min-width: 200px; font-family: inherit; }
     .map-popup-narrow { min-width: 160px; font-family: inherit; }
     .map-marker-diamond { width: 12px; height: 12px; transform: rotate(45deg); border: 2px solid white; box-shadow: 0 2px 4px rgba(0, 0, 0, 0.3); }
-    /* #2446: tile filters and overlay/control theming live in the scoped
-       #map-container[data-map-theme] rules in resources/css/app.css so the
-       map-only light/dark override never fights the app-level dark inversion. */
+    /* #2446/#2450: tile filters and overlay/control theming live in the
+       scoped #map-container[data-map-theme] rules in resources/css/app.css;
+       map-dashboard.js mirrors the global app theme into data-map-theme. */
     .disease-heat-surface { pointer-events: none; }
 </style>
 

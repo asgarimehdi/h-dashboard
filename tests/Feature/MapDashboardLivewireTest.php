@@ -52,6 +52,29 @@ class MapDashboardLivewireTest extends TestCase
             ->assertSee('بیماری‌ها');
     }
 
+    /**
+     * #2450: the disease map follows the global app theme; no map-local
+     * Auto/Light/Dark selector or independent mode state is rendered.
+     */
+    public function test_map_has_no_local_theme_selector(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['map']);
+        $this->actingAs($user);
+
+        $html = Livewire::test('map.map-dashboard')
+            ->assertOk()
+            ->assertSee('disease-markers-toggle', false)
+            ->html();
+
+        $this->assertStringContainsString('id="map-container"', $html);
+        $this->assertStringNotContainsString('map-theme-auto', $html);
+        $this->assertStringNotContainsString('map-theme-light', $html);
+        $this->assertStringNotContainsString('map-theme-dark', $html);
+        $this->assertStringNotContainsString('data-map-theme-mode', $html);
+        $this->assertStringNotContainsString('setMapThemeMode', $html);
+        $this->assertStringNotContainsString('mapThemeMode', $html);
+    }
+
     // ==================== Marker scoping ====================
 
     public function test_markers_scoped(): void
