@@ -43,7 +43,6 @@ import {
   DISEASE_HEAT_ZERO_COLOR,
   DISEASE_NO_DATA_COLOR,
   DISEASE_SUPPRESSED_COLOR,
-  MAP_THEME_STORAGE_KEY,
   buildRegionHeatLegendRows,
   buildRegionHeatPoints,
   buildUnitHeatLegendRows,
@@ -57,9 +56,7 @@ import {
   heatMapThemeConfig,
   heatZoomBucket,
   heatZoomConfig,
-  normalizeMapThemeMode,
   numericOrNull,
-  parseMapThemeMode,
   regionHeatClass,
   resolveMapTheme,
   unitHeatWeight,
@@ -188,6 +185,10 @@ export function registerMapDashboard(Alpine) {
     // for the payload but this keeps the local branch from guessing.
     const DISEASE_ZOOM_SWITCH = 9;
 
+    // Retired map-only theme preference (#2446). Removed on init so no
+    // independent setting survives (#2450); it is never read or written.
+    const RETIRED_MAP_THEME_STORAGE_KEY = 'disease-map-theme';
+
     /**
      * Create the Canvas heat-surface overlay for one disease pane. It sits
      * below Leaflet's SVG renderer (created later when markers/polygons are
@@ -288,8 +289,7 @@ export function registerMapDashboard(Alpine) {
       diseaseEmpty: false,
       // #2446: neutral unit anchors can be hidden without hiding the heat surface.
       diseaseMarkersVisible: true,
-      // #2446: map-local theme override (auto follows the app theme; light/dark are manual).
-      mapThemeMode: 'auto',
+      // #2450: resolved from the global app theme (`data-theme`), never stored.
       mapTheme: 'light',
 
       init() {
@@ -370,23 +370,25 @@ export function registerMapDashboard(Alpine) {
       },
 
       /**
-       * Read the stored map-only theme mode and start observing app-theme
-       * changes. Cleaned up in destroy() (#2446).
+       * Follow the global app theme (`data-theme` on documentElement, set by
+       * the layout before Alpine) and observe live changes. Cleaned up in
+       * destroy() (#2446, #2450).
        */
       initMapTheme() {
-        let stored = null;
-
+        // Drop the retired map-only preference so no independent setting
+        // survives and a previously stored value can never take effect.
         try {
-          stored = localStorage.getItem(MAP_THEME_STORAGE_KEY);
+          localStorage.removeItem(RETIRED_MAP_THEME_STORAGE_KEY);
         } catch {
-          // Private mode / blocked storage falls back to auto.
+          // Private mode / blocked storage must not break the map.
         }
 
-        this.mapThemeMode = parseMapThemeMode(stored);
+        // Resolve synchronously during init so the first painted state matches
+        // the app theme rather than flashing a default.
         this.applyMapTheme();
 
         themeObserver = new MutationObserver(() => {
-          if (this.mapThemeMode === 'auto') this.applyMapTheme();
+          this.applyMapTheme();
         });
         themeObserver.observe(document.documentElement, {
           attributes: true,
@@ -396,7 +398,7 @@ export function registerMapDashboard(Alpine) {
         if (typeof window.matchMedia === 'function') {
           themeMediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
           themeMediaListener = () => {
-            if (this.mapThemeMode === 'auto') this.applyMapTheme();
+            this.applyMapTheme();
           };
 
           if (typeof themeMediaQuery.addEventListener === 'function') {
@@ -409,46 +411,33 @@ export function registerMapDashboard(Alpine) {
 
       /** @returns {string} */
       currentAppTheme() {
-        const root = document.documentElement;
-        const attr = root.getAttribute('data-theme');
+        const attr = document.documentElement.getAttribute('data-theme');
 
-        if (attr) return attr;
-        if (root.classList.contains('dark')) return 'dark';
-
-        return '';
+        return attr ? attr.trim() : '';
       },
 
-      /** Resolve and apply the map-only theme on #map-container (never touches app storage). */
+      /** Resolve and apply the map theme from the global app theme (#2450). */
       applyMapTheme() {
         const prefersDark =
           typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: dark)').matches;
-        const resolved = resolveMapTheme(this.mapThemeMode, this.currentAppTheme(), prefersDark);
+        const resolved = resolveMapTheme(this.currentAppTheme(), prefersDark);
+        const changed = this.mapTheme !== resolved;
 
         this.mapTheme = resolved;
 
-        // `$el` inside click handlers can be the clicked button, so resolve the
+        // `$el` inside handlers can be the clicked element, so resolve the
         // map container by id for runtime theme switches too.
         const root = /** @type {HTMLElement | null} */ (document.getElementById('map-container') || this.$el);
 
         if (!root) return;
 
         root.setAttribute('data-map-theme', resolved);
-        root.setAttribute('data-map-theme-mode', this.mapThemeMode);
-      },
 
-      /** @param {'auto' | 'light' | 'dark' | string} mode */
-      setMapThemeMode(mode) {
-        const normalized = normalizeMapThemeMode(mode);
-
-        this.mapThemeMode = normalized;
-
-        try {
-          localStorage.setItem(MAP_THEME_STORAGE_KEY, JSON.stringify(normalized));
-        } catch {
-          // Private mode / blocked storage must not break the map.
+        // Repaint the existing heat surface with the same cached payload so
+        // its theme metadata follows live without refetching or resetting.
+        if (changed && lastHeatPayload) {
+          this.scheduleHeatRedraw(0);
         }
-
-        this.applyMapTheme();
       },
 
       destroy() {

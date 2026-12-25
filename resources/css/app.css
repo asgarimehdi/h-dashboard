@@ -398,11 +398,11 @@
     }
 }
 
-/* ---------- /map disease map theme (#2446) ----------
-   Map-local light/dark override scoped to #map-container[data-map-theme].
-   The resolved attribute is set by map-dashboard.js from auto|light|dark and
-   works in all four app-theme × map-theme combinations without touching daisyUI
-   app tokens or mary-theme storage. */
+/* ---------- /map disease map theme (#2446, #2450) ----------
+   The map mirrors the global app theme into #map-container[data-map-theme]
+   (set by map-dashboard.js from `data-theme`, or the OS preference fallback
+   when no app theme is set). These scoped tokens keep the map surfaces,
+   Leaflet controls and heat overlays readable in both theme poles. */
 #map-container[data-map-theme="light"] {
     color-scheme: light;
     --map-surface: #ffffff;
@@ -451,8 +451,8 @@
     opacity: var(--map-tile-opacity);
 }
 
-/* Overlay surfaces: toolbar, legend and state cards follow the map theme even
-   when it is the opposite pole of the app theme. */
+/* Overlay surfaces: toolbar, legend and state cards follow the same resolved
+   app theme as the tiles and controls. */
 #map-container[data-map-theme] {
     color: var(--map-text);
 }
@@ -479,8 +479,8 @@
 }
 
 /* daisyUI 5 marks `.btn` background with `!important` and resolves it from
-   `--btn-bg`; override both the variable and the property inside the map
-   theme so active pills use the map accent, not the app theme primary. */
+   `--btn-bg`; override both the variable and the property inside the resolved
+   map theme so active pills use the scoped map accent token. */
 #map-container[data-map-theme] .map-panel .btn-primary,
 #map-container[data-map-theme] .map-panel .join-item[aria-pressed="true"] {
     --btn-color: var(--map-accent);
@@ -516,7 +516,7 @@
     padding: 0.125rem 0.5rem;
 }
 
-/* Leaflet controls, popups and attribution use the map theme, not app tokens. */
+/* Leaflet controls, popups and attribution use the scoped map theme tokens. */
 #map-container[data-map-theme] .leaflet-container {
     background-color: var(--map-surface);
     color: var(--map-text);
