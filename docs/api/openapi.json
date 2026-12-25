@@ -460,6 +460,12 @@
                     "204": {
                         "description": "No content",
                         "headers": {
+                            "Clear-Site-Data": {
+                                "schema": {
+                                    "type": "string",
+                                    "const": "\"cache\""
+                                }
+                            },
                             "Cache-Control": {
                                 "description": "Always `private, no-store, max-age=0` because API payloads are PII-bearing.",
                                 "schema": {
