@@ -215,7 +215,7 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
     // row, so it runs the same web logout sequence instead — activity log,
     // display-name cache forget, web guard logout, session invalidate and
     // token regeneration — and returns `204` with `Clear-Site-Data: "cache"`
-    // (#2074). Neither branch is a no-op and neither calls
+    // (#2448). Neither branch is a no-op and neither calls
     // `tokens()->delete()`: web logout (#840) and admin reset (#1030) are
     // separate decisions. Logout shares the `users → tokens` lock with
     // refresh, so a concurrent refresh that already minted a successor in
@@ -224,14 +224,11 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
     // `revoked_at` is set.
     Route::post('/logout', function (Request $request) {
         $token = $request->user()->currentAccessToken();
+        $headers = [];
 
         if ($token instanceof PersonalAccessToken && $token instanceof FamilyToken) {
             ApiTokenFamilies::revokeSession($token);
-
-            return response()->noContent();
-        }
-
-        if ($request->hasSession()) {
+        } elseif ($request->hasSession()) {
             $userId = Auth::guard('web')->id();
 
             if ($userId) {
@@ -243,12 +240,12 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
             $request->session()->invalidate();
             $request->session()->regenerateToken();
 
-            return response()->noContent(204, [
+            $headers = [
                 'Clear-Site-Data' => '"cache"',
-            ]);
+            ];
         }
 
-        return response()->noContent();
+        return response()->noContent(204, $headers);
     })->name('api.logout');
 
     // API token refresh — rotate ONLY the caller's current token (Issue #2138,

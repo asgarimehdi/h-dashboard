@@ -458,7 +458,7 @@
                 ],
                 "responses": {
                     "204": {
-                        "description": "No content\n\nNo content",
+                        "description": "No content",
                         "headers": {
                             "Clear-Site-Data": {
                                 "schema": {
