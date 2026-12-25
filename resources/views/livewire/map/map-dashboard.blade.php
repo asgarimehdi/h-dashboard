@@ -214,12 +214,23 @@ return new class extends Component
 ?>
 
 <div>
-    {{-- #1535: the root below is `wire:ignore`, so the server-gated help body
-         could never be morphed into it. The modal therefore lives OUTSIDE the
-         ignored subtree and this plain wrapper keeps the component at a single
-         Livewire root (two roots throw MultipleRootElementsDetectedException).
-         The button stays inside the ignored toolbar: `wire:click` is bound at
-         component init, and `help-modal.spec.ts` pins that it still opens. --}}
+    {{-- #2452: same shared page header as every other authenticated page, so
+         `/map` carries the application's title/actions/theme control in the
+         exact shared position instead of a map-local replacement. --}}
+    <x-header title="نقشه بیماری‌ها" separator progress-indicator>
+        <x-slot:actions>
+            <x-help:button section="maps" wireModel="showHelpModal" />
+            <x-theme-selector/>
+        </x-slot:actions>
+    </x-header>
+
+    {{-- #1535: the map subtree below is `wire:ignore`, so the server-gated help
+         body could never be morphed into it. The modal therefore lives OUTSIDE
+         the ignored subtree and this plain wrapper keeps the component at a
+         single Livewire root (two roots throw MultipleRootElementsDetectedException).
+         The shared header's help button is outside `wire:ignore`, so its
+         `wire:click` binds at component init and `help-modal.spec.ts` pins that
+         it still opens. --}}
     <x-help:modal wireModel="showHelpModal" section="maps" />
 
     <div
@@ -239,24 +250,18 @@ return new class extends Component
     <!-- Map Toolbar — disease-first page (#2432), compacted for #2446 -->
     <div class="map-panel absolute top-2 left-2 right-2 md:top-3 md:left-3 md:right-3 z-10 flex flex-col gap-1.5 p-2 rounded-box shadow-lg max-h-[55vh] overflow-y-auto">
         <div class="flex flex-wrap gap-2 justify-between items-center">
-            <div class="flex items-center gap-2 min-w-0">
-                <h1 class="text-sm font-bold whitespace-nowrap">نقشه بیماری‌ها</h1>
-                <button type="button" id="disease-panel-toggle"
-                        class="btn btn-xs btn-ghost gap-1 md:hidden"
-                        @click="toggleDiseasePanel()">
-                    <i class="fa fa-sliders-h"></i>
-                    <span>فیلترها</span>
-                </button>
-            </div>
-            <div class="flex items-center gap-1.5">
-                <button type="button" id="disease-layer-toggle"
-                        class="btn btn-xs btn-ghost gap-1"
-                        :class="{ 'btn-primary': activeLayers.includes('diseases') }"
-                        @click="toggleLayer('diseases')">
-                    <i class="fa fa-virus"></i> بیماری‌ها
-                </button>
-                <x-help:button section="maps" wireModel="showHelpModal" />
-            </div>
+            <button type="button" id="disease-panel-toggle"
+                    class="btn btn-xs btn-ghost gap-1 md:hidden"
+                    @click="toggleDiseasePanel()">
+                <i class="fa fa-sliders-h"></i>
+                <span>فیلترها</span>
+            </button>
+            <button type="button" id="disease-layer-toggle"
+                    class="btn btn-xs btn-ghost gap-1"
+                    :class="{ 'btn-primary': activeLayers.includes('diseases') }"
+                    @click="toggleLayer('diseases')">
+                <i class="fa fa-virus"></i> بیماری‌ها
+            </button>
         </div>
 
         {{-- #2432: disease controls. Panel is collapsible on small screens and
