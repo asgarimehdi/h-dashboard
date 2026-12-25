@@ -53,6 +53,34 @@ class MapDashboardLivewireTest extends TestCase
     }
 
     /**
+     * #2452: /map uses the shared page header (title, separator, progress,
+     * help action) and the regular global theme selector instead of a
+     * map-local replacement or a duplicate toolbar action.
+     */
+    public function test_renders_shared_header_with_the_global_theme_selector(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit(['map']);
+        $this->actingAs($user);
+
+        $html = Livewire::test('map.map-dashboard')
+            ->assertOk()
+            ->assertSee('نقشه بیماری‌ها')
+            ->assertSee('aria-label="نمایش راهنمای maps"', false)
+            ->assertSee('class="theme-controller opacity-0"', false)
+            ->html();
+
+        $this->assertSame(1, substr_count($html, 'class="theme-controller opacity-0"'));
+        $this->assertSame(1, substr_count($html, 'aria-label="نمایش راهنمای maps"'));
+        $this->assertSame(0, substr_count($html, 'map-theme-mode'));
+
+        $headerHelp = strpos($html, 'aria-label="نمایش راهنمای maps"');
+        $mapContainer = strpos($html, 'id="map-container"');
+        $this->assertNotFalse($headerHelp);
+        $this->assertNotFalse($mapContainer);
+        $this->assertLessThan($mapContainer, $headerHelp, 'the shared header actions must render above the map');
+    }
+
+    /**
      * #2450: the disease map follows the global app theme; no map-local
      * Auto/Light/Dark selector or independent mode state is rendered.
      */
