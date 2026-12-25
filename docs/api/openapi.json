@@ -458,8 +458,14 @@
                 ],
                 "responses": {
                     "204": {
-                        "description": "No content",
+                        "description": "No content\n\nNo content",
                         "headers": {
+                            "Clear-Site-Data": {
+                                "schema": {
+                                    "type": "string",
+                                    "const": "\"cache\""
+                                }
+                            },
                             "Cache-Control": {
                                 "description": "Always `private, no-store, max-age=0` because API payloads are PII-bearing.",
                                 "schema": {
