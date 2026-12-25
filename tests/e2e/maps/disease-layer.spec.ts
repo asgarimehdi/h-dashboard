@@ -60,8 +60,19 @@ async function navigateByMenu(page: import('@playwright/test').Page, href: strin
   }
 
   await link.scrollIntoViewIfNeeded();
+  // `waitForURL` resolves before Livewire swaps the DOM and Alpine re-initialises
+  // the sidebar submenus. Wait for `livewire:navigated`: clicking a submenu
+  // summary in that gap is undone when the new component syncs `show` from
+  // `data-show="false"`, leaving the target link hidden.
+  const navigated = page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        document.addEventListener('livewire:navigated', () => resolve(), { once: true });
+      }),
+  );
   await link.click();
   await page.waitForURL(`**${href}`, { timeout: 15000 });
+  await navigated;
   // NOTE: we no longer call waitForMap() here — some targets (e.g. /dashboard)
   // have no map. Call waitForMap() explicitly in tests when the destination
   // is a map page.
@@ -521,22 +532,6 @@ async function openStubbedMap(
   await page.goto('/map');
 }
 
-/**
- * Change the global app theme the way the header/settings theme control does:
- * data-theme + mary-class on documentElement and the MaryUI storage keys.
- */
-async function applyGlobalTheme(page: Page, theme: string, familyClass: 'light' | 'dark') {
-  await page.evaluate(
-    ({ nextTheme, nextClass }) => {
-      document.documentElement.setAttribute('data-theme', nextTheme);
-      document.documentElement.setAttribute('class', nextClass);
-      localStorage.setItem('mary-theme', JSON.stringify(nextTheme));
-      localStorage.setItem('mary-class', JSON.stringify(nextClass));
-    },
-    { nextTheme: theme, nextClass: familyClass },
-  );
-}
-
 function readMapThemeSurface(page: Page) {
   return page.evaluate(() => {
     const container = document.querySelector('#map-container');
@@ -940,10 +935,13 @@ test.describe('maps — disease heat redesign and global map theme (#2446, #2450
         const zoom = Number(url.searchParams.get('zoom'));
         await fulfillJson(route, zoom < 9 ? regionPayload([1, 2, 3, 4], 1) : UNIT_PAYLOAD);
       },
-      { initialTheme: { theme: 'light', familyClass: 'light' }, retiredMapTheme: '"dark"' },
+      { initialTheme: { theme: 'fantasy', familyClass: 'light' }, retiredMapTheme: '"dark"' },
     );
     await waitForCatalogue(page);
     await expect.poll(() => heatPoints(page, 'unit'), { timeout: 15000 }).toBe(1);
+    // Let Leaflet's initial moveend debounce and first paint settle so a late
+    // startup request is not attributed to the theme switch below.
+    await page.waitForLoadState('networkidle');
 
     const container = page.locator('#map-container');
     await expect(container).toHaveAttribute('data-map-theme', 'light');
@@ -951,12 +949,17 @@ test.describe('maps — disease heat redesign and global map theme (#2446, #2450
     await expect(page.locator('#map-theme-auto, #map-theme-light, #map-theme-dark')).toHaveCount(0);
     await expect(page.locator('#disease-controls')).not.toContainText('تم نقشه');
 
+    // #2452: /map carries the shared header control, not a map-local toggle.
+    const themeToggle = page.locator('input.theme-controller');
+    await expect(themeToggle).toHaveCount(1);
+    await expect(page.locator('button[title="راهنما"]')).toHaveCount(1);
+
     // The retired map-only preference is removed on init and never recreated.
     expect(await page.evaluate(() => localStorage.getItem('disease-map-theme'))).toBeNull();
-    expect(await page.evaluate(() => localStorage.getItem('mary-theme'))).toBe('"light"');
+    expect(await page.evaluate(() => localStorage.getItem('mary-theme'))).toBe('"fantasy"');
 
     const initial = await readMapThemeSurface(page);
-    expect(initial.rootTheme).toBe('light');
+    expect(initial.rootTheme).toBe('fantasy');
     expect(initial.mapTheme).toBe('light');
     expect(initial.heatTheme).toBe('light');
     expect(initial.tileFilter).not.toContain('invert');
@@ -975,9 +978,10 @@ test.describe('maps — disease heat redesign and global map theme (#2446, #2450
     };
     page.on('request', onRequest);
 
-    // Runtime global theme change: every map surface follows, the heat canvas
-    // redraws its metadata from the same payload and no API request is fired.
-    await applyGlobalTheme(page, 'dark', 'dark');
+    // Runtime global theme change through the real shared header toggle:
+    // every map surface follows, the heat canvas redraws its metadata from
+    // the same payload and no API request is fired.
+    await themeToggle.click({ force: true });
     await expect(container).toHaveAttribute('data-map-theme', 'dark');
     await expect(page.locator('.disease-heat-surface[data-heat-level="unit"]')).toHaveAttribute(
       'data-heat-map-theme',
@@ -1004,8 +1008,9 @@ test.describe('maps — disease heat redesign and global map theme (#2446, #2450
     expect(requestsDuringSwitch).toEqual({ map: 0, stats: 0 });
     expect(await readMapState(page)).toEqual(stateBefore);
 
-    // Back to light: follows again, still without touching map state or refetching.
-    await applyGlobalTheme(page, 'light', 'light');
+    // Back to light through the same header toggle: follows again, still
+    // without touching map state or refetching.
+    await themeToggle.click({ force: true });
     await expect(container).toHaveAttribute('data-map-theme', 'light');
     await expect(page.locator('.disease-heat-surface[data-heat-level="unit"]')).toHaveAttribute(
       'data-heat-map-theme',
@@ -1013,6 +1018,7 @@ test.describe('maps — disease heat redesign and global map theme (#2446, #2450
     );
 
     const lightAgain = await readMapThemeSurface(page);
+    expect(lightAgain.rootTheme).toBe('fantasy');
     expect(lightAgain.panelBg).toBe(initial.panelBg);
     expect(lightAgain.panelColor).toBe(initial.panelColor);
     expect(lightAgain.legendBg).toBe(initial.legendBg);

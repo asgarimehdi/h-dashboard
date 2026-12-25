@@ -73,10 +73,11 @@ test.describe('help modal', () => {
     await expect(page.getByText('راهنمای این بخش در دسترس نیست')).toBeVisible();
   });
 
-  test('/map opens a populated help modal from inside the ignored toolbar', async ({ page }) => {
-    // #1535: `/map`'s root is `wire:ignore`, so the help modal now lives outside
-    // that subtree. If it ever moves back in, the server-gated body is never
-    // inserted and the dialog opens empty — which is exactly what this pins.
+  test('/map opens a populated help modal from the shared header', async ({ page }) => {
+    // #2452: the help button lives in the shared page header, above the
+    // `wire:ignore` map subtree. #1535: the help modal must stay outside that
+    // subtree, or the server-gated body is never inserted and the dialog opens
+    // empty — which is exactly what this pins.
     await page.goto('/map');
 
     await page.locator(HELP_BUTTON).first().click();
