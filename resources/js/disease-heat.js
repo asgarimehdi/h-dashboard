@@ -11,8 +11,12 @@
  * (#1245 decision ه); the client never recomputes quantile breaks.
  */
 
-/** Quantile classes, light → dark (sequential blues, readable for colour-vision deficiency). */
-export const DISEASE_COLORS = ['#eff3ff', '#bdd7e7', '#6baed6', '#3182bd', '#08519c'];
+/**
+ * Warm sequential palette for the choropleth view (#2446). It is sampled from
+ * the same warm gradient as the continuous heat surface so the two views and
+ * their legends stay coherent.
+ */
+export const DISEASE_COLORS = ['#ffffb2', '#fecc5c', '#fd8d3c', '#f03b20', '#6a0dad'];
 
 /** No rate can be computed (e.g. missing population) — neutral grey. */
 export const DISEASE_NO_DATA_COLOR = '#9ca3af';
@@ -138,11 +142,136 @@ export function unitHeatFill(weight, maxWeight) {
 /** Maximum alpha at a heat blob centre; keeps basemap and boundaries readable. */
 export const DISEASE_HEAT_MAX_OPACITY = 0.75;
 
-/** Multi-stop gradient sampled directly from the sequential DISEASE_COLORS. */
-export const DISEASE_HEAT_GRADIENT = DISEASE_COLORS.map((color, index) => ({
-  offset: DISEASE_COLORS.length > 1 ? index / (DISEASE_COLORS.length - 1) : 0,
-  color,
-}));
+/**
+ * Warm multi-stop density gradient (#2446), shared by the Canvas surface and
+ * every legend swatch/bar. Pale yellow at low density, yellow → orange → red
+ * → dark red → purple at the peak. Chosen for contrast on both the muted
+ * light and inverted dark basemaps; there is no blue stop in the heat scale.
+ */
+export const DISEASE_HEAT_GRADIENT = [
+  { offset: 0, color: '#ffffb2' },
+  { offset: 0.25, color: '#fecc5c' },
+  { offset: 0.45, color: '#fd8d3c' },
+  { offset: 0.65, color: '#f03b20' },
+  { offset: 0.85, color: '#bd0026' },
+  { offset: 1, color: '#6a0dad' },
+];
+
+/** Non-linear alpha shaping for the LUT: low density stays visible, peaks stay capped. */
+export const DISEASE_HEAT_ALPHA_GAMMA = 0.6;
+
+/** Minimum pre-cap alpha for any non-zero field value (visibility floor). */
+export const DISEASE_HEAT_ALPHA_FLOOR = 0.12;
+
+/** Zoom-aware surface radius anchors: ~64px at province zoom → ~30px at close zoom. */
+export const DISEASE_HEAT_RADIUS_LOW = 64;
+export const DISEASE_HEAT_RADIUS_HIGH = 30;
+
+/** Intensity anchors: full effect at low zoom, eased to 0.7 at close zoom. */
+export const DISEASE_HEAT_INTENSITY_LOW = 1;
+export const DISEASE_HEAT_INTENSITY_HIGH = 0.7;
+
+/**
+ * Map theme preferences (#2446). The mode is persisted separately from the
+ * global app theme (`mary-theme` / `mary-class`) so a manual map choice never
+ * mutates the application theme.
+ */
+export const MAP_THEME_STORAGE_KEY = 'disease-map-theme';
+export const MAP_THEME_MODES = ['auto', 'light', 'dark'];
+export const DARK_APP_THEMES = [
+  'dark',
+  'synthwave',
+  'coffee',
+  'luxury',
+  'abyss',
+  'aqua',
+  'black',
+  'business',
+  'dim',
+  'dracula',
+  'forest',
+  'halloween',
+  'night',
+  'sunset',
+];
+
+/**
+ * Normalize a stored/selected map theme mode; invalid values fall back to auto.
+ * @param {any} value
+ * @returns {'auto' | 'light' | 'dark'}
+ */
+export function normalizeMapThemeMode(value) {
+  const normalized = typeof value === 'string' ? value.trim().toLowerCase() : '';
+
+  return MAP_THEME_MODES.includes(normalized) ? /** @type {'auto' | 'light' | 'dark'} */ (normalized) : 'auto';
+}
+
+/**
+ * Parse a localStorage value using the app's JSON-stringified preference
+ * format, tolerating legacy plain strings and invalid storage.
+ * @param {string | null | undefined} raw
+ * @returns {'auto' | 'light' | 'dark'}
+ */
+export function parseMapThemeMode(raw) {
+  if (raw === null || raw === undefined) return 'auto';
+
+  let parsed = raw;
+
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+
+    if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch {
+        parsed = trimmed.replaceAll('"', '');
+      }
+    } else {
+      parsed = trimmed;
+    }
+  }
+
+  return normalizeMapThemeMode(parsed);
+}
+
+/**
+ * Resolve the applied map theme from the selected mode, the app's
+ * `data-theme` value, and the OS preference fallback for a fresh visit.
+ * @param {any} mode
+ * @param {string | null | undefined} appTheme
+ * @param {boolean} [prefersDark]
+ * @returns {'light' | 'dark'}
+ */
+export function resolveMapTheme(mode, appTheme, prefersDark = false) {
+  const normalized = normalizeMapThemeMode(mode);
+
+  if (normalized === 'light' || normalized === 'dark') return normalized;
+
+  const theme = typeof appTheme === 'string' ? appTheme.trim().toLowerCase() : '';
+
+  if (theme) return DARK_APP_THEMES.includes(theme) ? 'dark' : 'light';
+
+  return prefersDark ? 'dark' : 'light';
+}
+
+/**
+ * Per-theme surface configuration (#2446). The same 0.75 cap and warm gradient
+ * are used on both poles so the heat stays visible; tile filters live in the
+ * scoped CSS. Kept pure so the four app-theme × map-theme combinations are
+ * unit-testable.
+ * @param {any} theme
+ * @returns {{ theme: 'light' | 'dark', gradient: 'warm', opacityCap: number, tileFilter: 'muted' | 'inverted' }}
+ */
+export function heatMapThemeConfig(theme) {
+  const resolved = theme === 'dark' ? 'dark' : 'light';
+
+  return {
+    theme: resolved,
+    gradient: 'warm',
+    opacityCap: DISEASE_HEAT_MAX_OPACITY,
+    tileFilter: resolved === 'dark' ? 'inverted' : 'muted',
+  };
+}
 
 /**
  * @param {number} value
@@ -220,20 +349,23 @@ export function heatGradientColorAt(ratio) {
 }
 
 /**
- * CSS gradient used by the legend swatch — built from the same stops as the
- * painted heat surface.
+ * CSS gradient used by the legend bar/swatches — built from the same stops as
+ * the painted heat surface. `to left` keeps the low end on the right for the
+ * RTL Persian legend (کم → بسیار زیاد reads right-to-left matching the bar).
  * @returns {string}
  */
 export function heatGradientCss() {
   const stops = DISEASE_HEAT_GRADIENT.map((stop) => `${stop.color} ${Math.round(stop.offset * 100)}%`).join(', ');
 
-  return `linear-gradient(90deg, ${stops})`;
+  return `linear-gradient(to left, ${stops})`;
 }
 
 /**
- * Smooth, clamped zoom-dependent surface configuration. Radius shrinks and
- * intensity/opacity ease down as zoom grows, so high zooms do not saturate
- * and low zooms stay readable without a jump at the region/unit switch.
+ * Smooth, clamped zoom-dependent surface configuration (#2446).
+ *
+ * Radius is ~64px at province zoom (z<=7) easing by smoothstep to ~30px at
+ * close zoom (z>=13); intensity eases 1 → 0.7 and opacity stays under the
+ * shared cap. No jump at the region/unit switch or between zoom steps.
  * @param {number | null | undefined} zoom
  * @returns {{ zoom: number, radius: number, intensity: number, opacity: number }}
  */
@@ -245,10 +377,34 @@ export function heatZoomConfig(zoom) {
 
   return {
     zoom: z,
-    radius: 34 - 16 * eased,
-    intensity: 1 - 0.3 * eased,
+    radius: DISEASE_HEAT_RADIUS_LOW - (DISEASE_HEAT_RADIUS_LOW - DISEASE_HEAT_RADIUS_HIGH) * eased,
+    intensity: DISEASE_HEAT_INTENSITY_LOW - (DISEASE_HEAT_INTENSITY_LOW - DISEASE_HEAT_INTENSITY_HIGH) * eased,
     opacity: DISEASE_HEAT_MAX_OPACITY * (1 - 0.12 * eased),
   };
+}
+
+/**
+ * Non-linear LUT alpha for a normalized field ratio (#2446):
+ * alpha = max(floor, ratio^gamma) * opacityCap, clamped to the cap.
+ * Zero stays fully transparent; any positive cell gets a small visibility
+ * floor so low-density yellow is readable, while hotspots reach the cap.
+ * @param {number} ratio
+ * @param {number} [opacityCap]
+ * @returns {number}
+ */
+export function heatAlphaForRatio(ratio, opacityCap = DISEASE_HEAT_MAX_OPACITY) {
+  const value = clamp01(ratio);
+
+  if (value <= 0) return 0;
+
+  const capValue = numericOrNull(opacityCap);
+  const cap = Math.max(0, Math.min(DISEASE_HEAT_MAX_OPACITY, capValue === null ? DISEASE_HEAT_MAX_OPACITY : capValue));
+
+  if (cap <= 0) return 0;
+
+  const shaped = Math.max(DISEASE_HEAT_ALPHA_FLOOR, Math.pow(value, DISEASE_HEAT_ALPHA_GAMMA));
+
+  return Math.min(cap, shaped * cap);
 }
 
 /**
@@ -600,15 +756,15 @@ export function buildRegionHeatPoints(features, meta) {
  * Unit legend rows. Suppression and exact-zero rows are always present; the
  * gradient row is built from the shared gradient constants.
  * @param {boolean} hasWeighted
- * @returns {Array<{ color: string, background: string, gradient?: boolean, label: string }>}
+ * @returns {Array<{ color: string, background: string, gradient?: boolean, swatch?: boolean, label: string }>}
  */
 export function buildUnitHeatLegendRows(hasWeighted) {
-  /** @type {Array<{ color: string, background: string, gradient?: boolean, label: string }>} */
+  /** @type {Array<{ color: string, background: string, gradient?: boolean, swatch?: boolean, label: string }>} */
   const rows = [];
 
   if (hasWeighted) {
     rows.push({
-      color: DISEASE_COLORS[DISEASE_COLORS.length - 1],
+      color: DISEASE_HEAT_GRADIENT[DISEASE_HEAT_GRADIENT.length - 1].color,
       background: heatGradientCss(),
       gradient: true,
       label: 'شدت نسبی موارد گزارش‌شده (کم‌رنگ → پررنگ)',
@@ -618,11 +774,13 @@ export function buildUnitHeatLegendRows(hasWeighted) {
   rows.push({
     color: DISEASE_HEAT_ZERO_COLOR,
     background: DISEASE_HEAT_ZERO_COLOR,
+    swatch: true,
     label: 'بدون مورد (۰)',
   });
   rows.push({
     color: DISEASE_SUPPRESSED_COLOR,
     background: DISEASE_SUPPRESSED_COLOR,
+    swatch: true,
     label: 'کمتر از ۵ (سرکوب‌شده)',
   });
 
@@ -630,15 +788,17 @@ export function buildUnitHeatLegendRows(hasWeighted) {
 }
 
 /**
- * Region legend rows from the server's real `meta.breaks`; swatch colours are
- * sampled from the same gradient as the painted surface.
+ * Region legend rows: a wide gradient bar from the shared stops, the server's
+ * real `meta.breaks` swatches when a rate exists, plus separate no-data and
+ * suppressed swatches. Swatch colours are sampled from the same gradient as
+ * the painted surface.
  * @param {number[]} breaks
  * @param {boolean} hasRate
  * @param {(value: number, digits?: number) => string} [formatNumber]
- * @returns {Array<{ color: string, background: string, label: string }>}
+ * @returns {Array<{ color: string, background: string, gradient?: boolean, swatch?: boolean, label: string }>}
  */
 export function buildRegionHeatLegendRows(breaks, hasRate, formatNumber) {
-  /** @type {Array<{ color: string, background: string, label: string }>} */
+  /** @type {Array<{ color: string, background: string, gradient?: boolean, swatch?: boolean, label: string }>} */
   const rows = [];
   const fa =
     typeof formatNumber === 'function'
@@ -648,38 +808,50 @@ export function buildRegionHeatLegendRows(breaks, hasRate, formatNumber) {
             minimumFractionDigits: digits,
             maximumFractionDigits: digits,
           });
-  const swatch = (/** @type {number} */ index) =>
-    heatGradientColorAt(Math.min(1, index / Math.max(1, DISEASE_COLORS.length - 1)));
 
   if (hasRate && breaks.length > 0) {
+    rows.push({
+      color: DISEASE_HEAT_GRADIENT[DISEASE_HEAT_GRADIENT.length - 1].color,
+      background: heatGradientCss(),
+      gradient: true,
+      label: 'شدت نسبی نرخ در ۱۰٬۰۰۰ نفر (کم‌رنگ → پررنگ)',
+    });
+
+    const step = Math.max(1, breaks.length);
+
     breaks.forEach((upper, index) => {
-      const color = swatch(index);
+      const color = heatGradientColorAt(Math.min(1, index / step));
+
       rows.push({
         color,
         background: color,
+        swatch: true,
         label: index === 0 ? `≤ ${fa(upper, 1)}` : `${fa(breaks[index - 1], 1)} – ${fa(upper, 1)}`,
       });
     });
 
-    const color = swatch(rows.length);
+    const topColor = heatGradientColorAt(1);
+
     rows.push({
-      color,
-      background: color,
+      color: topColor,
+      background: topColor,
+      swatch: true,
       label: `> ${fa(breaks[breaks.length - 1], 1)}`,
-    });
-  } else {
-    rows.push({
-      color: DISEASE_NO_DATA_COLOR,
-      background: DISEASE_NO_DATA_COLOR,
-      label: 'نرخ قابل محاسبه نیست (جمعیت ثبت نشده)',
     });
   }
 
   rows.push({
+    color: DISEASE_NO_DATA_COLOR,
+    background: DISEASE_NO_DATA_COLOR,
+    swatch: true,
+    label: 'نرخ قابل محاسبه نیست (جمعیت ثبت نشده)',
+  });
+  rows.push({
     color: DISEASE_SUPPRESSED_COLOR,
     background: DISEASE_SUPPRESSED_COLOR,
+    swatch: true,
     label: 'کمتر از ۵ (سرکوب‌شده)',
   });
 
-  return rows.slice(0, DISEASE_COLORS.length + 1);
+  return rows;
 }

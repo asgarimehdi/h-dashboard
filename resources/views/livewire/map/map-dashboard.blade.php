@@ -236,8 +236,8 @@ return new class extends Component
         data-disease-month-from="{{ $diseaseMonthFrom }}"
         data-disease-month-to="{{ $diseaseMonthTo }}"
     >
-    <!-- Map Toolbar — disease-first page (#2432) -->
-    <div class="absolute top-2 left-2 right-2 md:top-4 md:left-4 md:right-4 z-10 flex flex-col gap-2 p-2 bg-base-100/90 backdrop-blur rounded-box shadow-lg max-h-[70vh] overflow-y-auto">
+    <!-- Map Toolbar — disease-first page (#2432), compacted for #2446 -->
+    <div class="map-panel absolute top-2 left-2 right-2 md:top-3 md:left-3 md:right-3 z-10 flex flex-col gap-1.5 p-2 rounded-box shadow-lg max-h-[55vh] overflow-y-auto">
         <div class="flex flex-wrap gap-2 justify-between items-center">
             <div class="flex items-center gap-2 min-w-0">
                 <h1 class="text-sm font-bold whitespace-nowrap">نقشه بیماری‌ها</h1>
@@ -248,7 +248,7 @@ return new class extends Component
                     <span>فیلترها</span>
                 </button>
             </div>
-            <div class="flex items-center gap-2">
+            <div class="flex items-center gap-1.5">
                 <button type="button" id="disease-layer-toggle"
                         class="btn btn-xs btn-ghost gap-1"
                         :class="{ 'btn-primary': activeLayers.includes('diseases') }"
@@ -265,132 +265,224 @@ return new class extends Component
         <div id="disease-controls"
              x-show="activeLayers.includes('diseases')"
              x-cloak
-             class="flex flex-col gap-2 border-t border-base-300 pt-2">
+             class="flex flex-col gap-1.5 map-divider pt-1.5">
             <div id="disease-filters"
                  x-show="diseasePanelOpen"
-                 class="flex flex-wrap items-end gap-2">
-                <label class="flex flex-col gap-1 text-xs">
-                    <span class="text-base-content/70">بیماری</span>
-                    <select id="disease-select"
-                            x-model.number="disease.id"
-                            @change="onDiseaseChange()"
-                            class="select select-sm w-48">
-                        <option value="">انتخاب بیماری</option>
-                        <template x-for="d in diseases" :key="d.id">
-                            <option :value="d.id" x-text="d.name_fa"></option>
-                        </template>
-                    </select>
-                </label>
+                 class="flex flex-col gap-1.5">
+                <div class="flex flex-wrap items-end gap-1.5">
+                    <label class="flex flex-col gap-0.5 text-[11px]">
+                        <span class="map-muted">بیماری</span>
+                        <select id="disease-select"
+                                x-model.number="disease.id"
+                                @change="onDiseaseChange()"
+                                class="select select-sm w-44">
+                            <option value="">انتخاب بیماری</option>
+                            <template x-for="d in diseases" :key="d.id">
+                                <option :value="d.id" x-text="d.name_fa"></option>
+                            </template>
+                        </select>
+                    </label>
 
-                <label class="flex flex-col gap-1 text-xs">
-                    <span class="text-base-content/70">از ماه</span>
-                    <select id="disease_month_from"
-                            x-model="diseaseMonthFrom"
-                            @change="onDiseasePeriodChange()"
-                            class="select select-sm w-36">
-                        @foreach ($this->diseaseMonthOptions() as $option)
-                            <option value="{{ $option['value'] }}">{{ $option['label'] }}</option>
-                        @endforeach
-                    </select>
-                </label>
-                <label class="flex flex-col gap-1 text-xs">
-                    <span class="text-base-content/70">تا ماه</span>
-                    <select id="disease_month_to"
-                            x-model="diseaseMonthTo"
-                            @change="onDiseasePeriodChange()"
-                            class="select select-sm w-36">
-                        @foreach ($this->diseaseMonthOptions() as $option)
-                            <option value="{{ $option['value'] }}">{{ $option['label'] }}</option>
-                        @endforeach
-                    </select>
-                </label>
+                    <label class="flex flex-col gap-0.5 text-[11px]">
+                        <span class="map-muted">از ماه</span>
+                        <select id="disease_month_from"
+                                x-model="diseaseMonthFrom"
+                                @change="onDiseasePeriodChange()"
+                                class="select select-sm w-32">
+                            @foreach ($this->diseaseMonthOptions() as $option)
+                                <option value="{{ $option['value'] }}">{{ $option['label'] }}</option>
+                            @endforeach
+                        </select>
+                    </label>
+                    <label class="flex flex-col gap-0.5 text-[11px]">
+                        <span class="map-muted">تا ماه</span>
+                        <select id="disease_month_to"
+                                x-model="diseaseMonthTo"
+                                @change="onDiseasePeriodChange()"
+                                class="select select-sm w-32">
+                            @foreach ($this->diseaseMonthOptions() as $option)
+                                <option value="{{ $option['value'] }}">{{ $option['label'] }}</option>
+                            @endforeach
+                        </select>
+                    </label>
 
-                <label class="flex flex-col gap-1 text-xs">
-                    <span class="text-base-content/70">محدوده سازمانی</span>
-                    <select id="disease-scope"
-                            x-model="scopeUnitId"
-                            @change="onScopeChange()"
-                            class="select select-sm w-56">
-                        @foreach ($this->diseaseScopeOptions() as $option)
-                            <option value="{{ $option['value'] }}">{{ $option['label'] }}</option>
-                        @endforeach
-                    </select>
-                </label>
+                    <label class="flex flex-col gap-0.5 text-[11px]">
+                        <span class="map-muted">محدوده سازمانی</span>
+                        <select id="disease-scope"
+                                x-model="scopeUnitId"
+                                @change="onScopeChange()"
+                                class="select select-sm w-48">
+                            @foreach ($this->diseaseScopeOptions() as $option)
+                                <option value="{{ $option['value'] }}">{{ $option['label'] }}</option>
+                            @endforeach
+                        </select>
+                    </label>
 
-                <div class="flex flex-col gap-1 text-xs">
-                    <span class="text-base-content/70">نمایش</span>
-                    <div class="join">
-                        <button type="button" id="disease-view-heatmap"
-                                class="btn btn-sm join-item"
-                                :class="{ 'btn-primary': diseaseView === 'heatmap' }"
-                                @click="setDiseaseView('heatmap')">
-                            نقشه حرارتی
-                        </button>
-                        <button type="button" id="disease-view-choropleth"
-                                class="btn btn-sm join-item"
-                                :class="{ 'btn-primary': diseaseView === 'choropleth' }"
-                                @click="setDiseaseView('choropleth')">
-                            نقشه منطقه‌ای
-                        </button>
+                    <div class="flex flex-col gap-0.5 text-[11px]">
+                        <span class="map-muted">نمایش</span>
+                        <div class="join" role="group" aria-label="نوع نمایش نقشه">
+                            <button type="button" id="disease-view-heatmap"
+                                    class="btn btn-sm join-item"
+                                    :class="{ 'btn-primary': diseaseView === 'heatmap' }"
+                                    @click="setDiseaseView('heatmap')">
+                                نقشه حرارتی
+                            </button>
+                            <button type="button" id="disease-view-choropleth"
+                                    class="btn btn-sm join-item"
+                                    :class="{ 'btn-primary': diseaseView === 'choropleth' }"
+                                    @click="setDiseaseView('choropleth')">
+                                نقشه منطقه‌ای
+                            </button>
+                        </div>
                     </div>
+
+                    <div class="flex flex-col gap-0.5 text-[11px]">
+                        <span class="map-muted">تم نقشه</span>
+                        <div class="join" role="group" aria-label="تم نقشه">
+                            <button type="button" id="map-theme-auto"
+                                    class="btn btn-sm join-item"
+                                    :class="{ 'btn-primary': mapThemeMode === 'auto' }"
+                                    :aria-pressed="mapThemeMode === 'auto' ? 'true' : 'false'"
+                                    @click="setMapThemeMode('auto')">
+                                خودکار
+                            </button>
+                            <button type="button" id="map-theme-light"
+                                    class="btn btn-sm join-item"
+                                    :class="{ 'btn-primary': mapThemeMode === 'light' }"
+                                    :aria-pressed="mapThemeMode === 'light' ? 'true' : 'false'"
+                                    @click="setMapThemeMode('light')">
+                                روشن
+                            </button>
+                            <button type="button" id="map-theme-dark"
+                                    class="btn btn-sm join-item"
+                                    :class="{ 'btn-primary': mapThemeMode === 'dark' }"
+                                    :aria-pressed="mapThemeMode === 'dark' ? 'true' : 'false'"
+                                    @click="setMapThemeMode('dark')">
+                                تاریک
+                            </button>
+                        </div>
+                    </div>
+
+                    <button type="button" id="disease-markers-toggle"
+                            class="btn btn-sm gap-1"
+                            :class="{ 'btn-primary': diseaseMarkersVisible }"
+                            :aria-pressed="diseaseMarkersVisible ? 'true' : 'false'"
+                            title="نمایش یا پنهان‌کردن نشانگرها"
+                            @click="toggleDiseaseMarkers()">
+                        <i class="fa fa-map-marker-alt"></i>
+                        <span>نشانگرها</span>
+                    </button>
                 </div>
 
-                <span id="disease-loading" x-show="diseaseLoading" class="loading loading-spinner loading-xs"></span>
-                <span id="disease-error" x-show="diseaseError" class="text-error text-xs"
-                      x-text="diseaseError"></span>
+                <div id="disease-active-filters" class="flex flex-wrap items-center gap-1 text-[11px]">
+                    <span class="map-muted">فیلترهای فعال:</span>
+                    <span class="map-chip" x-show="disease.id" x-text="activeDiseaseLabel()"></span>
+                    <span class="map-chip" x-show="diseaseMonthFrom && diseaseMonthTo" x-text="diseasePeriodText"></span>
+                    <span class="map-chip" x-show="scopeUnitId" x-text="activeScopeLabel()"></span>
+                    <span class="map-chip" x-show="diseaseView === 'choropleth'">نمای منطقه‌ای</span>
+                    <button type="button" id="disease-reset-filters"
+                            class="btn btn-xs btn-ghost gap-1"
+                            @click="resetDiseaseFilters()">
+                        <i class="fa fa-undo"></i>
+                        <span>بازنشانی</span>
+                    </button>
+                </div>
             </div>
 
             {{-- #2432: summary from `/api/gis/disease-stats` (suppression-safe)
-                 and safe top-density + unmapped extras. --}}
-            <div id="disease-summary" class="flex flex-wrap gap-2 items-stretch text-xs">
-                <div class="rounded-box bg-base-200/70 px-3 py-1.5">
-                    <span class="text-base-content/60 block">موارد</span>
+                 and safe top-density + unmapped extras; compact inline chips (#2446). --}}
+            <div id="disease-summary" class="flex flex-wrap gap-1 items-center text-[11px]">
+                <span class="map-chip">
+                    <span class="map-muted">موارد</span>
                     <strong id="disease-stats-cases" x-text="diseaseStatsCasesLabel()"></strong>
-                </div>
-                <div class="rounded-box bg-base-200/70 px-3 py-1.5">
-                    <span class="text-base-content/60 block">جمعیت</span>
+                </span>
+                <span class="map-chip">
+                    <span class="map-muted">جمعیت</span>
                     <strong id="disease-stats-population" x-text="diseaseStatsPopulationLabel()"></strong>
-                </div>
-                <div class="rounded-box bg-base-200/70 px-3 py-1.5">
-                    <span class="text-base-content/60 block">نرخ در ۱۰٬۰۰۰ نفر</span>
+                </span>
+                <span class="map-chip">
+                    <span class="map-muted">نرخ در ۱۰٬۰۰۰ نفر</span>
                     <strong id="disease-stats-rate" x-text="diseaseStatsRateLabel()"></strong>
-                </div>
-                <div class="rounded-box bg-base-200/70 px-3 py-1.5"
-                     x-show="diseaseUnmappedLabel">
-                    <span class="text-base-content/60 block">موارد بدون منطقه</span>
+                </span>
+                <span class="map-chip" x-show="diseaseUnmappedLabel">
+                    <span class="map-muted">موارد بدون منطقه</span>
                     <strong id="disease-unmapped" x-text="diseaseUnmappedLabel"></strong>
-                </div>
-                <div class="rounded-box bg-base-200/70 px-3 py-1.5 flex-1 min-w-40"
-                     x-show="diseaseTopAreas.length">
-                    <span class="text-base-content/60 block">مناطق با تراکم بالاتر</span>
-                    <ul id="disease-top-areas" class="space-y-0.5">
+                </span>
+                <details class="map-chip" x-show="diseaseTopAreas.length" open>
+                    <summary class="cursor-pointer map-muted">مناطق با تراکم بالاتر</summary>
+                    <ul id="disease-top-areas" class="mt-1 space-y-0.5 min-w-44">
                         <template x-for="area in diseaseTopAreas" :key="area.id">
                             <li class="flex justify-between gap-2">
                                 <span x-text="area.name"></span>
-                                <span class="text-base-content/60" x-text="area.label"></span>
+                                <span class="map-muted" x-text="area.label"></span>
                             </li>
                         </template>
                     </ul>
-                </div>
+                </details>
                 <span x-show="diseaseStatsLoading" class="loading loading-spinner loading-xs self-center"></span>
                 <span id="disease-stats-error" x-show="diseaseStatsError"
                       class="text-error self-center" x-text="diseaseStatsError"></span>
             </div>
 
-            <div id="disease-legend"
-                 x-show="diseaseLegend.length"
-                 class="flex flex-wrap items-center gap-2 text-xs">
-                <template x-for="row in diseaseLegend" :key="row.label">
-                    <span class="flex items-center gap-1">
-                        <span class="inline-block w-3 h-3 rounded"
-                              :style="{ background: row.background }"></span>
-                        <span x-text="row.label"></span>
-                    </span>
-                </template>
-                <span id="disease-legend-hint" class="text-base-content/60" x-text="diseaseLegendHint()"></span>
-                <span class="text-base-content/60" x-text="diseasePeriodText"></span>
+            <div id="disease-error" x-show="diseaseError"
+                 class="flex flex-wrap items-center gap-1.5 text-error text-xs" role="alert">
+                <span x-text="diseaseError"></span>
+                <button type="button" id="disease-retry"
+                        class="btn btn-xs btn-ghost"
+                        @click="retryDiseaseLayer()">
+                    تلاش دوباره
+                </button>
             </div>
         </div>
+    </div>
+
+    {{-- #2446: loading and empty states over the map area (never fake blobs). --}}
+    <div id="disease-loading"
+         x-show="diseaseLoading"
+         x-cloak
+         class="map-state-card absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-20 flex items-center gap-2 px-4 py-2 rounded-box shadow-lg text-sm pointer-events-none">
+        <span class="loading loading-spinner loading-sm"></span>
+        <span>در حال بارگذاری داده‌های نقشه…</span>
+    </div>
+    <div id="disease-empty"
+         x-show="diseaseEmpty"
+         x-cloak
+         class="map-state-card absolute top-1/3 left-1/2 -translate-x-1/2 -translate-y-1/2 z-20 flex flex-col items-center gap-1 px-4 py-3 rounded-box shadow-lg text-center text-xs max-w-xs">
+        <i class="fa fa-map"></i>
+        <strong>داده‌ای برای نمایش وجود ندارد</strong>
+        <span class="map-muted">در بازه یا محدوده انتخاب‌شده داده‌ای برای این بیماری ثبت نشده است.</span>
+    </div>
+
+    {{-- #2446: compact RTL legend card at the bottom-left (away from Leaflet attribution). --}}
+    <div id="disease-legend"
+         x-show="diseaseLegend.length"
+         x-cloak
+         dir="rtl"
+         class="map-legend-card absolute bottom-3 left-3 md:bottom-4 md:left-4 z-10 w-64 max-w-[calc(100%-1.5rem)] rounded-box shadow-lg p-2 text-[11px] space-y-1">
+        <template x-for="row in diseaseLegend" :key="row.label">
+            <div>
+                <div class="flex flex-col gap-0.5 w-full" x-show="row.gradient">
+                    <span class="inline-block w-full h-2.5 rounded-full border border-[color:var(--map-border)]"
+                          :style="{ background: row.background }"></span>
+                    <span class="flex justify-between text-[10px] map-muted">
+                        <span>کم</span>
+                        <span>متوسط</span>
+                        <span>زیاد</span>
+                        <span>بسیار زیاد</span>
+                    </span>
+                    <span class="map-muted" x-text="row.label"></span>
+                </div>
+                <span class="flex items-center gap-1" x-show="row.swatch">
+                    <span class="inline-block w-3 h-3 rounded border border-[color:var(--map-border)]"
+                          :style="{ background: row.background }"></span>
+                    <span x-text="row.label"></span>
+                </span>
+            </div>
+        </template>
+        <div id="disease-legend-hint"
+             class="map-divider pt-1 text-[10px] map-muted"
+             x-text="diseaseLegendHint()"></div>
+        <div class="text-[10px] map-muted" x-show="diseasePeriodText" x-text="diseasePeriodText"></div>
     </div>
 
     {{-- #1532: one banner for the whole page when `/api/gis/*` answers 401 —
@@ -432,8 +524,9 @@ return new class extends Component
     .map-popup { min-width: 200px; font-family: inherit; }
     .map-popup-narrow { min-width: 160px; font-family: inherit; }
     .map-marker-diamond { width: 12px; height: 12px; transform: rotate(45deg); border: 2px solid white; box-shadow: 0 2px 4px rgba(0, 0, 0, 0.3); }
-    /* #2436: keep the basemap muted so the disease heat surface and boundaries lead. */
-    .map-tiles { filter: saturate(0.4) brightness(1.08) contrast(0.85); opacity: 0.85; }
+    /* #2446: tile filters and overlay/control theming live in the scoped
+       #map-container[data-map-theme] rules in resources/css/app.css so the
+       map-only light/dark override never fights the app-level dark inversion. */
     .disease-heat-surface { pointer-events: none; }
 </style>
 

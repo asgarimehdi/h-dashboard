@@ -36,23 +36,32 @@
 
 import { ApiAuthError, apiFetch, isAuthFailed } from './api-fetch';
 import {
+  DISEASE_HEAT_ALPHA_FLOOR,
+  DISEASE_HEAT_ALPHA_GAMMA,
+  DISEASE_HEAT_GRADIENT,
   DISEASE_HEAT_MAX_OPACITY,
   DISEASE_HEAT_ZERO_COLOR,
   DISEASE_NO_DATA_COLOR,
   DISEASE_SUPPRESSED_COLOR,
+  MAP_THEME_STORAGE_KEY,
   buildRegionHeatLegendRows,
   buildRegionHeatPoints,
   buildUnitHeatLegendRows,
   buildUnitHeatPoints,
   diseaseColor,
   geometryPolygons,
+  heatAlphaForRatio,
   heatBlobRadius,
   heatBlobStrength,
   heatGradientColorAt,
+  heatMapThemeConfig,
   heatZoomBucket,
   heatZoomConfig,
+  normalizeMapThemeMode,
   numericOrNull,
+  parseMapThemeMode,
   regionHeatClass,
+  resolveMapTheme,
   unitHeatWeight,
 } from './disease-heat';
 
@@ -162,6 +171,17 @@ export function registerMapDashboard(Alpine) {
     let heatRedrawTimer = null;
     /** @type {Map<string, { points: any[] }>} */
     const heatGridCache = new Map();
+    /** @type {MutationObserver | null} */
+    let themeObserver = null;
+    /** @type {MediaQueryList | null} */
+    let themeMediaQuery = null;
+    /** @type {((event: MediaQueryListEvent) => void) | null} */
+    let themeMediaListener = null;
+    /**
+     * Server-provided default period for the reset action (#2446).
+     * @type {{ monthFrom: string, monthTo: string } | null}
+     */
+    let defaultPeriod = null;
 
     // One definition of the region→unit boundary on the client. Mirrors
     // `DiseaseMapService::ZOOM_SWITCH`; `meta.zoom_switch` is authoritative
@@ -184,6 +204,8 @@ export function registerMapDashboard(Alpine) {
       canvas.dataset.heatPoints = '0';
       canvas.dataset.heatWeightTotal = '0';
       canvas.dataset.heatMaxWeight = '0';
+      canvas.dataset.heatGradient = 'warm';
+      canvas.dataset.heatGradientStops = DISEASE_HEAT_GRADIENT.map((stop) => stop.color).join(',');
       canvas.setAttribute('aria-hidden', 'true');
       canvas.style.position = 'absolute';
       canvas.style.left = '0';
@@ -263,6 +285,12 @@ export function registerMapDashboard(Alpine) {
       /** @type {any[]} */
       diseaseTopAreas: [],
       diseaseUnmappedLabel: '',
+      diseaseEmpty: false,
+      // #2446: neutral unit anchors can be hidden without hiding the heat surface.
+      diseaseMarkersVisible: true,
+      // #2446: map-local theme override (auto follows the app theme; light/dark are manual).
+      mapThemeMode: 'auto',
+      mapTheme: 'light',
 
       init() {
         // Server values arrive on data-* attributes of the
@@ -280,8 +308,18 @@ export function registerMapDashboard(Alpine) {
         this.diseaseMonthFrom = ds.diseaseMonthFrom || (this.disease.from ? this.disease.from.slice(0, 7) : '');
         this.diseaseMonthTo = ds.diseaseMonthTo || (this.disease.to ? this.disease.to.slice(0, 7) : '');
         this.scopeUnitId = ds.scopeUnitId || '';
+        defaultPeriod = {
+          monthFrom: this.diseaseMonthFrom,
+          monthTo: this.diseaseMonthTo,
+        };
         this.diseasePanelOpen = window.innerWidth >= 768;
         this.diseasePeriodText = this.monthRangeText();
+        this.initMapTheme();
+        const container = document.getElementById('map-container');
+
+        if (container) {
+          container.setAttribute('data-markers-visible', 'true');
+        }
 
         window.Alpine.store('map').onReady((readyMap) => {
           map = readyMap;
@@ -316,7 +354,7 @@ export function registerMapDashboard(Alpine) {
 
           if (this.activeLayers.includes('diseases')) {
             layerGroups.diseaseRegions.addTo(map);
-            layerGroups.diseaseUnits.addTo(map);
+            if (this.diseaseMarkersVisible) layerGroups.diseaseUnits.addTo(map);
           }
 
           map.on('moveend', () => this.onMapMove());
@@ -329,6 +367,113 @@ export function registerMapDashboard(Alpine) {
           this.refreshBbox();
           this.loadLayers();
         });
+      },
+
+      /**
+       * Read the stored map-only theme mode and start observing app-theme
+       * changes. Cleaned up in destroy() (#2446).
+       */
+      initMapTheme() {
+        let stored = null;
+
+        try {
+          stored = localStorage.getItem(MAP_THEME_STORAGE_KEY);
+        } catch {
+          // Private mode / blocked storage falls back to auto.
+        }
+
+        this.mapThemeMode = parseMapThemeMode(stored);
+        this.applyMapTheme();
+
+        themeObserver = new MutationObserver(() => {
+          if (this.mapThemeMode === 'auto') this.applyMapTheme();
+        });
+        themeObserver.observe(document.documentElement, {
+          attributes: true,
+          attributeFilter: ['data-theme', 'class'],
+        });
+
+        if (typeof window.matchMedia === 'function') {
+          themeMediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
+          themeMediaListener = () => {
+            if (this.mapThemeMode === 'auto') this.applyMapTheme();
+          };
+
+          if (typeof themeMediaQuery.addEventListener === 'function') {
+            themeMediaQuery.addEventListener('change', themeMediaListener);
+          } else if (typeof themeMediaQuery.addListener === 'function') {
+            themeMediaQuery.addListener(themeMediaListener);
+          }
+        }
+      },
+
+      /** @returns {string} */
+      currentAppTheme() {
+        const root = document.documentElement;
+        const attr = root.getAttribute('data-theme');
+
+        if (attr) return attr;
+        if (root.classList.contains('dark')) return 'dark';
+
+        return '';
+      },
+
+      /** Resolve and apply the map-only theme on #map-container (never touches app storage). */
+      applyMapTheme() {
+        const prefersDark =
+          typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        const resolved = resolveMapTheme(this.mapThemeMode, this.currentAppTheme(), prefersDark);
+
+        this.mapTheme = resolved;
+
+        // `$el` inside click handlers can be the clicked button, so resolve the
+        // map container by id for runtime theme switches too.
+        const root = /** @type {HTMLElement | null} */ (document.getElementById('map-container') || this.$el);
+
+        if (!root) return;
+
+        root.setAttribute('data-map-theme', resolved);
+        root.setAttribute('data-map-theme-mode', this.mapThemeMode);
+      },
+
+      /** @param {'auto' | 'light' | 'dark' | string} mode */
+      setMapThemeMode(mode) {
+        const normalized = normalizeMapThemeMode(mode);
+
+        this.mapThemeMode = normalized;
+
+        try {
+          localStorage.setItem(MAP_THEME_STORAGE_KEY, JSON.stringify(normalized));
+        } catch {
+          // Private mode / blocked storage must not break the map.
+        }
+
+        this.applyMapTheme();
+      },
+
+      destroy() {
+        clearTimeout(moveTimer);
+        moveTimer = null;
+        clearTimeout(heatRedrawTimer);
+        heatRedrawTimer = null;
+
+        if (themeObserver) {
+          themeObserver.disconnect();
+          themeObserver = null;
+        }
+
+        if (themeMediaQuery && themeMediaListener) {
+          if (typeof themeMediaQuery.removeEventListener === 'function') {
+            themeMediaQuery.removeEventListener('change', themeMediaListener);
+          } else if (typeof themeMediaQuery.removeListener === 'function') {
+            themeMediaQuery.removeListener(themeMediaListener);
+          }
+        }
+
+        themeMediaQuery = null;
+        themeMediaListener = null;
+        heatGridCache.clear();
+        lastHeatPayload = null;
       },
 
       refreshBbox() {
@@ -460,6 +605,7 @@ export function registerMapDashboard(Alpine) {
         this.diseaseLastKey = requestKey;
         const requestId = ++this.diseaseRequestId;
         this.diseaseLoading = true;
+        this.diseaseEmpty = false;
 
         try {
           const response = await apiFetch(`${this.apiBase}/disease-map?${params}`, {
@@ -631,6 +777,7 @@ export function registerMapDashboard(Alpine) {
         this.diseaseLegend = [];
         this.diseaseBreaks = [];
         this.diseaseError = '';
+        this.diseaseEmpty = false;
         this.diseaseLoading = false;
         this.diseaseLastKey = '';
         this.diseaseTopAreas = [];
@@ -700,6 +847,113 @@ export function registerMapDashboard(Alpine) {
         this.loadDiseaseStats(true);
       },
 
+      /** @returns {string} */
+      activeDiseaseLabel() {
+        const id = Number(this.disease.id);
+
+        if (!Number.isFinite(id)) return '';
+
+        const match = this.diseases.find((item) => Number(item?.id) === id);
+
+        return match?.name_fa ?? '';
+      },
+
+      /** @returns {string} */
+      activeScopeLabel() {
+        const element = document.getElementById('disease-scope');
+
+        if (!element || !('selectedOptions' in element)) return '';
+
+        const select = /** @type {HTMLSelectElement} */ (element);
+        const option = select.selectedOptions?.[0];
+
+        return option ? option.textContent.trim() : '';
+      },
+
+      /** Reset every disease filter to the page defaults (#2446). */
+      resetDiseaseFilters() {
+        const firstDisease = this.diseases.length > 0 ? this.diseases[0].id : null;
+        const defaultFrom = defaultPeriod?.monthFrom || this.diseaseMonthFrom;
+        const defaultTo = defaultPeriod?.monthTo || this.diseaseMonthTo;
+        const diseaseSelect = /** @type {HTMLSelectElement | null} */ (document.getElementById('disease-select'));
+        const monthFromSelect = /** @type {HTMLSelectElement | null} */ (document.getElementById('disease_month_from'));
+        const monthToSelect = /** @type {HTMLSelectElement | null} */ (document.getElementById('disease_month_to'));
+        const scopeSelect = /** @type {HTMLSelectElement | null} */ (document.getElementById('disease-scope'));
+
+        if (diseaseSelect) diseaseSelect.value = firstDisease === null ? '' : String(firstDisease);
+        if (monthFromSelect) monthFromSelect.value = defaultFrom;
+        if (monthToSelect) monthToSelect.value = defaultTo;
+        if (scopeSelect) scopeSelect.value = '';
+
+        this.disease.id = firstDisease === null ? null : Number(firstDisease);
+        this.diseaseMonthFrom = defaultFrom;
+        this.diseaseMonthTo = defaultTo;
+
+        if (defaultFrom && defaultTo) {
+          this.disease.from = `${defaultFrom}/01`;
+          this.disease.to = `${defaultTo}/01`;
+        }
+
+        this.scopeUnitId = '';
+        this.diseaseView = 'heatmap';
+        this.diseaseTopAreas = [];
+        this.diseaseError = '';
+        this.diseaseEmpty = false;
+        this.diseasePeriodText = this.monthRangeText();
+
+        if (!this.disease.id) {
+          this.clearDiseaseLayer();
+
+          return;
+        }
+
+        this.diseaseLastKey = '';
+        this.diseaseStatsKey = '';
+        this.loadDiseaseLayer(true);
+        this.loadDiseaseStats(true);
+      },
+
+      /** Toggle the neutral unit anchor markers without touching the heat surface (#2446). */
+      toggleDiseaseMarkers() {
+        this.setDiseaseMarkersVisible(!this.diseaseMarkersVisible);
+      },
+
+      /** @param {boolean} visible */
+      setDiseaseMarkersVisible(visible) {
+        this.diseaseMarkersVisible = visible;
+
+        const root = document.getElementById('map-container');
+
+        if (root) {
+          root.setAttribute('data-markers-visible', visible ? 'true' : 'false');
+        }
+
+        if (!map || !layerGroups.diseaseUnits) return;
+
+        if (visible && this.activeLayers.includes('diseases')) {
+          layerGroups.diseaseUnits.addTo(map);
+        } else if (!visible) {
+          map.removeLayer(layerGroups.diseaseUnits);
+        }
+      },
+
+      /** Retry the layer/stats request after an error (#2446). */
+      retryDiseaseLayer() {
+        this.diseaseError = '';
+        this.diseaseEmpty = false;
+
+        if (!this.disease.id) {
+          this.loadDiseases();
+
+          return;
+        }
+
+        this.diseaseLastKey = '';
+        this.diseaseStatsKey = '';
+        this.loadDiseaseLayer(true);
+        this.loadDiseaseStats(true);
+      },
+
       diseaseStatsCasesLabel() {
         if (this.diseaseStatsLoading) return '…';
         if (this.diseaseStats.suppressed === true || this.diseaseStats.cases == null) return 'پنهان شده';
@@ -752,6 +1006,16 @@ export function registerMapDashboard(Alpine) {
         targetGroup.clearLayers();
         this.renderDiseaseFeatures(features, level, meta, payloadKey);
         this.diseaseLevel = level;
+        // #2446: features can exist while every cell is suppressed/exact zero;
+        // show the explicit empty state whenever no cell carries heat weight.
+        this.diseaseEmpty =
+          level === 'unit'
+            ? !features.some((feature) => {
+                const weight = unitHeatWeight(feature?.properties ?? {});
+
+                return weight !== null && weight > 0;
+              })
+            : !features.some((feature) => regionHeatClass(feature?.properties ?? {}, meta) !== null);
 
         if (!map) return;
 
@@ -931,8 +1195,9 @@ export function registerMapDashboard(Alpine) {
               radius,
             );
             gradient.addColorStop(0, `rgba(255, 255, 255, ${strength})`);
-            gradient.addColorStop(0.35, `rgba(255, 255, 255, ${strength * 0.62})`);
-            gradient.addColorStop(0.7, `rgba(255, 255, 255, ${strength * 0.22})`);
+            gradient.addColorStop(0.25, `rgba(255, 255, 255, ${strength * 0.74})`);
+            gradient.addColorStop(0.55, `rgba(255, 255, 255, ${strength * 0.38})`);
+            gradient.addColorStop(0.8, `rgba(255, 255, 255, ${strength * 0.12})`);
             gradient.addColorStop(1, 'rgba(255, 255, 255, 0)');
             fieldCtx.fillStyle = gradient;
             fieldCtx.beginPath();
@@ -965,7 +1230,8 @@ export function registerMapDashboard(Alpine) {
         const output = ctx.createImageData(width, height);
         const src = fieldData.data;
         const out = output.data;
-        const opacityCap = Math.min(DISEASE_HEAT_MAX_OPACITY, config.opacity);
+        const themeConfig = heatMapThemeConfig(this.mapTheme);
+        const opacityCap = Math.min(DISEASE_HEAT_MAX_OPACITY, config.opacity, themeConfig.opacityCap);
         const lut = new Uint8Array(256 * 4);
 
         for (let value = 0; value < 256; value++) {
@@ -975,7 +1241,7 @@ export function registerMapDashboard(Alpine) {
           lut[offset] = parseInt(hex.slice(0, 2), 16) || 0;
           lut[offset + 1] = parseInt(hex.slice(2, 4), 16) || 0;
           lut[offset + 2] = parseInt(hex.slice(4, 6), 16) || 0;
-          lut[offset + 3] = Math.round(ratio * opacityCap * 255);
+          lut[offset + 3] = Math.round(heatAlphaForRatio(ratio, opacityCap) * 255);
         }
 
         for (let index = 0; index < src.length; index += 4) {
@@ -997,7 +1263,12 @@ export function registerMapDashboard(Alpine) {
         canvas.dataset.heatIntensity = String(Math.round(config.intensity * 1000) / 1000);
         canvas.dataset.heatOpacity = String(Math.round(config.opacity * 1000) / 1000);
         canvas.dataset.heatMaxOpacity = String(DISEASE_HEAT_MAX_OPACITY);
+        canvas.dataset.heatOpacityCap = String(Math.round(opacityCap * 1000) / 1000);
         canvas.dataset.heatClip = level === 'region' ? 'polygons' : 'radial';
+        canvas.dataset.heatGradient = themeConfig.gradient;
+        canvas.dataset.heatGradientStops = DISEASE_HEAT_GRADIENT.map((stop) => stop.color).join(',');
+        canvas.dataset.heatAlphaCurve = `gamma-${DISEASE_HEAT_ALPHA_GAMMA}-floor-${DISEASE_HEAT_ALPHA_FLOOR}`;
+        canvas.dataset.heatMapTheme = themeConfig.theme;
       },
 
       /**
@@ -1014,10 +1285,13 @@ export function registerMapDashboard(Alpine) {
           this.clearHeatSurface(level);
           this.diseaseLegend = [];
           this.diseaseBreaks = [];
+          this.diseaseEmpty = true;
           this.diseaseError = 'در این بازه یا محدوده، داده‌ای ثبت نشده است.';
 
           return;
         }
+
+        this.diseaseEmpty = false;
 
         if (level === 'unit') {
           this.diseaseBreaks = [];
@@ -1043,27 +1317,36 @@ export function registerMapDashboard(Alpine) {
             let radius = 6;
             let fillOpacity = 0.6;
             let dashArray = '';
+            let strokeColor = '#ffffff';
+            let strokeWeight = 1;
             let markerClass = 'disease-unit-marker';
 
             if (suppressed) {
               // Suppressed cells get NO heat weight: neutral grey + «کمتر از ۵».
               fillColor = DISEASE_SUPPRESSED_COLOR;
+              strokeColor = DISEASE_SUPPRESSED_COLOR;
+              strokeWeight = 2;
               radius = 7;
               fillOpacity = 0.85;
               dashArray = '4 3';
+              markerClass = 'disease-unit-marker disease-unit-suppressed';
             } else if (weight !== null && weight > 0) {
-              // #2436: weighted cells are painted by the continuous heat
-              // surface; keep a small neutral anchor marker for popups and
-              // the one-marker-per-base-unit contract.
+              // #2436/#2446: weighted cells are painted by the continuous heat
+              // surface; keep a small neutral thin-ring anchor for popups and
+              // the one-marker-per-base-unit contract (never a competing blue dot).
               fillColor = '#ffffff';
-              radius = 5;
-              fillOpacity = 0.6;
+              strokeColor = '#334155';
+              strokeWeight = 1.5;
+              radius = 4;
+              fillOpacity = 0.35;
               markerClass = 'disease-unit-marker disease-heat-anchor';
             } else if (weight === 0) {
               // Exact zero is not suppressed but carries no heat.
               fillColor = DISEASE_HEAT_ZERO_COLOR;
+              strokeColor = DISEASE_SUPPRESSED_COLOR;
               radius = 4;
-              fillOpacity = 0.7;
+              fillOpacity = 0.75;
+              markerClass = 'disease-unit-marker disease-unit-zero';
             }
 
             // Every base unit in scope gets a marker, `cases = 0`
@@ -1073,9 +1356,9 @@ export function registerMapDashboard(Alpine) {
               pane: 'diseaseUnitPane',
               className: markerClass,
               radius,
-              color: suppressed ? DISEASE_SUPPRESSED_COLOR : '#ffffff',
-              weight: suppressed ? 2 : 1,
-              opacity: suppressed ? 1 : 0.8,
+              color: strokeColor,
+              weight: strokeWeight,
+              opacity: suppressed ? 1 : 0.9,
               dashArray: dashArray || null,
               fillColor,
               fillOpacity,
@@ -1125,6 +1408,9 @@ export function registerMapDashboard(Alpine) {
                 else if (rate !== null) fillColor = diseaseColor(props.class);
 
                 return {
+                  className: suppressed
+                    ? 'disease-region-shape disease-region-choropleth disease-region-suppressed'
+                    : 'disease-region-shape disease-region-choropleth',
                   color: '#ffffff',
                   weight: 1,
                   opacity: 0.9,
@@ -1139,6 +1425,7 @@ export function registerMapDashboard(Alpine) {
               // weighted cells are represented by a separate heat circle.
               if (suppressed) {
                 return {
+                  className: 'disease-region-shape disease-region-heatmap disease-region-suppressed',
                   color: DISEASE_SUPPRESSED_COLOR,
                   weight: 1,
                   opacity: 0.8,
@@ -1149,6 +1436,7 @@ export function registerMapDashboard(Alpine) {
               }
 
               return {
+                className: 'disease-region-shape disease-region-heatmap',
                 color: '#ffffff',
                 weight: 1,
                 opacity: cls !== null ? 0.5 : 0.35,
@@ -1376,6 +1664,7 @@ export function registerMapDashboard(Alpine) {
           this.diseaseLegend = [];
           this.diseaseBreaks = [];
           this.diseaseError = '';
+          this.diseaseEmpty = false;
           this.diseaseLastKey = '';
           this.diseaseStatsKey = '';
           this.diseaseTopAreas = [];
@@ -1391,7 +1680,7 @@ export function registerMapDashboard(Alpine) {
 
           if (map) {
             layerGroups.diseaseRegions.addTo(map);
-            layerGroups.diseaseUnits.addTo(map);
+            if (this.diseaseMarkersVisible) layerGroups.diseaseUnits.addTo(map);
           }
 
           // Catalogue is fetched once; the map/stats fetch follows it.
