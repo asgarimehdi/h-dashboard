@@ -13,10 +13,12 @@ use App\Models\Unit;
 use App\Models\User;
 use App\Rules\TicketTargetUnit;
 use Database\Seeders\PermissionSeeder;
+use Illuminate\Contracts\Bus\Dispatcher;
 use Illuminate\Database\DatabaseManager;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Session;
 use Illuminate\Support\Facades\Storage;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -1287,13 +1289,10 @@ class TicketApiTest extends TestCase
         ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
         $ticket = $this->createAssignedTicket($user, $unit, 'created');
 
-        $this->fakeLockedTicketRow((object) [
-            'id' => $ticket->id,
-            'unit_id' => $ticket->unit_id,
+        $this->fakeLockedTicketRow($this->lockedTicketRow($ticket, [
             'status' => 'completed',
             'current_assignee_id' => $user->id,
-            'archived_at' => null,
-        ]);
+        ]));
 
         $token = $this->createApiToken($user, ['tickets:read', 'tickets:write']);
         $response = $this->apiPut("/api/tickets/{$ticket->id}", [
@@ -1326,6 +1325,465 @@ class TicketApiTest extends TestCase
         $fresh = $ticket->fresh();
         $this->assertSame('Race', $fresh->subject);
         $this->assertSame('created', $fresh->status);
+    }
+
+    // =====================================================================
+    // #2453 — API update records an Activity and notifies creator/assignee
+    // =====================================================================
+
+    /**
+     * #2453: a real edit records exactly one `updated` Activity and notifies
+     * the creator and current assignee. The description names the changed
+     * fields and carries priority/deadline before/after, never raw
+     * subject/content.
+     */
+    public function test_update_records_updated_activity_and_notifies_creator_and_assignee(): void
+    {
+        ['user' => $actor, 'unit' => $unit] = $this->createUserWithUnit([
+            'create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets',
+        ], 'admin');
+        $creator = $this->createSecondUserInUnit($unit);
+        $assignee = $this->createSecondUserInUnit($unit);
+
+        $ticket = Ticket::create([
+            'ticket_code' => 'T-UPD-AUDIT',
+            'user_id' => $creator->id,
+            'unit_id' => $unit->id,
+            'subject' => 'Old subject',
+            'content' => 'Secret body',
+            'priority' => 'low',
+            'deadline' => '2026-01-01',
+            'status' => 'created',
+            'current_assignee_id' => $assignee->id,
+        ]);
+
+        $token = $this->createApiToken($actor, ['tickets:read', 'tickets:write']);
+        $response = $this->apiPut("/api/tickets/{$ticket->id}", [
+            'subject' => 'New subject',
+            'priority' => 'urgent',
+            'deadline' => '2026-12-31',
+        ], $token);
+
+        $response->assertStatus(200)
+            ->assertJsonPath('data.subject', 'New subject')
+            ->assertJsonPath('data.priority', 'urgent');
+
+        $fresh = $ticket->fresh();
+        $this->assertSame('New subject', $fresh->subject);
+        $this->assertSame('Secret body', $fresh->content);
+        $this->assertSame('urgent', $fresh->priority);
+        $this->assertSame('2026-12-31', $fresh->deadline->toDateString());
+
+        $activity = TaskActivity::query()
+            ->where('ticket_id', $ticket->id)
+            ->where('action', 'updated')
+            ->firstOrFail();
+
+        $this->assertSame(1, TaskActivity::query()
+            ->where('ticket_id', $ticket->id)
+            ->where('action', 'updated')
+            ->count());
+        $this->assertSame($actor->id, (int) $activity->user_id);
+
+        $description = (string) $activity->description;
+        $this->assertStringContainsString('موضوع', $description);
+        $this->assertStringContainsString('اولویت', $description);
+        $this->assertStringContainsString('مهلت', $description);
+        $this->assertStringContainsString(Ticket::PRIORITY_LABELS['low'], $description);
+        $this->assertStringContainsString(Ticket::PRIORITY_LABELS['urgent'], $description);
+        $this->assertStringContainsString('2026-01-01', $description);
+        $this->assertStringContainsString('2026-12-31', $description);
+        $this->assertStringNotContainsString('Old subject', $description);
+        $this->assertStringNotContainsString('New subject', $description);
+        $this->assertStringNotContainsString('Secret body', $description);
+
+        // #2453 decision 5: TaskActivity only, no ActivityLog row.
+        $this->assertSame(0, DB::table('activity_logs')->count());
+
+        $notifications = DB::table('notifications')->where('type', 'ticket_updated')->get();
+        $this->assertCount(2, $notifications);
+        $this->assertEqualsCanonicalizing(
+            [$creator->id, $assignee->id],
+            $notifications->pluck('user_id')->map(fn ($id): int => (int) $id)->all(),
+        );
+        $this->assertSame(0, DB::table('notifications')->where('user_id', $actor->id)->count());
+
+        foreach ($notifications as $notification) {
+            $this->assertSame("ticket_updated:{$ticket->id}:{$activity->id}", $notification->dedupe_key);
+            $this->assertStringContainsString('T-UPD-AUDIT', (string) $notification->body);
+            $this->assertStringContainsString('موضوع', (string) $notification->body);
+            $this->assertStringContainsString('اولویت', (string) $notification->body);
+            $this->assertStringContainsString('مهلت', (string) $notification->body);
+            $this->assertStringNotContainsString('Old subject', (string) $notification->body);
+            $this->assertStringNotContainsString('New subject', (string) $notification->body);
+            $this->assertStringNotContainsString('Secret body', (string) $notification->body);
+        }
+    }
+
+    public function test_update_content_only_records_activity_without_copying_the_body(): void
+    {
+        ['user' => $actor, 'unit' => $unit] = $this->createUserWithUnit([
+            'create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets',
+        ], 'admin');
+        $ticket = Ticket::create([
+            'ticket_code' => 'T-UPD-CONTENT',
+            'user_id' => $actor->id,
+            'unit_id' => $unit->id,
+            'subject' => 'Subject stays',
+            'content' => 'Old secret body',
+            'priority' => 'normal',
+            'status' => 'created',
+        ]);
+
+        $token = $this->createApiToken($actor, ['tickets:read', 'tickets:write']);
+        $this->apiPut("/api/tickets/{$ticket->id}", [
+            'content' => 'New secret body',
+        ], $token)->assertStatus(200);
+
+        $activity = TaskActivity::query()
+            ->where('ticket_id', $ticket->id)
+            ->where('action', 'updated')
+            ->firstOrFail();
+
+        $description = (string) $activity->description;
+        $this->assertStringContainsString('محتوا', $description);
+        $this->assertStringNotContainsString('Old secret body', $description);
+        $this->assertStringNotContainsString('New secret body', $description);
+        $this->assertStringNotContainsString('Subject stays', $description);
+    }
+
+    public function test_update_with_unchanged_values_is_a_true_noop_without_bumping_updated_at(): void
+    {
+        ['user' => $actor, 'unit' => $unit] = $this->createUserWithUnit([
+            'create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets',
+        ], 'admin');
+        $ticket = Ticket::create([
+            'ticket_code' => 'T-UPD-NOOP',
+            'user_id' => $actor->id,
+            'unit_id' => $unit->id,
+            'subject' => 'Same',
+            'content' => 'Same body',
+            'priority' => 'normal',
+            'deadline' => '2026-06-01',
+            'status' => 'created',
+            'current_assignee_id' => $actor->id,
+        ]);
+
+        $at = now()->subHour()->startOfSecond();
+        DB::table('tickets')->where('id', $ticket->id)->update(['updated_at' => $at]);
+
+        $token = $this->createApiToken($actor, ['tickets:read', 'tickets:write']);
+
+        // Same values; `2026-06-01` must equal the stored datetime after
+        // normalizing both sides.
+        $this->apiPut("/api/tickets/{$ticket->id}", [
+            'subject' => 'Same',
+            'content' => 'Same body',
+            'priority' => 'normal',
+            'deadline' => '2026-06-01',
+        ], $token)->assertStatus(200);
+
+        $this->assertSame(0, TaskActivity::query()->where('ticket_id', $ticket->id)->where('action', 'updated')->count());
+        $this->assertSame(0, DB::table('notifications')->where('type', 'ticket_updated')->count());
+        $this->assertSame($at->toDateTimeString(), $ticket->fresh()->updated_at->toDateTimeString());
+
+        // An empty validated payload is also a no-op.
+        $this->apiPut("/api/tickets/{$ticket->id}", [], $token)->assertStatus(200);
+
+        $this->assertSame(0, TaskActivity::query()->where('ticket_id', $ticket->id)->where('action', 'updated')->count());
+        $this->assertSame(0, DB::table('notifications')->where('type', 'ticket_updated')->count());
+        $this->assertSame($at->toDateTimeString(), $ticket->fresh()->updated_at->toDateTimeString());
+    }
+
+    public function test_update_deadline_null_clears_existing_deadline_and_records_updated_activity(): void
+    {
+        ['user' => $actor, 'unit' => $unit] = $this->createUserWithUnit([
+            'create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets',
+        ], 'admin');
+        $ticket = Ticket::create([
+            'ticket_code' => 'T-UPD-CLEAR-DEADLINE',
+            'user_id' => $actor->id,
+            'unit_id' => $unit->id,
+            'subject' => 'Deadline',
+            'content' => 'Body',
+            'priority' => 'normal',
+            'deadline' => '2026-06-01',
+            'status' => 'created',
+        ]);
+
+        $token = $this->createApiToken($actor, ['tickets:read', 'tickets:write']);
+        $this->apiPut("/api/tickets/{$ticket->id}", [
+            'deadline' => null,
+        ], $token)->assertStatus(200);
+
+        $this->assertNull($ticket->fresh()->deadline);
+
+        $activity = TaskActivity::query()
+            ->where('ticket_id', $ticket->id)
+            ->where('action', 'updated')
+            ->firstOrFail();
+
+        $description = (string) $activity->description;
+        $this->assertStringContainsString('مهلت', $description);
+        $this->assertStringContainsString('2026-06-01', $description);
+        $this->assertStringContainsString('بدون مهلت', $description);
+    }
+
+    public function test_update_deadline_null_on_ticket_without_deadline_is_noop(): void
+    {
+        ['user' => $actor, 'unit' => $unit] = $this->createUserWithUnit([
+            'create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets',
+        ], 'admin');
+        $ticket = $this->createAssignedTicket($actor, $unit, 'created');
+
+        $token = $this->createApiToken($actor, ['tickets:read', 'tickets:write']);
+        $this->apiPut("/api/tickets/{$ticket->id}", [
+            'deadline' => null,
+        ], $token)->assertStatus(200);
+
+        $this->assertSame(0, TaskActivity::query()->where('ticket_id', $ticket->id)->where('action', 'updated')->count());
+        $this->assertSame(0, DB::table('notifications')->where('type', 'ticket_updated')->count());
+    }
+
+    public function test_update_without_deadline_key_leaves_deadline_untouched(): void
+    {
+        ['user' => $actor, 'unit' => $unit] = $this->createUserWithUnit([
+            'create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets',
+        ], 'admin');
+        $ticket = Ticket::create([
+            'ticket_code' => 'T-UPD-KEEP-DEADLINE',
+            'user_id' => $actor->id,
+            'unit_id' => $unit->id,
+            'subject' => 'Before',
+            'content' => 'Body',
+            'priority' => 'normal',
+            'deadline' => '2026-06-01',
+            'status' => 'created',
+        ]);
+
+        $token = $this->createApiToken($actor, ['tickets:read', 'tickets:write']);
+        $this->apiPut("/api/tickets/{$ticket->id}", [
+            'subject' => 'After',
+        ], $token)->assertStatus(200);
+
+        $this->assertSame('2026-06-01', $ticket->fresh()->deadline->toDateString());
+    }
+
+    public function test_update_notifies_creator_who_is_also_assignee_only_once(): void
+    {
+        ['user' => $actor, 'unit' => $unit] = $this->createUserWithUnit([
+            'create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets',
+        ], 'admin');
+        $recipient = $this->createSecondUserInUnit($unit);
+        $ticket = Ticket::create([
+            'ticket_code' => 'T-UPD-DEDUPE',
+            'user_id' => $recipient->id,
+            'unit_id' => $unit->id,
+            'subject' => 'Before',
+            'content' => 'Body',
+            'priority' => 'normal',
+            'status' => 'created',
+            'current_assignee_id' => $recipient->id,
+        ]);
+
+        $token = $this->createApiToken($actor, ['tickets:read', 'tickets:write']);
+        $this->apiPut("/api/tickets/{$ticket->id}", [
+            'subject' => 'After',
+        ], $token)->assertStatus(200);
+
+        $this->assertSame(1, DB::table('notifications')
+            ->where('user_id', $recipient->id)
+            ->where('type', 'ticket_updated')
+            ->count());
+    }
+
+    public function test_update_skips_null_recipients_and_the_actor(): void
+    {
+        ['user' => $actor, 'unit' => $unit] = $this->createUserWithUnit([
+            'create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets',
+        ], 'admin');
+        $recipient = $this->createSecondUserInUnit($unit);
+
+        $assignedToOther = Ticket::create([
+            'ticket_code' => 'T-UPD-NULL-CREATOR',
+            'user_id' => null,
+            'unit_id' => $unit->id,
+            'subject' => 'Before',
+            'content' => 'Body',
+            'priority' => 'normal',
+            'status' => 'created',
+            'current_assignee_id' => $recipient->id,
+        ]);
+
+        $token = $this->createApiToken($actor, ['tickets:read', 'tickets:write']);
+        $this->apiPut("/api/tickets/{$assignedToOther->id}", [
+            'subject' => 'After',
+        ], $token)->assertStatus(200);
+
+        $this->assertSame(1, DB::table('notifications')
+            ->where('user_id', $recipient->id)
+            ->where('type', 'ticket_updated')
+            ->count());
+
+        $actorOnly = Ticket::create([
+            'ticket_code' => 'T-UPD-ACTOR-ONLY',
+            'user_id' => null,
+            'unit_id' => $unit->id,
+            'subject' => 'Before',
+            'content' => 'Body',
+            'priority' => 'normal',
+            'status' => 'created',
+            'current_assignee_id' => $actor->id,
+        ]);
+
+        $this->apiPut("/api/tickets/{$actorOnly->id}", [
+            'subject' => 'After',
+        ], $token)->assertStatus(200);
+
+        $this->assertSame(1, TaskActivity::query()
+            ->where('ticket_id', $actorOnly->id)
+            ->where('action', 'updated')
+            ->count());
+        $this->assertSame(1, DB::table('notifications')->where('type', 'ticket_updated')->count());
+    }
+
+    public function test_update_survives_notification_dispatch_failure(): void
+    {
+        ['user' => $actor, 'unit' => $unit] = $this->createUserWithUnit([
+            'create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets',
+        ], 'admin');
+        $creator = $this->createSecondUserInUnit($unit);
+        $ticket = Ticket::create([
+            'ticket_code' => 'T-UPD-DISPATCH-FAIL',
+            'user_id' => $creator->id,
+            'unit_id' => $unit->id,
+            'subject' => 'Before',
+            'content' => 'Body',
+            'priority' => 'normal',
+            'status' => 'created',
+        ]);
+
+        $this->mock(Dispatcher::class, function ($mock): void {
+            $mock->shouldReceive('dispatch')->andThrow(new \RuntimeException('queue unavailable'));
+        });
+        Log::spy();
+
+        $token = $this->createApiToken($actor, ['tickets:read', 'tickets:write']);
+        $this->apiPut("/api/tickets/{$ticket->id}", [
+            'subject' => 'After',
+        ], $token)
+            ->assertStatus(200)
+            ->assertJsonPath('data.subject', 'After');
+
+        $fresh = $ticket->fresh();
+        $this->assertSame('After', $fresh->subject);
+        $this->assertSame(1, TaskActivity::query()
+            ->where('ticket_id', $ticket->id)
+            ->where('action', 'updated')
+            ->count());
+        $this->assertSame(0, DB::table('notifications')->where('type', 'ticket_updated')->count());
+        Log::shouldHaveReceived('error')
+            ->with(
+                'Ticket update notification dispatch failed',
+                \Mockery::on(fn ($context): bool => ($context['ticket_id'] ?? null) === $ticket->id
+                    && ($context['recipient_id'] ?? null) === $creator->id),
+            )
+            ->once();
+    }
+
+    public function test_update_noop_is_decided_from_the_locked_row_not_the_bound_model(): void
+    {
+        ['user' => $actor, 'unit' => $unit] = $this->createUserWithUnit([
+            'create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets',
+        ], 'admin');
+        $ticket = $this->createAssignedTicket($actor, $unit, 'created');
+        $this->assertSame('Race', $ticket->subject);
+
+        $this->fakeLockedTicketRow($this->lockedTicketRow($ticket, ['subject' => 'Same as request']));
+
+        $token = $this->createApiToken($actor, ['tickets:read', 'tickets:write']);
+        $this->apiPut("/api/tickets/{$ticket->id}", [
+            'subject' => 'Same as request',
+        ], $token)->assertStatus(200);
+
+        // The bound model still reads "Race", so a bound-model diff would have
+        // recorded an Activity; the locked row says no-op, so nothing is written.
+        $this->assertSame('Race', $ticket->fresh()->subject);
+        $this->assertSame(0, TaskActivity::query()->where('ticket_id', $ticket->id)->where('action', 'updated')->count());
+        $this->assertSame(0, DB::table('notifications')->where('type', 'ticket_updated')->count());
+    }
+
+    public function test_update_notification_recipients_come_from_the_locked_row(): void
+    {
+        ['user' => $actor, 'unit' => $unit] = $this->createUserWithUnit([
+            'create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets',
+        ], 'admin');
+        $creator = $this->createSecondUserInUnit($unit);
+        $lockedCreator = $this->createSecondUserInUnit($unit);
+        $ticket = Ticket::create([
+            'ticket_code' => 'T-UPD-LOCKED-RECIPIENT',
+            'user_id' => $creator->id,
+            'unit_id' => $unit->id,
+            'subject' => 'Before',
+            'content' => 'Body',
+            'priority' => 'normal',
+            'status' => 'created',
+        ]);
+
+        $this->fakeLockedTicketRow($this->lockedTicketRow($ticket, ['user_id' => $lockedCreator->id]));
+
+        $token = $this->createApiToken($actor, ['tickets:read', 'tickets:write']);
+        $this->apiPut("/api/tickets/{$ticket->id}", [
+            'subject' => 'After',
+        ], $token)->assertStatus(200);
+
+        $this->assertSame(1, DB::table('notifications')
+            ->where('user_id', $lockedCreator->id)
+            ->where('type', 'ticket_updated')
+            ->count());
+        $this->assertSame(0, DB::table('notifications')
+            ->where('user_id', $creator->id)
+            ->count());
+    }
+
+    public function test_update_closed_ticket_records_no_activity_or_notification(): void
+    {
+        ['user' => $actor, 'unit' => $unit] = $this->createUserWithUnit([
+            'create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets',
+        ], 'admin');
+        $creator = $this->createSecondUserInUnit($unit);
+        $ticket = $this->createAssignedTicket($creator, $unit, 'completed', [
+            'completed_at' => now()->subDay(),
+        ]);
+
+        $token = $this->createApiToken($actor, ['tickets:read', 'tickets:write']);
+        $this->apiPut("/api/tickets/{$ticket->id}", [
+            'subject' => 'Hijacked',
+        ], $token)
+            ->assertStatus(422)
+            ->assertJson(['message' => 'Closed tickets cannot be edited.']);
+
+        $this->assertSame(0, TaskActivity::query()->where('ticket_id', $ticket->id)->where('action', 'updated')->count());
+        $this->assertSame(0, DB::table('notifications')->where('type', 'ticket_updated')->count());
+    }
+
+    public function test_update_out_of_scope_ticket_records_no_activity_or_notification(): void
+    {
+        ['user' => $actor] = $this->createUserWithUnit([
+            'create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets',
+        ], 'admin');
+        $foreignUnit = Unit::factory()->create();
+        $ticket = $this->createTicketInForeignUnit($foreignUnit, 'created');
+
+        $token = $this->createApiToken($actor, ['tickets:read', 'tickets:write']);
+        $this->apiPut("/api/tickets/{$ticket->id}", [
+            'subject' => 'Hijacked',
+        ], $token)
+            ->assertStatus(403)
+            ->assertJson(['message' => 'Unit not accessible.']);
+
+        $this->assertSame(0, TaskActivity::query()->where('ticket_id', $ticket->id)->where('action', 'updated')->count());
+        $this->assertSame(0, DB::table('notifications')->where('type', 'ticket_updated')->count());
     }
 
     public function test_user_can_delete_ticket(): void
@@ -1438,12 +1896,9 @@ class TicketApiTest extends TestCase
         ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
         $ticket = $this->createAssignedTicket($user, $unit, 'created');
 
-        $this->fakeLockedTicketRow((object) [
-            'id' => $ticket->id,
+        $this->fakeLockedTicketRow($this->lockedTicketRow($ticket, [
             'status' => 'completed',
-            'unit_id' => $unit->id,
-            'archived_at' => null,
-        ]);
+        ]));
 
         $token = $this->createApiToken($user, ['tickets:read', 'tickets:write']);
         $response = $this->apiDelete("/api/tickets/{$ticket->id}", $token);
@@ -2137,6 +2592,28 @@ class TicketApiTest extends TestCase
         });
     }
 
+    /**
+     * A complete locked-row snapshot for `fakeLockedTicketRow()`, including the
+     * columns #2453 added to `lockTicket()`.
+     *
+     * @param  array<string, mixed>  $overrides
+     */
+    protected function lockedTicketRow(Ticket $ticket, array $overrides = []): object
+    {
+        return (object) array_merge([
+            'id' => $ticket->id,
+            'unit_id' => $ticket->unit_id,
+            'status' => $ticket->status,
+            'current_assignee_id' => $ticket->current_assignee_id,
+            'archived_at' => $ticket->archived_at?->toDateTimeString(),
+            'subject' => $ticket->subject,
+            'content' => $ticket->content,
+            'priority' => $ticket->priority,
+            'deadline' => $ticket->deadline?->toDateTimeString(),
+            'user_id' => $ticket->user_id,
+        ], $overrides);
+    }
+
     public function test_accept_loses_race_when_status_changed_under_lock(): void
     {
         // The row moved from `created` to `accepted` between the controller's
@@ -2144,13 +2621,10 @@ class TicketApiTest extends TestCase
         ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
         $ticket = $this->createAssignedTicket($user, $unit, 'created');
 
-        $this->fakeLockedTicketRow((object) [
-            'id' => $ticket->id,
-            'unit_id' => $ticket->unit_id,
+        $this->fakeLockedTicketRow($this->lockedTicketRow($ticket, [
             'status' => 'accepted',
             'current_assignee_id' => $user->id,
-            'archived_at' => null,
-        ]);
+        ]));
 
         $token = $this->createApiToken($user, ['tickets:read', 'tickets:write']);
         $response = $this->apiPost("/api/tickets/{$ticket->id}/accept", [], $token);
@@ -2172,13 +2646,10 @@ class TicketApiTest extends TestCase
         $teammate = $this->createSecondUserInUnit($unit);
         $ticket = $this->createAssignedTicket($user, $unit, 'forwarded');
 
-        $this->fakeLockedTicketRow((object) [
-            'id' => $ticket->id,
-            'unit_id' => $ticket->unit_id,
+        $this->fakeLockedTicketRow($this->lockedTicketRow($ticket, [
             'status' => 'forwarded',
             'current_assignee_id' => $teammate->id,
-            'archived_at' => null,
-        ]);
+        ]));
 
         $token = $this->createApiToken($user, ['tickets:read', 'tickets:write']);
         $response = $this->apiPost("/api/tickets/{$ticket->id}/accept", [], $token);
@@ -2217,13 +2688,10 @@ class TicketApiTest extends TestCase
         ['user' => $user, 'unit' => $unit] = $this->createUserWithUnit(['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'], 'admin');
         $ticket = $this->createAssignedTicket($user, $unit, 'accepted', ['accepted_at' => now()]);
 
-        $this->fakeLockedTicketRow((object) [
-            'id' => $ticket->id,
-            'unit_id' => $ticket->unit_id,
+        $this->fakeLockedTicketRow($this->lockedTicketRow($ticket, [
             'status' => 'forwarded',
             'current_assignee_id' => $user->id,
-            'archived_at' => null,
-        ]);
+        ]));
 
         $token = $this->createApiToken($user, ['tickets:read', 'tickets:write']);
         $response = $this->apiPost("/api/tickets/{$ticket->id}/complete", [], $token);
@@ -2242,13 +2710,10 @@ class TicketApiTest extends TestCase
         $teammate = $this->createSecondUserInUnit($unit);
         $ticket = $this->createAssignedTicket($user, $unit, 'accepted', ['accepted_at' => now()]);
 
-        $this->fakeLockedTicketRow((object) [
-            'id' => $ticket->id,
-            'unit_id' => $ticket->unit_id,
+        $this->fakeLockedTicketRow($this->lockedTicketRow($ticket, [
             'status' => 'accepted',
             'current_assignee_id' => $teammate->id,
-            'archived_at' => null,
-        ]);
+        ]));
 
         $token = $this->createApiToken($user, ['tickets:read', 'tickets:write']);
         $response = $this->apiPost("/api/tickets/{$ticket->id}/complete", [], $token);
@@ -2335,13 +2800,10 @@ class TicketApiTest extends TestCase
         $teammate = $this->createSecondUserInUnit($unit);
         $ticket = $this->createAssignedTicket($user, $unit, 'created');
 
-        $this->fakeLockedTicketRow((object) [
-            'id' => $ticket->id,
-            'unit_id' => $ticket->unit_id,
+        $this->fakeLockedTicketRow($this->lockedTicketRow($ticket, [
             'status' => 'completed',
             'current_assignee_id' => $user->id,
-            'archived_at' => null,
-        ]);
+        ]));
 
         $token = $this->createApiToken($user, ['tickets:read', 'tickets:write']);
         $response = $this->apiPost("/api/tickets/{$ticket->id}/assign", [
