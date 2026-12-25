@@ -20,9 +20,11 @@ use App\Http\Controllers\TicketAttachmentController;
 use App\Models\PersonalAccessToken as FamilyToken;
 use App\Models\Unit;
 use App\Models\User;
+use App\Services\ActivityLogService;
 use App\Support\ApiTokenFamilies;
 use App\Support\TokenAbilities;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
@@ -200,27 +202,50 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
         ]);
     })->name('api.me');
 
-    // API logout — revoke ONLY the caller's current session family
-    // (Issue #1071; family soft-revocation under the user lock added by #2398).
+    // API logout — close ONLY the caller's current session (Issue #1071;
+    // family soft-revocation under the user lock added by #2398; the
+    // session-cookie branch closes the web session since #2448).
     //
     // No ability, exactly like `/api/user` above: this is a self-scoped
-    // action (#1071), not a resource mutation. The revoke is conditional
-    // because `statefulApi()` is on, so a session-cookie request reaches the
-    // Sanctum guard as a `TransientToken`, which has no token row — an
-    // unconditional call is a 500. Deliberately scoped to the current
-    // session (its token family), never `tokens()->delete()`: web logout
-    // (#840) and admin reset (#1030) are separate decisions, and other
-    // sessions keep their tokens. Logout shares the `users → tokens` lock
-    // with refresh, so a concurrent refresh that already minted a successor
-    // in this family cannot escape logout (#2398/#2257). Rows are
-    // soft-revoked, never hard-deleted: lineage survives for reuse detection
-    // and a second call with the same token is 401 because `revoked_at` is
-    // set.
+    // action (#1071), not a resource mutation. A Bearer request reaches the
+    // Sanctum guard with a `PersonalAccessToken` and soft-revokes only that
+    // token's family: other devices keep their tokens, and the revoked rows
+    // remain as lineage for reuse detection. A session-cookie request reaches
+    // the guard through `statefulApi()` as a `TransientToken` with no token
+    // row, so it runs the same web logout sequence instead — activity log,
+    // display-name cache forget, web guard logout, session invalidate and
+    // token regeneration — and returns `204` with `Clear-Site-Data: "cache"`
+    // (#2074). Neither branch is a no-op and neither calls
+    // `tokens()->delete()`: web logout (#840) and admin reset (#1030) are
+    // separate decisions. Logout shares the `users → tokens` lock with
+    // refresh, so a concurrent refresh that already minted a successor in
+    // this family cannot escape logout (#2398/#2257). Rows are soft-revoked,
+    // never hard-deleted: a second call with the same token is 401 because
+    // `revoked_at` is set.
     Route::post('/logout', function (Request $request) {
         $token = $request->user()->currentAccessToken();
 
         if ($token instanceof PersonalAccessToken && $token instanceof FamilyToken) {
             ApiTokenFamilies::revokeSession($token);
+
+            return response()->noContent();
+        }
+
+        if ($request->hasSession()) {
+            $userId = Auth::guard('web')->id();
+
+            if ($userId) {
+                ActivityLogService::logout();
+                $request->session()->forget("user_{$userId}_display_name");
+            }
+
+            Auth::guard('web')->logout();
+            $request->session()->invalidate();
+            $request->session()->regenerateToken();
+
+            return response()->noContent(204, [
+                'Clear-Site-Data' => '"cache"',
+            ]);
         }
 
         return response()->noContent();

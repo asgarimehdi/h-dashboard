@@ -6,9 +6,11 @@ use App\Models\Person;
 use App\Models\Unit;
 use App\Models\User;
 use Database\Seeders\PermissionSeeder;
+use Illuminate\Auth\SessionGuard;
 use Illuminate\Contracts\Process\InvokedProcess;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Process as ProcessFacade;
 use Illuminate\Support\Str;
@@ -142,6 +144,75 @@ class ApiLogoutTest extends TestCase
         ['user' => $user] = $this->createUserWithUnit();
 
         $this->actingAs($user)->postJson('/api/logout')->assertNoContent();
+    }
+
+    /**
+     * #2448 — a cookie-authenticated logout must actually end the web session,
+     * not return 204 and leave the cookie usable. It must not touch the same
+     * user's Bearer tokens.
+     */
+    public function test_logout_via_session_cookie_closes_the_session_and_keeps_bearer_tokens(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit();
+        $bearer = $user->createToken('flutter-app', $user->getApiTokenAbilities());
+        $sessionId = $this->startWebSession($user);
+
+        $logout = $this->withCredentials()
+            ->withCookie(config('session.cookie'), $sessionId)
+            ->postJson('/api/logout', [], ['Referer' => url('/map')]);
+
+        $logout->assertNoContent();
+
+        // Same session cookie must be dead on the next request.
+        app('session.store')->flush();
+        Auth::forgetGuards();
+        $this->withCredentials()
+            ->withCookie(config('session.cookie'), $sessionId)
+            ->getJson('/api/user', ['Referer' => url('/map')])
+            ->assertUnauthorized();
+
+        $logout->assertHeader('Clear-Site-Data', '"cache"');
+        $this->assertDatabaseHas('activity_logs', [
+            'type' => 'logout',
+            'user_id' => $user->id,
+        ]);
+
+        // Cookie logout is not a token endpoint: the user's Bearer tokens live.
+        $this->assertNull($this->tokenRow($bearer->accessToken->id)->revoked_at);
+        $this->apiGet('/api/user', $bearer->plainTextToken)->assertOk();
+    }
+
+    /**
+     * #2448 — logging out via the API must also invalidate an old remember-me
+     * recaller cookie instead of letting it re-authenticate the session.
+     */
+    public function test_logout_via_session_cookie_invalidates_remember_me(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit();
+        $sessionId = $this->startWebSession($user, remember: true);
+
+        $guard = Auth::guard('web');
+        $this->assertInstanceOf(SessionGuard::class, $guard);
+        $oldRememberToken = (string) $user->fresh()->remember_token;
+        $this->assertNotSame('', $oldRememberToken);
+        $recaller = $user->id.'|'.$oldRememberToken.'|'.$guard->hashPasswordForCookie($user->password);
+
+        $this->withCredentials()
+            ->withCookie(config('session.cookie'), $sessionId)
+            ->withCookie($guard->getRecallerName(), $recaller)
+            ->postJson('/api/logout', [], ['Referer' => url('/map')])
+            ->assertNoContent();
+
+        $this->assertNotSame($oldRememberToken, $user->fresh()->remember_token);
+
+        // Only the old recaller remains: it must not revive the session.
+        $this->defaultCookies = [];
+        app('session.store')->flush();
+        Auth::forgetGuards();
+        $this->withCredentials()
+            ->withCookie($guard->getRecallerName(), $recaller)
+            ->getJson('/api/user', ['Referer' => url('/map')])
+            ->assertUnauthorized();
     }
 
     public function test_logout_does_not_revoke_another_users_token(): void
@@ -297,6 +368,30 @@ class ApiLogoutTest extends TestCase
         $this->assertNotNull($row, "Token row {$id} should still exist.");
 
         return $row;
+    }
+
+    /**
+     * Seed a real web session in the array session driver and return its id.
+     */
+    private function startWebSession(User $user, bool $remember = false): string
+    {
+        if ($remember) {
+            $user->forceFill(['remember_token' => Str::random(60)])->save();
+        }
+
+        $guard = Auth::guard('web');
+        $this->assertInstanceOf(SessionGuard::class, $guard);
+
+        $store = app('session.store');
+        $store->start();
+        $store->flush();
+        $store->put('login_web_'.sha1(SessionGuard::class), $user->id);
+        $store->put('password_hash_web', $user->password);
+        $store->put('session_epoch', $user->session_epoch);
+        $store->put('_token', Str::random(40));
+        $store->save();
+
+        return $store->getId();
     }
 
     private function activeCountInFamily(string $family): int
