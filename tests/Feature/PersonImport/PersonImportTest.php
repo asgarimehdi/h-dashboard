@@ -543,7 +543,9 @@ class PersonImportTest extends TestCase
 
         $this->assertSame(1, $import->getImportResults()['created']);
         $this->assertDatabaseHas('persons', ['n_code' => '9876543210']);
-        $this->assertSame($before + 1, $cache->getVersion('unit_hierarchy'));
+        // #2456: the import runs inside an explicit transaction, so the version
+        // bumps immediately and again in the after-commit callback (+2).
+        $this->assertSame($before + 2, $cache->getVersion('unit_hierarchy'));
 
         @unlink($file);
     }
