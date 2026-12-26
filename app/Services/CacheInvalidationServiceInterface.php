@@ -6,6 +6,10 @@ interface CacheInvalidationServiceInterface
 {
     /**
      * Bump the version counter for a namespace (invalidates all cached keys under it).
+     *
+     * The bump is immediate. When called inside a database transaction, a
+     * second bump is scheduled with DB::afterCommit so concurrent readers
+     * cannot pin a pre-commit snapshot under the new version.
      */
     public function increment(string $namespace): int;
 

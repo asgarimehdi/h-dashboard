@@ -341,8 +341,10 @@ class KargoziniImportLivewireTest extends TestCase
             'Every n_code of the second half of the sheet must exist exactly once.'
         );
 
+        // #2456: the import runs inside an explicit transaction, so each
+        // namespace bumps immediately and again in the after-commit callback.
         foreach (['hr_stats', 'dashboard', 'maps', 'gis'] as $namespace) {
-            $this->assertSame(1, Cache::get($namespace.'_version', 0), "{$namespace} must bump once.");
+            $this->assertSame(2, Cache::get($namespace.'_version', 0), "{$namespace} must bump twice (immediate + after-commit).");
         }
     }
 

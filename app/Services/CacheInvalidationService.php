@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 
 class CacheInvalidationService implements CacheInvalidationServiceInterface
 {
@@ -35,7 +36,7 @@ class CacheInvalidationService implements CacheInvalidationServiceInterface
             return $this->getVersion($namespace);
         }
 
-        return Cache::increment("{$namespace}_version");
+        return $this->bump($namespace);
     }
 
     public function flushPending(): int
@@ -43,11 +44,51 @@ class CacheInvalidationService implements CacheInvalidationServiceInterface
         $count = count($this->pending);
 
         foreach (array_keys($this->pending) as $ns) {
-            Cache::increment("{$ns}_version");
+            $this->bump($ns);
         }
         $this->pending = [];
 
         return $count;
+    }
+
+    /**
+     * Bump a namespace version immediately and, when inside a transaction,
+     * once more after that transaction commits.
+     *
+     * The immediate bump preserves read-after-write in the current request.
+     * The deferred bump makes any payload a concurrent reader pinned under the
+     * new version from a pre-commit snapshot unreachable after the commit.
+     *
+     * No deduplication state is kept: the service is bound as a singleton, so
+     * per-service state could leak across requests/jobs and a rollback never
+     * runs the after-commit callback that would clear it.
+     */
+    private function bump(string $namespace): int
+    {
+        $version = Cache::increment("{$namespace}_version");
+
+        if (DB::transactionLevel() > 0) {
+            $registration = new class
+            {
+                public bool $inProgress = true;
+            };
+
+            DB::afterCommit(function () use ($namespace, $registration) {
+                // Some managers (e.g. RefreshDatabase's wrapper) run the
+                // callback synchronously before DB::afterCommit returns. That
+                // is not a real deferred commit boundary, so skip the second
+                // bump to keep exactly one bump for a plain write.
+                if ($registration->inProgress) {
+                    return;
+                }
+
+                Cache::increment("{$namespace}_version");
+            });
+
+            $registration->inProgress = false;
+        }
+
+        return $version;
     }
 
     public function batch(\Closure $callback): mixed

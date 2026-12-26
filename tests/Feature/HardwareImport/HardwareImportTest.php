@@ -442,7 +442,7 @@ class HardwareImportTest extends TestCase
         @unlink($file);
     }
 
-    public function test_import_bumps_hardware_cache_namespaces_exactly_once(): void
+    public function test_import_bumps_hardware_cache_namespaces_twice_immediate_and_after_commit(): void
     {
         $data = $this->createTestData();
 
@@ -470,11 +470,14 @@ class HardwareImportTest extends TestCase
 
         Excel::import($import, $file);
 
+        // #2456: the import runs inside an explicit transaction, so the version
+        // bumps immediately and again in the after-commit callback (+2) — once
+        // per import, not once per row.
         foreach ($namespaces as $namespace) {
             $this->assertSame(
-                $before[$namespace] + 1,
+                $before[$namespace] + 2,
                 Cache::get($namespace.'_version', 0),
-                "{$namespace} must bump exactly once, not once per row."
+                "{$namespace} must bump exactly twice (immediate + after-commit), not once per row."
             );
         }
 

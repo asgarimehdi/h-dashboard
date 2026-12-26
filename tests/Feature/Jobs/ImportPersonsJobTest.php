@@ -713,9 +713,11 @@ class ImportPersonsJobTest extends TestCase
             userId: $user->id,
         ))->handle();
 
-        $this->assertSame(1, Cache::get('hr_stats_version'));
-        $this->assertSame(1, Cache::get('dashboard_version'));
-        $this->assertSame(1, Cache::get('maps_version'));
-        $this->assertSame(1, Cache::get('gis_version'));
+        // #2456: the job runs inside an explicit transaction, so it bumps the
+        // version immediately and again in the after-commit callback (+2).
+        $this->assertSame(2, Cache::get('hr_stats_version'));
+        $this->assertSame(2, Cache::get('dashboard_version'));
+        $this->assertSame(2, Cache::get('maps_version'));
+        $this->assertSame(2, Cache::get('gis_version'));
     }
 }
