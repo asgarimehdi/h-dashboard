@@ -4,7 +4,7 @@ Where this repo's domain vocabulary and decisions actually live, and what wins w
 
 ## Layout
 
-This is a single-context Laravel application. There is no `CONTEXT.md` or `CONTEXT-MAP.md`, and no per-context `src/<context>/` layout - do not look for them, and do not create them. `docs/adr/` holds a single architecture overview (`0001-architecture-overview.md`); it is not a running decision log.
+This is a single-context Laravel application. There is no `CONTEXT.md` or `CONTEXT-MAP.md`, and no per-context `src/<context>/` layout - do not look for them, and do not create them. `docs/adr/` holds three ADRs (`0001-architecture-overview.md`, `0002-mobile-disease-write-rejected.md`, `0003-patient-registry-visibility.md`) and is a decision log: record new architecture decisions there as numbered ADRs.
 
 ## Vocabulary
 
