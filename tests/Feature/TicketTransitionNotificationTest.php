@@ -13,7 +13,6 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Livewire\Livewire;
-use Spatie\Permission\PermissionRegistrar;
 use Tests\Support\Concerns\InteractsWithApiTokens;
 use Tests\Support\Concerns\InteractsWithTestSetup;
 use Tests\TestCase;
@@ -38,12 +37,22 @@ class TicketTransitionNotificationTest extends TestCase
 
     /**
      * A plain user attached to $unit — `createUserWithUnit()` creates its own
-     * unit, so a second party on a *specific* unit needs this.
+     * unit, so a second party on a *specific* unit needs this. Defaults to an
+     * eligible ticket expert (#2467): the assign predicate requires both
+     * view (`view_assigned_tickets|view_all_tickets`) and act
+     * (`create_ticket|manage_unit_tickets`) permissions.
+     *
+     * @param  list<string>  $permissions
      */
-    private function teammateOnUnit(Unit $unit): User
+    private function teammateOnUnit(Unit $unit, array $permissions = ['view_assigned_tickets', 'create_ticket']): User
     {
         $person = Person::factory()->create(['u_id' => $unit->id]);
         $user = User::factory()->create(['n_code' => $person->n_code]);
+
+        if ($permissions !== []) {
+            $user->givePermissionTo($permissions);
+        }
+
         $user->units()->attach($unit->id, ['role' => 'staff', 'is_primary' => true]);
 
         return $user;
@@ -569,9 +578,6 @@ class TicketTransitionNotificationTest extends TestCase
         $actorToken = $this->createApiToken($actor, ['tickets:write']);
         $this->apiPost("/api/tickets/{$ticket->id}/assign", ['assignee_id' => $creator->id], $actorToken)
             ->assertStatus(200);
-
-        $creator->givePermissionTo('create_ticket');
-        app()[PermissionRegistrar::class]->forgetCachedPermissions();
 
         $creatorToken = $this->createApiToken($creator, ['tickets:write']);
         $this->apiPost("/api/tickets/{$ticket->id}/accept", [], $creatorToken)
