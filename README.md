@@ -17,7 +17,7 @@ Health Dashboard is a Laravel application for managing hospital/healthcare cente
 - Ticket system with assignment and workflow
 - Todo management
 - HR dashboard with org charts and analytics
-- Bilingual UI (RTL Persian/English)
+- Persian-first RTL UI with English translation (`lang/fa` + `lang/en`)
 
 ### Tech Stack
 
@@ -125,13 +125,28 @@ composer test
 
 ### معرفی
 
-داشبورد مدیریت سلامت بر پایه لاراول لایووایر و مری یو و لیفلت که اطلاعات مدیریتی روی نقشه و چارت ارائه میدهد.
+داشبورد سلامت یک اپلیکیشن لاراول برای مدیریت موجودی سخت‌افزار بیمارستان/مرکز درمانی، واحدهای سازمانی، تیکت‌ها و کارها (Todo) است. ساخته‌شده با Livewire، MaryUI و Tailwind CSS.
 
 **ویژگی‌ها:**
-- مدیریت کاربران با سطوح دسترسی مختلف
-- مدیریت شهرستان‌ها و واحدها با قابلیت سیدینگ
-- طراحی واکنشگرا برای نمایش در دستگاه‌های مختلف
-- نقشه تعاملی و متصل به پایگاه داده
+- مدیریت کاربران با کنترل دسترسی مبتنی بر نقش (Spatie)
+- ردیابی موجودی سخت‌افزار با تاریخچهٔ ممیزی
+- نقشهٔ تعاملی GIS با کوئری‌های مکانی PostGIS
+- سامانهٔ تیکت با تخصیص و گردش کار
+- مدیریت کارها (Todo)
+- داشبورد منابع انسانی با نمودار سازمانی و تحلیل‌ها
+- رابط کاربری فارسی‌محور و RTL با ترجمهٔ انگلیسی (`lang/fa` + `lang/en`)
+
+### پشته فناوری
+
+| بخش | فناوری |
+|-----------|-----------|
+| بک‌اند | Laravel 13, PHP 8.4 |
+| فرانت‌اند | Livewire 4, MaryUI (DaisyUI 5), Tailwind CSS 4, Alpine.js |
+| پایگاه داده | PostgreSQL 16 (PostGIS) |
+| کش/صف | Redis |
+| احراز هویت | Laravel Sanctum |
+| تست‌ها | Pest |
+| کلاینت‌های API | توکن‌های Bearer لاراول Sanctum (هیچ کلاینت Flutter در این مخزن عرضه نمی‌شود) |
 
 ### نصب و راه‌اندازی
 

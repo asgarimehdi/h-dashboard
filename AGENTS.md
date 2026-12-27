@@ -3,14 +3,14 @@
 > **How this file works:** one fact lives in exactly one file. This file keeps what *every*
 > session needs — the project, vocabulary, **hard rules** (one line each, linked to detail),
 > commands, and the map below. Everything else lives in `references/` and `docs/agents/`; add
-> links, never copies. Split from a 96 KB file (2026-10-16) — keep under **200 lines / 18 KB**.
+> links, never copies. Split from a 96 KB file (2026-10-16) — keep under **200 lines / 22 KB**. Future growth must move detail to a linked doc, never raise this cap again.
 >
 > **Canonical repo: https://github.com/asgarimehdi/h-dashboard** (`beta`). Every other copy is
 > a fork — never hardcode a fork URL or branch; read `git remote -v` / `git branch --show-current`.
 
 ## Project Overview
 
-Health Dashboard is a Laravel 13.x app for hospital/healthcare hardware inventory, organizational units, tickets, and todos. Built with Livewire 4, MaryUI (DaisyUI), and Alpine.js. Fully RTL and Persian-language. Served to the web UI; the same application exposes a Sanctum bearer-token API for token-based clients (no Flutter client currently ships in this repository).
+Health Dashboard is a Laravel 13.x app for hospital/healthcare hardware inventory, organizational units, tickets, and todos. Built with Livewire 4, MaryUI (DaisyUI), and Alpine.js. Persian-first RTL UI with English translation (`lang/fa` + `lang/en`). Served to the web UI; the same application exposes a Sanctum bearer-token API for token-based clients (no Flutter client currently ships in this repository).
 
 ### Tech Stack
 

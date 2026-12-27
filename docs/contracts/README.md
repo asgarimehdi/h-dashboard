@@ -16,15 +16,15 @@
 
 ## ساختار اسناد
 
-- `docs/requirements/`: نیازمندی‌های پایه
-- `docs/analysis/`: تحلیل شکاف‌ها و ارزیابی پوشش
-- `docs/design/`: معماری و مدل مفهومی
-- `docs/domain/`: مدل دامنه و واژه‌نامه
-- `docs/api/`: قراردادهای هسته و رفتار عمومی API
-- `docs/modules/`: قرارداد ماژول‌های تخصصی
-- `docs/integrations/`: اتصال به سامانه‌های بیرونی
-- `docs/roadmap/`: نقشه راه و مراحل اجرا
-- `docs/testing/`: قواعد و مجموعه آزمون انطباق
+- `docs/contracts/requirements/`: نیازمندی‌های پایه
+- `docs/contracts/analysis/`: تحلیل شکاف‌ها و ارزیابی پوشش
+- `docs/contracts/design/`: معماری و مدل مفهومی
+- `docs/contracts/domain/`: مدل دامنه و واژه‌نامه
+- `docs/contracts/api/`: قراردادهای هسته و رفتار عمومی API
+- `docs/contracts/modules/`: قرارداد ماژول‌های تخصصی
+- `docs/contracts/integrations/`: اتصال به سامانه‌های بیرونی
+- `docs/contracts/roadmap/`: نقشه راه و مراحل اجرا
+- `docs/contracts/testing/`: قواعد و مجموعه آزمون انطباق
 
 ## اسناد راهبردی
 
