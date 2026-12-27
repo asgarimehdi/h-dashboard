@@ -782,6 +782,51 @@ class HardwareAuditControllerTest extends TestCase
     }
 
     /**
+     * #2458: the export shares the list's filter block, so the field filter
+     * must keep only rows whose changes include the requested field.
+     */
+    public function test_export_filters_by_field(): void
+    {
+        HardwareAudit::where('hardware_id', $this->hardware->id)->delete();
+
+        $cpuAudit = HardwareAudit::insertGetId([
+            'hardware_id' => $this->hardware->id,
+            'action' => 'updated',
+            'changes' => json_encode([['field' => 'cpu', 'old' => 'Intel i5', 'new' => 'Intel i7']], JSON_UNESCAPED_UNICODE),
+            'source' => 'bulk',
+            'created_at' => '2026-02-08 10:00:00',
+            'updated_at' => '2026-02-08 10:00:00',
+        ]);
+        $ramAudit = HardwareAudit::insertGetId([
+            'hardware_id' => $this->hardware->id,
+            'action' => 'updated',
+            'changes' => json_encode([['field' => 'ram', 'old' => '8192', 'new' => '16384']], JSON_UNESCAPED_UNICODE),
+            'source' => 'bulk',
+            'created_at' => '2026-02-08 11:00:00',
+            'updated_at' => '2026-02-08 11:00:00',
+        ]);
+
+        $token = $this->createTokenForUser($this->user, ['hardware:read']);
+        $response = $this->apiGet("/api/hardware/{$this->hardware->id}/audits/export?format=csv&field=cpu", $token);
+
+        $response->assertStatus(200);
+
+        $rows = array_values(array_filter(
+            preg_split('/\r\n|\n/', trim((string) $response->streamedContent())) ?: []
+        ));
+
+        // Header row + the single cpu row.
+        $this->assertCount(2, $rows);
+
+        $ids = array_map(
+            static fn (string $row): string => (string) str_getcsv($row)[0],
+            array_slice($rows, 1)
+        );
+        $this->assertSame([(string) $cpuAudit], $ids);
+        $this->assertNotContains((string) $ramAudit, $ids);
+    }
+
+    /**
      * #2054: widening the upper bound must not move the lower one — a
      * `date_from` still starts at that day's midnight.
      */

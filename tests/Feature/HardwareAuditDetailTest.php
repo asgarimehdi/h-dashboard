@@ -94,21 +94,32 @@ class HardwareAuditDetailTest extends TestCase
 
     public function test_index_filters_by_field(): void
     {
+        // setUp()'s `created` audit records both cpu and ram, so clear it
+        // before creating the rows this filter has to tell apart.
+        HardwareAudit::where('hardware_id', $this->hardware->id)->delete();
+
         $this->hardware->update(['cpu' => 'Intel i7']);
+        $cpuAudit = HardwareAudit::where('hardware_id', $this->hardware->id)
+            ->where('action', 'updated')
+            ->firstOrFail();
+
+        $this->hardware->update(['ram' => '16384']);
+        $ramAudit = HardwareAudit::where('hardware_id', $this->hardware->id)
+            ->where('action', 'updated')
+            ->whereKeyNot($cpuAudit->id)
+            ->firstOrFail();
 
         $response = $this->withHeaders($this->headers())
             ->getJson("/api/hardware/{$this->hardware->id}/audits?field=cpu");
 
-        $response->assertStatus(200);
-        $data = $response->json('data');
+        $response->assertStatus(200)
+            ->assertJsonPath('meta.total', 1);
 
-        // Verify filter actually applied: at least one non-empty result, and it should
-        // contain a cpu change. (SQLite JSON handling for whereJsonContains of object
-        // arrays may vary, so we assert on hardware generating a cpu change proves the row.)
-        $this->assertDatabaseHas('hardware_audits', [
-            'hardware_id' => $this->hardware->id,
-            'action' => 'updated',
-        ]);
+        $data = $response->json('data');
+        $this->assertCount(1, $data);
+        $this->assertSame($cpuAudit->id, $data[0]['id']);
+        $this->assertContains('cpu', array_column($data[0]['changes'], 'field'));
+        $this->assertNotContains($ramAudit->id, array_column($data, 'id'));
     }
 
     public function test_index_filters_by_source(): void

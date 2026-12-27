@@ -473,7 +473,9 @@ class HardwareAuditController extends Controller
     private function applyFilters(UnitScopedRequest $request, array $validated, Builder $query): void
     {
         if ($request->filled('field')) {
-            $query->whereJsonContains('changes', ['field' => $validated['field']]);
+            // #2458: `changes` is a list of {field, old, new} objects, so the
+            // containment value must be a list too — an object never matches.
+            $query->whereJsonContains('changes', [['field' => $validated['field']]]);
         }
         if ($request->filled('user_id')) {
             $query->where('user_id', $validated['user_id']);
