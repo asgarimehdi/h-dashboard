@@ -513,7 +513,7 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
             ->middleware('permission:create_ticket')
             ->where('ticket', '[0-9]{1,18}');
         Route::post('/tickets/{ticket}/complete', [TicketController::class, 'complete'])
-            ->middleware('permission:manage_unit_tickets')
+            ->middleware('role_or_permission:create_ticket|manage_unit_tickets')
             ->where('ticket', '[0-9]{1,18}');
         Route::post('/tickets/{ticket}/reject', [TicketController::class, 'reject'])
             ->middleware('permission:manage_unit_tickets')
