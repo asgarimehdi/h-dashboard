@@ -1336,6 +1336,187 @@ class TicketCommentApiComprehensiveTest extends TestCase
     }
 
     /**
+     * #2462: a reply must not notify a parent author who commented while in
+     * scope but has since lost membership. The actor is in scope, so the
+     * assertion cannot be satisfied by a 403 on the actor.
+     */
+    public function test_reply_to_out_of_scope_parent_author_creates_no_notification(): void
+    {
+        $formerAuthor = $this->makeScopedUser($this->unit->id);
+        $parent = $this->makeComment(['user_id' => $formerAuthor->id, 'body' => 'والد']);
+
+        $formerAuthor->units()->detach($this->unit->id);
+
+        $this->authAsUserA();
+        $this->apiPost("/api/tickets/{$this->ticket->id}/comments", [
+            'body' => 'پاسخ به والد',
+            'parent_id' => $parent->id,
+        ], $this->authToken)->assertStatus(201);
+
+        $this->assertDatabaseHas('ticket_comments', [
+            'ticket_id' => $this->ticket->id,
+            'parent_id' => $parent->id,
+            'user_id' => $this->user->id,
+        ]);
+
+        $this->assertSame(
+            0,
+            Notification::query()->where('type', 'reply')->count(),
+            'A parent author outside the ticket scope must not be notified of a reply.',
+        );
+
+        $formerToken = $this->createApiToken($formerAuthor, ['tickets:read', 'tickets:write']);
+        $this->apiGet("/api/tickets/{$this->ticket->id}", $formerToken)->assertStatus(404);
+    }
+
+    /**
+     * #2462: a reaction must not notify a comment author who lost scope when
+     * the ticket was forwarded to another unit. The reactor is in scope of
+     * the ticket's new unit.
+     */
+    public function test_reaction_on_author_out_of_scope_after_forward_creates_no_notification(): void
+    {
+        $formerAuthor = $this->makeScopedUser($this->unit->id);
+        $comment = $this->makeComment(['user_id' => $formerAuthor->id, 'body' => 'کامنت نویسنده']);
+
+        $this->ticket->update(['unit_id' => $this->otherUnit->id]);
+
+        $this->authAsUserB();
+        $this->apiPost("/api/tickets/{$this->ticket->id}/comments/{$comment->id}/react", ['reaction' => 'heart'], $this->authToken)
+            ->assertStatus(200);
+
+        $this->assertDatabaseHas('ticket_comment_reactions', [
+            'comment_id' => $comment->id,
+            'user_id' => $this->otherUser->id,
+            'reaction' => 'heart',
+        ]);
+
+        $this->assertSame(
+            0,
+            Notification::query()->where('type', 'reaction')->count(),
+            'A comment author outside the forwarded ticket scope must not be notified of a reaction.',
+        );
+
+        $formerToken = $this->createApiToken($formerAuthor, ['tickets:read', 'tickets:write']);
+        $this->apiGet("/api/tickets/{$this->ticket->id}", $formerToken)->assertStatus(404);
+    }
+
+    public function test_reply_notifies_covering_parent_unit_member(): void
+    {
+        $parent = Unit::create(['name' => 'Parent Unit']);
+        $parent->update(['is_active' => true]);
+        $this->unit->update(['parent_id' => $parent->id, 'is_active' => true]);
+
+        $parentAuthor = $this->makeScopedUser($parent->id);
+        $comment = $this->makeComment(['user_id' => $parentAuthor->id, 'body' => 'والد']);
+
+        $this->authAsUserA();
+        $this->apiPost("/api/tickets/{$this->ticket->id}/comments", [
+            'body' => 'پاسخ',
+            'parent_id' => $comment->id,
+        ], $this->authToken)->assertStatus(201);
+
+        $this->assertDatabaseHas('notifications', [
+            'user_id' => $parentAuthor->id,
+            'type' => 'reply',
+        ]);
+    }
+
+    public function test_reaction_notifies_covering_parent_unit_member(): void
+    {
+        $parent = Unit::create(['name' => 'Parent Unit']);
+        $parent->update(['is_active' => true]);
+        $this->unit->update(['parent_id' => $parent->id, 'is_active' => true]);
+
+        $parentAuthor = $this->makeScopedUser($parent->id);
+        $comment = $this->makeComment(['user_id' => $parentAuthor->id, 'body' => 'کامنت']);
+
+        $this->authAsUserA();
+        $reactorToken = $this->makeScopedReactor();
+        $this->apiPost("/api/tickets/{$this->ticket->id}/comments/{$comment->id}/react", ['reaction' => 'heart'], $reactorToken)
+            ->assertStatus(200);
+
+        $this->assertDatabaseHas('notifications', [
+            'user_id' => $parentAuthor->id,
+            'type' => 'reaction',
+        ]);
+    }
+
+    public function test_reply_to_author_without_membership_creates_no_notification(): void
+    {
+        $this->authAsUserA();
+
+        $nCode = (string) fake()->unique()->numerify('##########');
+        Person::create([
+            'n_code' => $nCode,
+            'f_name' => 'بدون',
+            'l_name' => 'عضویت',
+            't_id' => $this->lookupIds['tId'],
+            'e_id' => $this->lookupIds['eId'],
+            's_id' => $this->lookupIds['sId'],
+            'r_id' => $this->lookupIds['rId'],
+            'u_id' => $this->unit->id,
+        ]);
+        $unitLessAuthor = User::create(['n_code' => $nCode, 'password' => Hash::make('password')]);
+        $this->assertDatabaseMissing('user_units', ['user_id' => $unitLessAuthor->id]);
+
+        $parent = $this->makeComment(['user_id' => $unitLessAuthor->id, 'body' => 'والد']);
+
+        $this->apiPost("/api/tickets/{$this->ticket->id}/comments", [
+            'body' => 'پاسخ',
+            'parent_id' => $parent->id,
+        ], $this->authToken)->assertStatus(201);
+
+        $this->assertDatabaseHas('ticket_comments', [
+            'ticket_id' => $this->ticket->id,
+            'parent_id' => $parent->id,
+            'user_id' => $this->user->id,
+        ]);
+
+        $this->assertSame(
+            0,
+            Notification::query()->where('type', 'reply')->count(),
+            'A reply recipient with no user_units row must not be notified.',
+        );
+    }
+
+    public function test_reaction_on_author_without_membership_creates_no_notification(): void
+    {
+        $this->authAsUserA();
+
+        $nCode = (string) fake()->unique()->numerify('##########');
+        Person::create([
+            'n_code' => $nCode,
+            'f_name' => 'بدون',
+            'l_name' => 'عضویت',
+            't_id' => $this->lookupIds['tId'],
+            'e_id' => $this->lookupIds['eId'],
+            's_id' => $this->lookupIds['sId'],
+            'r_id' => $this->lookupIds['rId'],
+            'u_id' => $this->unit->id,
+        ]);
+        $unitLessAuthor = User::create(['n_code' => $nCode, 'password' => Hash::make('password')]);
+        $this->assertDatabaseMissing('user_units', ['user_id' => $unitLessAuthor->id]);
+
+        $comment = $this->makeComment(['user_id' => $unitLessAuthor->id, 'body' => 'کامنت']);
+        $reactorToken = $this->makeScopedReactor();
+
+        $this->apiPost("/api/tickets/{$this->ticket->id}/comments/{$comment->id}/react", ['reaction' => 'heart'], $reactorToken)
+            ->assertStatus(200);
+
+        $this->assertDatabaseHas('ticket_comment_reactions', [
+            'comment_id' => $comment->id,
+            'reaction' => 'heart',
+        ]);
+
+        $this->assertSame(
+            0,
+            Notification::query()->where('type', 'reaction')->count(),
+            'A reaction recipient with no user_units row must not be notified.',
+        );
+    }
+
+    /**
      * A second user in the same unit, with a token, for the reaction tests.
      */
     private function makeScopedReactor(): string

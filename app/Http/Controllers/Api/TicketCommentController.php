@@ -221,7 +221,11 @@ class TicketCommentController extends Controller
                 $this->notifyMentions($mentions, $comment, $user);
             }
 
-            if ($parent && $parent->user_id !== $user->id) {
+            if (
+                $parent
+                && $parent->user_id !== $user->id
+                && $this->recipientCanSeeTicket((int) $parent->user_id, (int) $lockedUnitId)
+            ) {
                 $this->notifyReply($parent, $comment, $user);
             }
 
@@ -420,7 +424,8 @@ class TicketCommentController extends Controller
         /** @var array{status: int, message: string}|TicketCommentReaction $result */
         $result = DB::transaction(function () use ($ticket, $comment, $accessibleIds, $validated, $user): array|TicketCommentReaction {
             // #2284: a reaction is a write on the ticket — same locked closed guard.
-            $failure = $this->lockedClosedTicketFailure($ticket, $accessibleIds);
+            $lockedUnitId = null;
+            $failure = $this->lockedClosedTicketFailure($ticket, $accessibleIds, $lockedUnitId);
             if ($failure !== null) {
                 if ($failure === 'out-of-scope') {
                     return ['status' => 403, 'message' => 'Comment not accessible.'];
@@ -446,7 +451,10 @@ class TicketCommentController extends Controller
                 'reaction' => $validated['reaction'],
             ]);
 
-            if ($locked->user_id !== $user->id) {
+            if (
+                $locked->user_id !== $user->id
+                && $this->recipientCanSeeTicket((int) $locked->user_id, (int) $lockedUnitId)
+            ) {
                 $this->notifyReaction($locked, $user, $validated['reaction']);
             }
 
@@ -744,6 +752,22 @@ class TicketCommentController extends Controller
                 'mention:'.$comment->id,
             );
         }
+    }
+
+    /**
+     * #2462: notification recipients (reply parent author, reaction comment
+     * author) must still be a member (`user_units`) of a unit covering the
+     * ticket's LOCKED unit, matching the mention predicate (#1830/#2321).
+     * The membership `whereIn` is unconditional so an empty covering set
+     * compiles to `0 = 1`; an account with no `user_units` row never matches
+     * (fail-closed).
+     */
+    private function recipientCanSeeTicket(int $userId, int $ticketUnitId): bool
+    {
+        return User::query()
+            ->whereKey($userId)
+            ->whereHas('units', fn ($unitQuery) => $unitQuery->whereIn('units.id', Unit::baseUnitIdsCovering($ticketUnitId)))
+            ->exists();
     }
 
     /**
