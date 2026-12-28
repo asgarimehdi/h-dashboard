@@ -29,17 +29,29 @@ class TrafficController extends Controller
         // check lives in the same validate() call so an unregistered id can
         // never mint a cache key or reach the upstream. `Rule::in([])` rejects
         // everything, so an empty registry is fail-closed, not fail-open.
+        //
+        // #2471: duration also feeds the cache key, so an open 60..86400 range
+        // could mint 86,341 keys per item pair and defeat the #1019 240s
+        // upstream protection. Only the widget presets plus the active
+        // devices' configured initial_duration values are accepted; anything
+        // else is rejected before any cache/upstream access. `Rule::in` is
+        // strict, which also closes the `+3600` alias (same numeric value,
+        // different key string).
         $allowedItemIds = ZabbixDevice::registeredItemIds();
+        $allowedDurations = array_values(array_unique(array_merge(
+            [1800, 3600, 7200, 14400, 21600, 43200, 86400],
+            ZabbixDevice::activeInitialDurations(),
+        )));
 
         $validated = $request->validate([
             'out_item_id' => ['required', 'string', 'max:32', 'regex:/^\d+$/', Rule::in($allowedItemIds)],
             'in_item_id' => ['required', 'string', 'max:32', 'regex:/^\d+$/', Rule::in($allowedItemIds)],
-            'duration' => 'nullable|integer|min:60|max:86400',
+            'duration' => ['nullable', 'integer', Rule::in($allowedDurations)],
         ]);
 
         $outItemId = $validated['out_item_id'];
         $inItemId = $validated['in_item_id'];
-        $duration = $validated['duration'] ?? 3600;
+        $duration = isset($validated['duration']) ? (int) $validated['duration'] : 3600;
 
         try {
             // Key format is frozen (#764, #1019): traffic_<out>_<in>_<duration>.

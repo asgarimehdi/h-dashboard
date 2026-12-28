@@ -1027,6 +1027,17 @@ final class ApiContractTransformer implements DocumentTransformer
         if ($key === 'zabbix/traffic') {
             foreach ($this->queryParameters($operation, 'duration') as $parameter) {
                 $this->setIntegerBoundsAndDefault($parameter, 60, 86400, 3600);
+
+                // #2471: the runtime allowlist is the seven widget presets
+                // union active devices' `initial_duration` values (DB-driven);
+                // Rule::in would otherwise reflect a DB-dependent enum into
+                // the committed contract (empty in CI, seeded locally). Pin
+                // the DB-independent shape and describe the set in prose.
+                $schema = $parameter->schema;
+                if ($schema instanceof Schema) {
+                    $schema->type->enum([]);
+                }
+                $parameter->description = 'Traffic window in seconds. Allowed values are the widget presets (1800, 3600, 7200, 14400, 21600, 43200, 86400) plus any active device\'s configured `initial_duration` within 60-86400. Defaults to 3600.';
             }
         }
 

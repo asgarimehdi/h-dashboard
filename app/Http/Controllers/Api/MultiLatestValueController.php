@@ -37,23 +37,34 @@ class MultiLatestValueController extends Controller
             'item_ids.*' => ['required', 'string', 'max:64', 'regex:/^\d+$/', Rule::in($allowedItemIds)],
         ]);
 
-        $itemIds = $validated['item_ids'];
-        sort($itemIds); // مرتب‌سازی برای یکسان بودن کلید کش (فرمت کلید مطابق #1019 یخ‌زده است)
+        $requestedItemIds = array_values(array_unique($validated['item_ids']));
+        sort($requestedItemIds);
 
-        // Key format is frozen (#1019): multi_latest_<ids sorted>.
-        $cacheKey = 'multi_latest_'.implode('_', $itemIds);
+        // #2471: the #1019 per-subset key (`multi_latest_<ids>`) let each
+        // subset, order and duplicate mint a new cache entry (2^N over the
+        // registry), defeating the 240s upstream protection. One canonical key
+        // now covers the whole active registry — sorted explicitly before
+        // hashing so ordering/duplicates cannot create aliases — and the
+        // compute fetches that full set in a single batched `item.get`. The
+        // response is still narrowed to the requested subset below so
+        // unrequested registered items never leak. A registry change bumps the
+        // key through ZabbixDevice::flushCache().
+        $registeredItemIds = array_values(array_unique(ZabbixDevice::registeredItemIds()));
+        sort($registeredItemIds);
+
+        $cacheKey = 'multi_latest_all_'.sha1(implode('_', $registeredItemIds));
 
         try {
             // #1019: fresh window 240s inside a 300s total TTL to protect the
             // Zabbix upstream (rate limit); a request arriving during an
             // in-flight refresh is served the stale value instead of erroring.
-            $values = Cache::flexible($cacheKey, [240, 300], function () use ($zabbix, $itemIds) {
+            $allValues = Cache::flexible($cacheKey, [240, 300], function () use ($zabbix, $registeredItemIds) {
                 // #741: typed transport result. A failure is NOT written to the
                 // cache — remember() never cached exceptions either, so a broken
                 // Zabbix must not pin its own error for the TTL. The compute
                 // throws so flexible's write is skipped and the mapping below
                 // keeps the same 503 body through the catch.
-                $result = $zabbix->latestValues($itemIds);
+                $result = $zabbix->latestValues($registeredItemIds);
 
                 if ($result->failed()) {
                     throw new RuntimeException(
@@ -63,6 +74,11 @@ class MultiLatestValueController extends Controller
 
                 return $result->data();
             });
+
+            $values = [];
+            foreach ($requestedItemIds as $itemId) {
+                $values[$itemId] = $allValues[$itemId] ?? null;
+            }
 
             return response()->json($values);
         } catch (Throwable $e) {

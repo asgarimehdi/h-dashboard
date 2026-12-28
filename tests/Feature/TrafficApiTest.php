@@ -112,6 +112,182 @@ class TrafficApiTest extends TestCase
         $response->assertStatus(200);
     }
 
+    public function test_traffic_accepts_all_seven_preset_durations(): void
+    {
+        // #2471: every duration the network-traffic widget offers must keep
+        // working (control test for the new allowlist).
+        $mock = Mockery::mock(ZabbixService::class);
+        $mock->shouldReceive('getInterfaceTraffic')->andReturn([['x' => 1, 'y' => 1.5]]);
+        $this->app->instance(ZabbixService::class, $mock);
+
+        ['user' => $user] = $this->createUserWithUnit(permissions: ['map']);
+        $token = $user->createToken('test-token', $user->getApiTokenAbilities())->plainTextToken;
+
+        foreach ([1800, 3600, 7200, 14400, 21600, 43200, 86400] as $duration) {
+            $this->apiGet("/api/zabbix/traffic?out_item_id=100&in_item_id=200&duration={$duration}", $token)
+                ->assertStatus(200);
+        }
+    }
+
+    public function test_traffic_rejects_a_non_preset_duration_before_touching_the_upstream(): void
+    {
+        // #2471: duration feeds the cache key, so free-form values must be
+        // rejected during validation — no cache key, no upstream call.
+        $mock = Mockery::mock(ZabbixService::class);
+        $mock->shouldReceive('getInterfaceTraffic')->never();
+        $this->app->instance(ZabbixService::class, $mock);
+
+        ['user' => $user] = $this->createUserWithUnit(permissions: ['map']);
+        $token = $user->createToken('test-token', $user->getApiTokenAbilities())->plainTextToken;
+
+        $response = $this->apiGet('/api/zabbix/traffic?out_item_id=100&in_item_id=200&duration=3601', $token);
+
+        $response->assertStatus(422)
+            ->assertJsonValidationErrors(['duration']);
+    }
+
+    public function test_traffic_rejects_the_plus_prefixed_duration_alias_before_touching_the_upstream(): void
+    {
+        // #2471: `%2B3600` decodes to the string "+3600", which passes the old
+        // `integer|min:60|max:86400` rules while minting a distinct cache key.
+        $mock = Mockery::mock(ZabbixService::class);
+        $mock->shouldReceive('getInterfaceTraffic')->never();
+        $this->app->instance(ZabbixService::class, $mock);
+
+        ['user' => $user] = $this->createUserWithUnit(permissions: ['map']);
+        $token = $user->createToken('test-token', $user->getApiTokenAbilities())->plainTextToken;
+
+        $response = $this->apiGet('/api/zabbix/traffic?out_item_id=100&in_item_id=200&duration=%2B3600', $token);
+
+        $response->assertStatus(422)
+            ->assertJsonValidationErrors(['duration']);
+    }
+
+    public function test_traffic_accepts_an_active_devices_initial_duration(): void
+    {
+        // #2471: a configured initial_duration on an active device is accepted
+        // alongside the presets.
+        ZabbixDevice::factory()->create([
+            'type' => ZabbixDevice::TYPE_NETWORK,
+            'out_item_id' => '300',
+            'in_item_id' => '301',
+            'initial_duration' => 5000,
+        ]);
+
+        $mock = Mockery::mock(ZabbixService::class);
+        $mock->shouldReceive('getInterfaceTraffic')
+            ->twice()
+            ->withArgs(fn ($itemId, $duration) => $duration === 5000)
+            ->andReturn([['x' => 1, 'y' => 1.5]]);
+        $this->app->instance(ZabbixService::class, $mock);
+
+        ['user' => $user] = $this->createUserWithUnit(permissions: ['map']);
+        $token = $user->createToken('test-token', $user->getApiTokenAbilities())->plainTextToken;
+
+        $response = $this->apiGet('/api/zabbix/traffic?out_item_id=100&in_item_id=200&duration=5000', $token);
+
+        $response->assertStatus(200);
+    }
+
+    public function test_traffic_rejects_an_inactive_devices_initial_duration_before_touching_the_upstream(): void
+    {
+        // #2471: only ACTIVE devices contribute initial_duration values.
+        ZabbixDevice::factory()->create([
+            'type' => ZabbixDevice::TYPE_NETWORK,
+            'out_item_id' => '300',
+            'in_item_id' => '301',
+            'initial_duration' => 5001,
+            'is_active' => false,
+        ]);
+
+        $mock = Mockery::mock(ZabbixService::class);
+        $mock->shouldReceive('getInterfaceTraffic')->never();
+        $this->app->instance(ZabbixService::class, $mock);
+
+        ['user' => $user] = $this->createUserWithUnit(permissions: ['map']);
+        $token = $user->createToken('test-token', $user->getApiTokenAbilities())->plainTextToken;
+
+        $response = $this->apiGet('/api/zabbix/traffic?out_item_id=100&in_item_id=200&duration=5001', $token);
+
+        $response->assertStatus(422)
+            ->assertJsonValidationErrors(['duration']);
+    }
+
+    public function test_traffic_rejects_an_out_of_range_active_initial_duration_before_touching_the_upstream(): void
+    {
+        // #2471: only active initial durations in the existing 60..86400 API
+        // range enter the allowlist; the admin form's wider range is untouched.
+        ZabbixDevice::factory()->create([
+            'type' => ZabbixDevice::TYPE_NETWORK,
+            'out_item_id' => '300',
+            'in_item_id' => '301',
+            'initial_duration' => 604800,
+        ]);
+
+        $mock = Mockery::mock(ZabbixService::class);
+        $mock->shouldReceive('getInterfaceTraffic')->never();
+        $this->app->instance(ZabbixService::class, $mock);
+
+        ['user' => $user] = $this->createUserWithUnit(permissions: ['map']);
+        $token = $user->createToken('test-token', $user->getApiTokenAbilities())->plainTextToken;
+
+        $response = $this->apiGet('/api/zabbix/traffic?out_item_id=100&in_item_id=200&duration=604800', $token);
+
+        $response->assertStatus(422)
+            ->assertJsonValidationErrors(['duration']);
+    }
+
+    public function test_traffic_defaults_to_3600_when_duration_is_absent_or_null(): void
+    {
+        $mock = Mockery::mock(ZabbixService::class);
+        $mock->shouldReceive('getInterfaceTraffic')
+            ->twice()
+            ->withArgs(fn ($itemId, $duration) => $duration === 3600)
+            ->andReturn([['x' => 1, 'y' => 1.5]]);
+        $this->app->instance(ZabbixService::class, $mock);
+
+        ['user' => $user] = $this->createUserWithUnit(permissions: ['map']);
+        $token = $user->createToken('test-token', $user->getApiTokenAbilities())->plainTextToken;
+
+        $this->apiGet('/api/zabbix/traffic?out_item_id=100&in_item_id=200', $token)
+            ->assertStatus(200);
+        $this->apiGet('/api/zabbix/traffic?out_item_id=100&in_item_id=200&duration=', $token)
+            ->assertStatus(200);
+    }
+
+    public function test_traffic_accepts_a_newly_saved_active_initial_duration(): void
+    {
+        // #2471: the active-initial helper is cached in the registry namespace
+        // and invalidated by the model's saved hook.
+        $mock = Mockery::mock(ZabbixService::class);
+        $mock->shouldReceive('getInterfaceTraffic')->never();
+        $this->app->instance(ZabbixService::class, $mock);
+
+        ['user' => $user] = $this->createUserWithUnit(permissions: ['map']);
+        $token = $user->createToken('test-token', $user->getApiTokenAbilities())->plainTextToken;
+
+        $this->apiGet('/api/zabbix/traffic?out_item_id=100&in_item_id=200&duration=5000', $token)
+            ->assertStatus(422);
+
+        $device = ZabbixDevice::factory()->create([
+            'type' => ZabbixDevice::TYPE_NETWORK,
+            'out_item_id' => '300',
+            'in_item_id' => '301',
+            'initial_duration' => 5000,
+        ]);
+        $this->assertNotNull($device);
+
+        $healthy = Mockery::mock(ZabbixService::class);
+        $healthy->shouldReceive('getInterfaceTraffic')
+            ->twice()
+            ->withArgs(fn ($itemId, $duration) => $duration === 5000)
+            ->andReturn([['x' => 1, 'y' => 1.5]]);
+        $this->app->instance(ZabbixService::class, $healthy);
+
+        $this->apiGet('/api/zabbix/traffic?out_item_id=100&in_item_id=200&duration=5000', $token)
+            ->assertStatus(200);
+    }
+
     public function test_traffic_caches_results(): void
     {
         // #1019: the second identical request must be a cache hit — exactly

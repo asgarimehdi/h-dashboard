@@ -182,4 +182,41 @@ class ZabbixDevice extends Model
 
         return array_map('strval', array_keys($ids));
     }
+
+    /**
+     * Distinct `initial_duration` values of ACTIVE devices inside the
+     * traffic endpoint's supported 60..86400 range (#2471).
+     *
+     * Cached under `CACHE_NAMESPACE` alongside `registeredItemIds()` so the
+     * same `saved`/`deleted` hook (`flushCache()`) invalidates both. Only the
+     * column is plucked — no full model hydration (lesson #1908).
+     *
+     * @return array<int, int>
+     */
+    public static function activeInitialDurations(): array
+    {
+        /** @var array<int, int> $durations */
+        $durations = app(CacheInvalidationServiceInterface::class)->remember(
+            self::CACHE_NAMESPACE,
+            'active_initial_durations',
+            fn (): array => self::computeActiveInitialDurations(),
+            5,
+        );
+
+        return $durations;
+    }
+
+    /** @return array<int, int> */
+    private static function computeActiveInitialDurations(): array
+    {
+        return self::query()
+            ->active()
+            ->pluck('initial_duration')
+            ->map(fn ($duration): int => (int) $duration)
+            ->filter(fn (int $duration): bool => $duration >= 60 && $duration <= 86400)
+            ->unique()
+            ->sort()
+            ->values()
+            ->all();
+    }
 }
