@@ -2041,7 +2041,7 @@
         "/gis/stats": {
             "get": {
                 "operationId": "gis.stats",
-                "description": "Token ability: ANY(`gis:read`). Required permission: ANY(`map`, `bw`).",
+                "description": "Permission-gated (#2469): `hardware` requires `manage_hardware` and\n`open_tickets` requires `view_assigned_tickets` or `view_all_tickets`.\nCallers without the permission receive `null` for that field (not a 403),\nand `units` stays available to every `map|bw` holder.\n\nToken ability: ANY(`gis:read`). Required permission: ANY(`map`, `bw`).",
                 "summary": "Get summary stats for current viewport.\nQuery params: bbox",
                 "tags": [
                     "Gis"
@@ -2072,11 +2072,17 @@
                                             "minimum": 0
                                         },
                                         "hardware": {
-                                            "type": "integer",
+                                            "type": [
+                                                "integer",
+                                                "null"
+                                            ],
                                             "minimum": 0
                                         },
                                         "open_tickets": {
-                                            "type": "integer",
+                                            "type": [
+                                                "integer",
+                                                "null"
+                                            ],
                                             "minimum": 0
                                         }
                                     },

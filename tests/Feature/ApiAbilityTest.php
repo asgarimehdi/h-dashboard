@@ -772,17 +772,22 @@ class ApiAbilityTest extends TestCase
         ['user' => $user] = $this->createUserWithUnit(permissions: ['bw']);
         $token = $user->createToken('flutter-app', $user->getApiTokenAbilities())->plainTextToken;
 
-        $this->apiGet('/api/gis/stats', $token)->assertOk();
+        $this->apiGet('/api/gis/stats', $token)
+            ->assertOk()
+            ->assertJsonStructure(['units', 'hardware', 'open_tickets'])
+            ->assertJsonPath('hardware', null)
+            ->assertJsonPath('open_tickets', null);
     }
 
     /**
-     * #1743: a `bw`-only account keeps the geographic aggregates, loses the data.
+     * #1743 / #2469: a `bw`-only account keeps unit geography, loses the data.
      *
      * The GIS group used to be one uniform gate, so `map|bw` alone exposed the
      * hardware inventory and the ticket subjects. The two data routes now
      * require the same permission the app enforces for that data elsewhere
-     * (`/api/hardware`, `/api/tickets`), while the aggregates and the disease
-     * layer stay untouched.
+     * (`/api/hardware`, `/api/tickets`), and `/stats` returns null for the two
+     * data counts when the caller lacks their permission (#2469). The unit
+     * aggregate and the disease layer stay untouched.
      */
     public function test_bw_only_holder_is_forbidden_from_gis_data_endpoints(): void
     {
@@ -794,14 +799,20 @@ class ApiAbilityTest extends TestCase
         $this->apiGet('/api/gis/hardware', $token)->assertForbidden();
         $this->apiGet('/api/gis/tickets', $token)->assertForbidden();
 
-        foreach (['units', 'stats', 'clusters'] as $endpoint) {
+        foreach (['units', 'clusters'] as $endpoint) {
             $this->apiGet("/api/gis/{$endpoint}", $token)->assertOk();
         }
+
+        $this->apiGet('/api/gis/stats', $token)
+            ->assertOk()
+            ->assertJsonStructure(['units', 'hardware', 'open_tickets'])
+            ->assertJsonPath('hardware', null)
+            ->assertJsonPath('open_tickets', null);
 
         $this->apiGet('/api/gis/diseases', $token)->assertOk(); // disease routes untouched
     }
 
-    /** #1743: a `map`-only account loses the data layers too. */
+    /** #1743 / #2469: a `map`-only account loses the data layers and stats counts too. */
     public function test_map_only_holder_is_forbidden_from_gis_data_endpoints(): void
     {
         $token = $this->createTokenWithAbilities(['gis:read'], ['map']);
@@ -809,6 +820,11 @@ class ApiAbilityTest extends TestCase
         $this->apiGet('/api/gis/hardware', $token)->assertForbidden();
         $this->apiGet('/api/gis/tickets', $token)->assertForbidden();
         $this->apiGet('/api/gis/units', $token)->assertOk();
+        $this->apiGet('/api/gis/stats', $token)
+            ->assertOk()
+            ->assertJsonStructure(['units', 'hardware', 'open_tickets'])
+            ->assertJsonPath('hardware', null)
+            ->assertJsonPath('open_tickets', null);
     }
 
     /** #1743: nested middleware is AND — a data permission without `map|bw` is not enough. */

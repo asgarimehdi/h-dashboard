@@ -703,6 +703,10 @@ Route::middleware(['auth:sanctum', 'throttle:api-user'])->group(function () {
     //
     // #1743: this group is no longer a uniform gate — the two DATA endpoints
     // also require the permission that already guards the same data elsewhere.
+    // #2469: `/stats` keeps its route gate for the map unit count, but its
+    // `hardware` and `open_tickets` fields are gated inside the controller by
+    // the same data permissions (null when the caller lacks them) — it is not
+    // a harmless aggregate for `map|bw`-only callers.
     Route::prefix('gis')->middleware(['ability:gis:read', 'role_or_permission:map|bw'])->group(function () {
         Route::get('/units', [GisController::class, 'units'])->name('api.gis.units');
 
