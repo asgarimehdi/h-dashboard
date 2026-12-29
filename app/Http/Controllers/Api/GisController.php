@@ -304,6 +304,11 @@ class GisController extends Controller
     /**
      * Get summary stats for current viewport.
      * Query params: bbox
+     *
+     * Permission-gated (#2469): `hardware` requires `manage_hardware` and
+     * `open_tickets` requires `view_assigned_tickets` or `view_all_tickets`.
+     * Callers without the permission receive `null` for that field (not a 403),
+     * and `units` stays available to every `map|bw` holder.
      */
     public function stats(GisRequest $request): JsonResponse
     {
@@ -352,6 +357,16 @@ class GisController extends Controller
                 'open_tickets' => $ticketsCount,
             ];
         });
+
+        // #2469: filter after Cache::remember so permission flags never enter
+        // the cache key and a shared scope+bbox entry cannot leak counts across
+        // callers. Suppressed fields stay present as null for a stable shape.
+        $user = $request->user();
+        $canManageHardware = $user?->can('manage_hardware') ?? false;
+        $canViewTickets = $user?->canAny(['view_assigned_tickets', 'view_all_tickets']) ?? false;
+
+        $data['hardware'] = $canManageHardware ? $data['hardware'] : null;
+        $data['open_tickets'] = $canViewTickets ? $data['open_tickets'] : null;
 
         return response()->json($data);
     }
