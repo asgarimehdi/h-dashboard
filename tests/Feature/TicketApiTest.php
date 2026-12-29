@@ -66,6 +66,29 @@ class TicketApiTest extends TestCase
     }
 
     /**
+     * #2467: the seeded expert capability set — create_ticket +
+     * view_assigned_tickets only, no manage_unit_tickets/view_all_tickets —
+     * with a Person profile and membership in the given unit.
+     */
+    protected function createExpertInUnit(Unit $unit): User
+    {
+        $nCode = (string) fake()->unique()->numerify('##########');
+        Person::create([
+            'n_code' => $nCode, 'f_name' => 'Expert', 'l_name' => 'Member',
+            't_id' => DB::table('tahsils')->first()->id,
+            'e_id' => DB::table('estekhdams')->first()->id,
+            's_id' => DB::table('semats')->first()->id,
+            'r_id' => DB::table('radifs')->first()->id,
+            'u_id' => $unit->id,
+        ]);
+        $user = User::factory()->create(['n_code' => $nCode]);
+        $user->givePermissionTo(['create_ticket', 'view_assigned_tickets']);
+        $user->units()->attach($unit->id, ['role' => 'staff', 'is_primary' => true]);
+
+        return $user;
+    }
+
+    /**
      * #1523: a ticket target must be both receiving and active. `UnitFactory`
      * sets neither flag, so the migration defaults apply (`is_active = true`,
      * `can_receive_tickets = false`) and a bare factory unit is NOT a valid
@@ -2008,6 +2031,96 @@ class TicketApiTest extends TestCase
         $response->assertStatus(200)
             ->assertJson(['data' => ['status' => 'completed']]);
         $this->assertNotNull($ticket->fresh()->completed_at);
+    }
+
+    public function test_assigned_expert_with_exact_expert_permissions_can_assign_accept_and_complete(): void
+    {
+        ['user' => $manager, 'unit' => $unit] = $this->createUserWithUnit(
+            ['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'],
+            'admin',
+        );
+        $unit->update(['is_active' => true, 'can_receive_tickets' => true]);
+        $expert = $this->createExpertInUnit($unit);
+
+        $this->assertTrue($expert->hasPermissionTo('create_ticket'));
+        $this->assertTrue($expert->hasPermissionTo('view_assigned_tickets'));
+        $this->assertFalse($expert->hasPermissionTo('manage_unit_tickets'));
+        $this->assertFalse($expert->hasPermissionTo('view_all_tickets'));
+
+        $ticket = Ticket::create([
+            'ticket_code' => 'T-2467-EXPERT', 'user_id' => $manager->id, 'unit_id' => $unit->id,
+            'subject' => 'Expert cycle', 'content' => 'Body', 'priority' => 'normal', 'status' => 'created',
+        ]);
+
+        $managerToken = $this->createApiToken($manager, ['tickets:read', 'tickets:write']);
+        $expertToken = $this->createApiToken($expert, $expert->getApiTokenAbilities());
+
+        $this->apiPost("/api/tickets/{$ticket->id}/assign", ['assignee_id' => $expert->id], $managerToken)
+            ->assertOk()
+            ->assertJsonPath('data.current_assignee_id', $expert->id);
+
+        $this->apiPost("/api/tickets/{$ticket->id}/accept", [], $expertToken)
+            ->assertOk()
+            ->assertJsonPath('data.status', 'accepted');
+
+        $this->apiPost("/api/tickets/{$ticket->id}/complete", [], $expertToken)
+            ->assertOk()
+            ->assertJsonPath('data.status', 'completed');
+
+        $fresh = $ticket->fresh();
+        $this->assertSame('completed', $fresh->status);
+        $this->assertNotNull($fresh->completed_at);
+    }
+
+    public function test_non_assignee_expert_cannot_complete_ticket(): void
+    {
+        ['user' => $manager, 'unit' => $unit] = $this->createUserWithUnit(
+            ['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'],
+            'admin',
+        );
+        $assignee = $this->createExpertInUnit($unit);
+        $nonAssignee = $this->createExpertInUnit($unit);
+
+        $ticket = Ticket::create([
+            'ticket_code' => 'T-2467-NONASSIGNEE', 'user_id' => $manager->id, 'unit_id' => $unit->id,
+            'subject' => 'Not yours', 'content' => 'Body', 'priority' => 'normal',
+            'status' => 'accepted', 'current_assignee_id' => $assignee->id,
+        ]);
+
+        $token = $this->createApiToken($nonAssignee, $nonAssignee->getApiTokenAbilities());
+        $this->apiPost("/api/tickets/{$ticket->id}/complete", [], $token)
+            ->assertForbidden()
+            ->assertJson(['message' => 'Only the assigned user can complete this ticket.']);
+
+        $this->assertSame('accepted', $ticket->fresh()->status);
+    }
+
+    public function test_expert_cannot_forward_or_reject_ticket(): void
+    {
+        ['user' => $manager, 'unit' => $unit] = $this->createUserWithUnit(
+            ['create_ticket', 'view_assigned_tickets', 'view_all_tickets', 'manage_unit_tickets'],
+            'admin',
+        );
+        $expert = $this->createExpertInUnit($unit);
+        $target = $this->createReceivingUnit();
+
+        $ticket = Ticket::create([
+            'ticket_code' => 'T-2467-MANAGE-ONLY', 'user_id' => $manager->id, 'unit_id' => $unit->id,
+            'subject' => 'Manage only', 'content' => 'Body', 'priority' => 'normal',
+            'status' => 'accepted', 'current_assignee_id' => $expert->id,
+        ]);
+
+        $token = $this->createApiToken($expert, $expert->getApiTokenAbilities());
+
+        $this->apiPost("/api/tickets/{$ticket->id}/forward", ['unit_id' => $target->id], $token)
+            ->assertForbidden();
+        $this->apiPost("/api/tickets/{$ticket->id}/reject", ['reason' => 'no'], $token)
+            ->assertForbidden();
+
+        $fresh = $ticket->fresh();
+        $this->assertSame('accepted', $fresh->status);
+        $this->assertSame($unit->id, $fresh->unit_id);
+        $this->assertSame($expert->id, $fresh->current_assignee_id);
     }
 
     public function test_non_assignee_cannot_complete_ticket(): void

@@ -431,13 +431,17 @@ new class extends Component
 
         // Issue #818 / #1624 / #1690: both branches mutate tickets in bulk
         // (`complete` closes them; `forward` moves them to another unit and
-        // unassigns them) — the same state changes the single-ticket paths
-        // gate on `manage_unit_tickets`. The UI hides both buttons behind
-        // `@can('manage_unit_tickets')`, but that is presentation only:
-        // Livewire mutators are reachable via `POST /livewire/update`, where
-        // the route gate does not run. Authorizing BEFORE destination
-        // validation keeps an expert at 403 even when no destination is set.
-        $this->authorizeMutation();
+        // unassigns them). #2467: complete accepts `create_ticket` too (the
+        // assigned expert); forward stays manage_unit_tickets only. The UI
+        // hides the buttons, but Livewire mutators are reachable via
+        // `POST /livewire/update`, where the route gate does not run.
+        // Authorizing BEFORE destination validation keeps an expert at 403
+        // even when no destination is set.
+        if ($this->bulkAction === 'forward') {
+            $this->authorizeMutation();
+        } else {
+            $this->authorizeCompletion();
+        }
 
         // #1690: destination is mandatory for a real bulk forward (parity with
         // the single-ticket `forward()`); `complete` ignores it explicitly.

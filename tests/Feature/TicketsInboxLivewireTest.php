@@ -1380,6 +1380,94 @@ class TicketsInboxLivewireTest extends TestCase
         ]);
     }
 
+    public function test_expert_can_accept_and_complete_single_and_bulk_without_manage_unit_tickets(): void
+    {
+        ['user' => $expert] = $this->createUserWithUnit(['create_ticket', 'view_assigned_tickets']);
+        $this->actingAs($expert);
+
+        $this->assertFalse($expert->can('manage_unit_tickets'));
+
+        $single = $this->createTicket(['status' => 'forwarded', 'current_assignee_id' => $expert->id]);
+
+        Livewire::test('tickets.inbox')
+            ->call('acceptTicket', $single->id)
+            ->assertDispatched('swal', function ($name, $params) {
+                return ($params[0]['title'] ?? '') === 'تیکت پذیرفته شد';
+            });
+
+        $single->refresh();
+        $this->assertSame('accepted', $single->status);
+
+        Livewire::test('tickets.inbox')
+            ->call('openCompletionModal', $single->id)
+            ->set('completionNote', 'گزارش تکمیل تکی کارشناس')
+            ->call('submitAction')
+            ->assertDispatched('swal', function ($name, $params) {
+                return ($params[0]['title'] ?? '') === 'عملیات موفق';
+            });
+
+        $single->refresh();
+        $this->assertSame('completed', $single->status);
+        $this->assertNotNull($single->completed_at);
+
+        $bulk = $this->createTicket(['status' => 'accepted', 'current_assignee_id' => $expert->id]);
+
+        Livewire::test('tickets.inbox')
+            ->set('selectedTickets', [$bulk->id])
+            ->set('bulkAction', 'complete')
+            ->call('executeBulkAction')
+            ->assertDispatched('swal');
+
+        $bulk->refresh();
+        $this->assertSame('completed', $bulk->status);
+        $this->assertNotNull($bulk->completed_at);
+    }
+
+    public function test_expert_without_manage_unit_tickets_still_cannot_forward_or_reject_single_or_bulk(): void
+    {
+        ['user' => $expert] = $this->createUserWithUnit(['create_ticket', 'view_assigned_tickets']);
+        $this->actingAs($expert);
+
+        $this->assertFalse($expert->can('manage_unit_tickets'));
+
+        $target = $this->createTargetUnit();
+        $ticket = $this->createTicket(['status' => 'accepted', 'current_assignee_id' => $expert->id]);
+        $originalUnitId = $ticket->unit_id;
+
+        Livewire::test('tickets.inbox')
+            ->call('showTicket', $ticket->id)
+            ->set('targetUnitId', $target->id)
+            ->call('forward')
+            ->assertForbidden();
+
+        Livewire::test('tickets.inbox')
+            ->call('openCompletionModal', $ticket->id)
+            ->set('targetUnitId', $target->id)
+            ->set('completionNote', 'تلاش ارجاع تکی کارشناس')
+            ->call('submitAction')
+            ->assertForbidden();
+
+        Livewire::test('tickets.inbox')
+            ->call('rejectTicket', $ticket->id)
+            ->assertForbidden();
+
+        Livewire::test('tickets.inbox')
+            ->set('selectedTickets', [$ticket->id])
+            ->set('bulkAction', 'forward')
+            ->set('bulkTargetUnitId', $target->id)
+            ->call('executeBulkAction')
+            ->assertForbidden();
+
+        $ticket->refresh();
+        $this->assertSame('accepted', $ticket->status);
+        $this->assertSame($originalUnitId, $ticket->unit_id);
+        $this->assertSame($expert->id, $ticket->current_assignee_id);
+        $this->assertDatabaseMissing('task_activities', [
+            'ticket_id' => $ticket->id,
+            'action' => 'forwarded',
+        ]);
+    }
+
     public function test_forward_to_unit_that_cannot_receive_tickets_is_rejected(): void
     {
         ['user' => $user] = $this->createUserWithUnit(['view_assigned_tickets', 'manage_unit_tickets']);

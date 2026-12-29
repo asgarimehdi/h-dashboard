@@ -32,7 +32,7 @@ class MultiLatestValueApiTest extends TestCase
         // 100/200 are used by the values test; 999 is registered so the
         // "missing item" test still reaches the upstream and can assert null.
         ZabbixDevice::factory()->create(['out_item_id' => '100', 'in_item_id' => '200']);
-        ZabbixDevice::factory()->create(['out_item_id' => '999']);
+        ZabbixDevice::factory()->create(['out_item_id' => '999', 'in_item_id' => null]);
     }
 
     protected function tearDown(): void
@@ -75,10 +75,13 @@ class MultiLatestValueApiTest extends TestCase
     {
         ['user' => $user] = $this->createUserWithUnit(permissions: ['map']);
 
+        // #2471: the cache compute covers the whole active registry in one
+        // batched call; the response is narrowed to the requested subset.
         $mock = Mockery::mock(ZabbixService::class);
-        $mock->shouldReceive('getLatestValues')->once()->with(['100', '200'])->andReturn([
+        $mock->shouldReceive('getLatestValues')->once()->with(['100', '200', '999'])->andReturn([
             '100' => 1.5,
             '200' => 2.3,
+            '999' => 9.9,
         ]);
         $this->app->instance(ZabbixService::class, $mock);
 
@@ -86,7 +89,8 @@ class MultiLatestValueApiTest extends TestCase
         $response = $this->apiGet('/api/zabbix/multi-latest?item_ids[]=100&item_ids[]=200', $token);
 
         $response->assertStatus(200)
-            ->assertJson(['100' => 1.5, '200' => 2.3]);
+            ->assertJson(['100' => 1.5, '200' => 2.3])
+            ->assertJsonMissingPath('999');
     }
 
     public function test_multi_latest_returns_null_for_missing_items(): void
@@ -98,13 +102,69 @@ class MultiLatestValueApiTest extends TestCase
         ['user' => $user] = $this->createUserWithUnit(permissions: ['map']);
 
         $mock = Mockery::mock(ZabbixService::class);
-        $mock->shouldReceive('getLatestValues')->once()->with(['999'])->andReturn(['999' => null]);
+        $mock->shouldReceive('getLatestValues')->once()->with(['100', '200', '999'])->andReturn([
+            '100' => 1.5,
+            '200' => 2.3,
+            '999' => null,
+        ]);
         $this->app->instance(ZabbixService::class, $mock);
 
         $token = $user->createToken('test-token', $user->getApiTokenAbilities())->plainTextToken;
         $response = $this->apiGet('/api/zabbix/multi-latest?item_ids[]=999', $token);
 
         $response->assertStatus(200)
-            ->assertJson(['999' => null]);
+            ->assertExactJson(['999' => null])
+            ->assertJsonMissingPath('100')
+            ->assertJsonMissingPath('200');
+    }
+
+    public function test_multi_latest_subsets_and_duplicates_share_one_canonical_cache_entry(): void
+    {
+        // #2471: `[x]`, `[x,y]` and `[x,x]` in the same 240s window must
+        // resolve to one upstream `item.get`; each response contains only the
+        // requested deduped keys (never the other registered items).
+        ['user' => $user] = $this->createUserWithUnit(permissions: ['map']);
+
+        $mock = Mockery::mock(ZabbixService::class);
+        $mock->shouldReceive('getLatestValues')->once()->with(['100', '200', '999'])->andReturn([
+            '100' => 1.5,
+            '200' => 2.3,
+            '999' => 9.9,
+        ]);
+        $this->app->instance(ZabbixService::class, $mock);
+
+        $token = $user->createToken('test-token', $user->getApiTokenAbilities())->plainTextToken;
+
+        $this->apiGet('/api/zabbix/multi-latest?item_ids[]=100', $token)
+            ->assertStatus(200)
+            ->assertExactJson(['100' => 1.5])
+            ->assertJsonMissingPath('200')
+            ->assertJsonMissingPath('999');
+
+        $this->apiGet('/api/zabbix/multi-latest?item_ids[]=100&item_ids[]=200', $token)
+            ->assertStatus(200)
+            ->assertExactJson(['100' => 1.5, '200' => 2.3])
+            ->assertJsonMissingPath('999');
+
+        $this->apiGet('/api/zabbix/multi-latest?item_ids[]=100&item_ids[]=100', $token)
+            ->assertStatus(200)
+            ->assertExactJson(['100' => 1.5])
+            ->assertJsonMissingPath('200')
+            ->assertJsonMissingPath('999');
+    }
+
+    public function test_multi_latest_rejects_an_unregistered_item_id_before_touching_the_upstream(): void
+    {
+        $mock = Mockery::mock(ZabbixService::class);
+        $mock->shouldReceive('getLatestValues')->never();
+        $this->app->instance(ZabbixService::class, $mock);
+
+        ['user' => $user] = $this->createUserWithUnit(permissions: ['map']);
+        $token = $user->createToken('test-token', $user->getApiTokenAbilities())->plainTextToken;
+
+        $response = $this->apiGet('/api/zabbix/multi-latest?item_ids[]=100&item_ids[]=555', $token);
+
+        $response->assertStatus(422)
+            ->assertJsonValidationErrors(['item_ids.1']);
     }
 }

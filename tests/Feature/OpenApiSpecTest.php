@@ -744,6 +744,11 @@ class OpenApiSpecTest extends TestCase
         $this->assertSame(3600, $duration['schema']['default'] ?? null);
         $this->assertSame(60, $duration['schema']['minimum'] ?? null);
         $this->assertSame(86400, $duration['schema']['maximum'] ?? null);
+        // #2471: the DB-dependent allowlist is documented in prose, not as a
+        // dynamic enum that would drift between CI and seeded databases.
+        $this->assertArrayNotHasKey('enum', $duration['schema'] ?? []);
+        $this->assertStringContainsString('1800, 3600, 7200, 14400, 21600, 43200, 86400', $duration['description'] ?? '');
+        $this->assertStringContainsString('initial_duration', $duration['description'] ?? '');
 
         $cursor = $this->queryParameter($paths['/notifications']['get'], 'cursor');
         $this->assertSame(1, $cursor['schema']['minimum'] ?? null);
