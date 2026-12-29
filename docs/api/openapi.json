@@ -6175,7 +6175,7 @@
         "/hardware/audits/{audit}/restore-record": {
             "post": {
                 "operationId": "hardwareAudit.restoreRecord",
-                "description": "Looks up the HardwareAudit row (which survives hard deletes) and\nrecreates the Hardware with the original field values.\n\nToken abilities: ANY(`hardware:read`), ALL(`hardware:write`). Required permission: ANY(`manage_hardware`).",
+                "description": "#2473: the client still sends the `created` audit id, but scope, field\nvalues, rollback trail and the locked owner all come from the FINAL\nstate resolved by HardwareRestoreResolver (deletion snapshot, or legacy\naudit-chain reconstruction), never from the creation snapshot.\n\nToken abilities: ANY(`hardware:read`), ALL(`hardware:write`). Required permission: ANY(`manage_hardware`).",
                 "summary": "Restore a fully-deleted hardware record from its 'created' audit entry",
                 "tags": [
                     "HardwareAudit"
@@ -6280,6 +6280,18 @@
                                             "properties": {
                                                 "message": {
                                                     "type": "string",
+                                                    "const": "The stored value for field 'pc_name' cannot be restored."
+                                                }
+                                            },
+                                            "required": [
+                                                "message"
+                                            ]
+                                        },
+                                        {
+                                            "type": "object",
+                                            "properties": {
+                                                "message": {
+                                                    "type": "string",
                                                     "const": "No field data found to restore."
                                                 }
                                             },
@@ -6291,7 +6303,17 @@
                                             "type": "object",
                                             "properties": {
                                                 "message": {
-                                                    "type": "string"
+                                                    "anyOf": [
+                                                        {
+                                                            "type": "string"
+                                                        },
+                                                        {
+                                                            "type": "string",
+                                                            "enum": [
+                                                                "The audit history for this hardware is incomplete or corrupted and cannot be restored."
+                                                            ]
+                                                        }
+                                                    ]
                                                 }
                                             },
                                             "required": [
