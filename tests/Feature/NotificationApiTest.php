@@ -338,6 +338,82 @@ class NotificationApiTest extends TestCase
         $this->assertEmpty(array_intersect($firstIds, $secondIds));
     }
 
+    public function test_expired_since_resync_ignores_a_stale_page_parameter(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit();
+
+        $base = now()->subDays(10)->startOfSecond();
+        $notifications = [];
+        for ($i = 0; $i < 5; $i++) {
+            $notifications[] = $this->makeNotification($user, $base->copy()->addMinutes($i), "n{$i}");
+        }
+        $newest = $notifications[4];
+
+        $response = $this->actingAs($user)->getJson(
+            '/api/notifications?since='.urlencode(now()->subDays(8)->toISOString()).'&page=3&per_page=2'
+        );
+
+        $response->assertOk()->assertJsonCount(2, 'data');
+        $response->assertJsonPath('meta.resync', true);
+        $response->assertJsonPath('meta.current_page', 1);
+        $response->assertJsonPath('meta.per_page', 2);
+        $this->assertSame($newest->id, $response->json('data.0.id'));
+
+        $this->assertResyncLinkQuery($response->json('links.first'), '1');
+        $this->assertResyncLinkQuery($response->json('links.next'), '2');
+        $this->assertResyncLinkQuery($response->json('links.last'), '3');
+
+        // A page far past the last one must still answer page 1, not empty.
+        $beyond = $this->actingAs($user)->getJson(
+            '/api/notifications?since='.urlencode(now()->subDays(8)->toISOString()).'&page=99&per_page=2'
+        );
+
+        $beyond->assertOk()->assertJsonCount(2, 'data');
+        $beyond->assertJsonPath('meta.resync', true);
+        $beyond->assertJsonPath('meta.current_page', 1);
+        $this->assertSame($newest->id, $beyond->json('data.0.id'));
+    }
+
+    public function test_swept_cursor_resync_ignores_a_stale_page_parameter(): void
+    {
+        ['user' => $user] = $this->createUserWithUnit();
+
+        $base = now()->subMinutes(10)->startOfSecond();
+        $notifications = [];
+        for ($i = 0; $i < 5; $i++) {
+            $notifications[] = $this->makeNotification($user, $base->copy()->addSeconds($i), "n{$i}");
+        }
+        $newest = $notifications[4];
+
+        $swept = $this->makeNotification($user, $base->copy()->addSeconds(10), 'swept');
+        $cursor = $swept->seq;
+        Notification::where('seq', $cursor)->delete();
+
+        $response = $this->actingAs($user)->getJson(
+            '/api/notifications?cursor='.$cursor.'&page=3&per_page=2'
+        );
+
+        $response->assertOk()->assertJsonCount(2, 'data');
+        $response->assertJsonPath('meta.resync', true);
+        $response->assertJsonPath('meta.current_page', 1);
+        $response->assertJsonPath('meta.per_page', 2);
+        $this->assertSame($newest->id, $response->json('data.0.id'));
+
+        $this->assertResyncLinkQuery($response->json('links.first'), '1');
+        $this->assertResyncLinkQuery($response->json('links.next'), '2');
+        $this->assertResyncLinkQuery($response->json('links.last'), '3');
+    }
+
+    private function assertResyncLinkQuery(?string $url, string $expectedPage): void
+    {
+        $this->assertNotNull($url);
+        parse_str((string) parse_url($url, PHP_URL_QUERY), $query);
+        $this->assertSame($expectedPage, (string) ($query['page'] ?? ''));
+        $this->assertSame('2', (string) ($query['per_page'] ?? ''));
+        $this->assertArrayNotHasKey('since', $query);
+        $this->assertArrayNotHasKey('cursor', $query);
+    }
+
     public function test_normal_since_cursor_keeps_its_own_contract(): void
     {
         ['user' => $user] = $this->createUserWithUnit();

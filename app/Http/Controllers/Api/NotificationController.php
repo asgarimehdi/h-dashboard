@@ -82,12 +82,15 @@ class NotificationController extends Controller
         if ($resync) {
             $notifications = Notification::where('user_id', $userId)
                 ->orderByDesc('created_at')
-                ->paginate($perPage)
+                // The resync contract is newest-first page 1: a stale `page`
+                // must neither select this response's page nor ride along on
+                // its links.
+                ->paginate($perPage, ['*'], 'page', 1)
                 // The cursor is what triggered the resync, so it must not ride
                 // along on the generated page links: following `next` would
                 // re-enter this branch and replay page 1 forever. Everything
                 // else (notably `per_page`) is preserved.
-                ->appends($request->except(['since', 'cursor']));
+                ->appends($request->except(['since', 'cursor', 'page']));
 
             return NotificationResource::collection($notifications)
                 ->additional(['meta' => ['resync' => true]]);
