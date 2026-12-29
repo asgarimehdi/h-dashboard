@@ -13,6 +13,7 @@ use App\Observers\HardwareAuditObserver;
 use App\Rules\PerPage;
 use App\Rules\StrictInteger;
 use App\Services\HardwareAuditScope;
+use App\Services\HardwareRestoreResolver;
 use App\Services\HardwareWriteService;
 use App\Support\ApiError;
 use App\Support\DatabaseSnapshot;
@@ -259,8 +260,10 @@ class HardwareAuditController extends Controller
     /**
      * Restore a fully-deleted hardware record from its 'created' audit entry.
      *
-     * Looks up the HardwareAudit row (which survives hard deletes) and
-     * recreates the Hardware with the original field values.
+     * #2473: the client still sends the `created` audit id, but scope, field
+     * values, rollback trail and the locked owner all come from the FINAL
+     * state resolved by HardwareRestoreResolver (deletion snapshot, or legacy
+     * audit-chain reconstruction), never from the creation snapshot.
      */
     public function restoreRecord(UnitScopedRequest $request, HardwareAudit $audit): JsonResponse
     {
@@ -280,30 +283,34 @@ class HardwareAuditController extends Controller
             return response()->json(['message' => 'No change data in audit to restore from.'], 422);
         }
 
+        $resolution = app(HardwareRestoreResolver::class)->resolve($audit);
         $user = $request->user();
-        $this->assertAccessibleFromAudit($request, $audit);
 
-        // Build restore data from the 'new' values of the 'created' audit
-        $restoreData = [];
-        foreach ($audit->changes as $change) {
-            if (! isset($change['field'], $change['new'])) {
-                continue;
-            }
-            $restoreData[$change['field']] = $this->parseValueForRestore(
-                $change['new'],
-                $change['field']
-            );
-            if (! HardwareAuditChange::valueFitsField($change['field'], $restoreData[$change['field']])) {
-                return response()->json([
-                    'message' => "The stored value for field '{$change['field']}' cannot be restored.",
-                ], 422);
-            }
+        // Scope FIRST, deny by default: final owner n_code → person's CURRENT
+        // unit. This keeps the out-of-scope answer 403 even for stale,
+        // permanently deleted, or corrupt chains.
+        $this->assertAccessibleFromAudit($request, $audit, $resolution);
+
+        if ($resolution['status'] !== HardwareRestoreResolver::STATUS_OK) {
+            return response()->json([
+                'message' => $resolution['message'] ?? HardwareRestoreResolver::CORRUPT_MESSAGE,
+            ], 422);
         }
+
+        /** @var array<string, mixed> $restoreData */
+        $restoreData = $resolution['fields'];
 
         if (empty($restoreData)) {
             return response()->json(['message' => 'No field data found to restore.'], 422);
         }
 
+        if (! array_key_exists('pc_name', $restoreData) || $restoreData['pc_name'] === null || $restoreData['pc_name'] === '') {
+            return response()->json([
+                'message' => "The stored value for field 'pc_name' cannot be restored.",
+            ], 422);
+        }
+
+        $restoreData['n_code'] = (string) $resolution['n_code'];
         $restoreData['id'] = $audit->hardware_id;
 
         // #888: `id` is not in Hardware::$fillable, so Hardware::create() dropped
@@ -318,8 +325,12 @@ class HardwareAuditController extends Controller
         // the primary key itself serialises two concurrent restores — the loser
         // fails with a unique violation that we map to the existing 422 below.
         $rollbackChanges = array_map(
-            fn ($change) => ['field' => $change['field'], 'old' => 'حذف شده', 'new' => $change['new'] ?? '—'],
-            $audit->changes
+            fn (array $change) => [
+                'field' => $change['field'],
+                'old' => 'حذف شده',
+                'new' => $change['new'],
+            ],
+            $resolution['changes']
         );
 
         try {
@@ -327,10 +338,10 @@ class HardwareAuditController extends Controller
                 // #2274: lock the referenced person before inserting so a
                 // concurrent PersonService::delete() either commits first
                 // (this fails) or sees the restored hardware and refuses.
-                $nCode = $restoreData['n_code'] ?? null;
-                if ($nCode !== null) {
-                    app(HardwareWriteService::class)->lockAccessiblePerson((string) $nCode, $request->accessibleIds());
-                }
+                app(HardwareWriteService::class)->lockAccessiblePerson(
+                    (string) $restoreData['n_code'],
+                    $request->accessibleIds()
+                );
 
                 $hardware = new Hardware;
                 $hardware->forceFill($restoreData)->save();
@@ -611,13 +622,19 @@ class HardwareAuditController extends Controller
      *
      * Scope resolution itself lives in App\Services\HardwareAuditScope, the
      * single implementation shared with the Livewire hardware trail.
-     * For a live hardware row we read its n_code directly; for a hard-deleted
-     * row (the common case for restoreRecord) we fall back to the n_code stored
-     * in the audit snapshot so the org-scope check is never skipped.
+     * #2473: when the restore resolution is supplied, scope comes from the
+     * FINAL owner n_code resolved from the deletion snapshot / legacy chain,
+     * looked up against the person's CURRENT unit.
+     *
+     * @param  array{status: string, message: ?string, fields: array<string, mixed>, changes: list<array{field: string, old: string, new: string}>, n_code: ?string, latest_created_id: int}|null  $resolution
      */
-    private function assertAccessibleFromAudit(UnitScopedRequest $request, HardwareAudit $audit): void
+    private function assertAccessibleFromAudit(UnitScopedRequest $request, HardwareAudit $audit, ?array $resolution = null): void
     {
-        $unitId = app(HardwareAuditScope::class)->unitIdForAudit($audit);
+        $scope = app(HardwareAuditScope::class);
+
+        $unitId = $resolution === null
+            ? $scope->unitIdForAudit($audit)
+            : $scope->unitIdForFinalNCode($resolution['n_code']);
 
         // Deny by default when scope cannot be proven — prevents IDOR when
         // audit data is missing n_code (legacy/corrupted/manual inserts).

@@ -91,7 +91,15 @@ class HardwareAuditObserver
         }
 
         $hardwareId = $hardware->id;
-        $this->recordAudit($hardware, 'deleted', null, $this->detectSource(), $hardwareId);
+        // #2473: the deletion row is the final-state snapshot restore and
+        // trash resolve from (final value in `old`, DELETED_VALUE in `new`).
+        $this->recordAudit(
+            $hardware,
+            'deleted',
+            HardwareAuditChange::deletionSnapshot($hardware),
+            $this->detectSource(),
+            $hardwareId
+        );
     }
 
     /**
@@ -103,7 +111,14 @@ class HardwareAuditObserver
             return;
         }
 
-        $this->recordAudit($hardware, 'force_deleted', null, $this->detectSource());
+        // #2473: keep the final snapshot for history completeness; the
+        // resolver rejects restore (422) and hides it from the trash.
+        $this->recordAudit(
+            $hardware,
+            'force_deleted',
+            HardwareAuditChange::deletionSnapshot($hardware),
+            $this->detectSource()
+        );
     }
 
     /**

@@ -1182,4 +1182,51 @@ class HardwareTrashModalLivewireTest extends TestCase
         $component->call('loadDeletedHardware')
             ->assertSet('trashTotal', 1);
     }
+
+    /**
+     * #2473: a transferred + edited deleted device belongs to the FINAL owner's
+     * unit, is listed with FINAL values, and restores those final values.
+     */
+    public function test_transferred_deleted_hardware_is_visible_and_restorable_only_in_final_unit(): void
+    {
+        $u1 = $this->createUserWithUnit(['manage_hardware']);
+        $u2 = $this->createUserWithUnit(['manage_hardware']);
+
+        $hw = $this->createHardwareForUser($u1['user'], $u1['unit'], [
+            'pc_name' => 'PC-Trash-Original',
+            'cpu' => 'Old CPU',
+        ]);
+        $originalId = $hw->id;
+        $hw->update(['pc_name' => 'PC-Trash-Final', 'cpu' => 'Final CPU']);
+        $hw->update(['n_code' => $u2['user']->n_code]);
+        $hw->delete();
+
+        Session::put('current_unit_id', $u1['unit']->id);
+        $this->actingAs($u1['user']);
+        Livewire::test('hardware.index')
+            ->call('loadDeletedHardware')
+            ->assertSet('trashRows', [])
+            ->assertDontSee('PC-Trash-Final');
+
+        Session::put('current_unit_id', $u2['unit']->id);
+        $this->actingAs($u2['user']);
+        $component = Livewire::test('hardware.index')
+            ->call('loadDeletedHardware')
+            ->assertSee('PC-Trash-Final')
+            ->assertDontSee('PC-Trash-Original');
+
+        $rows = $component->get('trashRows');
+        $this->assertCount(1, $rows);
+        $changes = collect($rows[0]['changes'])->keyBy('field');
+        $this->assertSame('PC-Trash-Final', $changes['pc_name']['new']);
+        $this->assertSame($u2['user']->n_code, $changes['n_code']['new']);
+        $this->assertSame('Final CPU', $changes['cpu']['new']);
+
+        $component->call('restoreRecord', $rows[0]['id']);
+
+        $restored = Hardware::findOrFail($originalId);
+        $this->assertSame('PC-Trash-Final', $restored->pc_name);
+        $this->assertSame('Final CPU', $restored->cpu);
+        $this->assertSame($u2['user']->n_code, $restored->n_code);
+    }
 }
