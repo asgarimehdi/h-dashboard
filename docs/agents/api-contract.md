@@ -71,8 +71,9 @@ the same PR that changes an endpoint.
     1–100 (audits 1–50) bounds;
   - query parameter types, defaults, enums and bounds the controller/rules
     apply but Scramble infers loosely (`sort_by`/`sort_dir`, audit filters,
-    todo month/year/date, `initial_limit`, GIS zoom, Zabbix `duration`,
-    notifications `cursor`, GIS `bbox` format description), request date
+    todo month/year/date, `initial_limit`, GIS zoom, Zabbix `duration` —
+    bounds/default pinned with a prose allowlist rather than a DB-dependent
+    enum, #2471 — notifications `cursor`, GIS `bbox` format description), request date
     fields' `format: date`, and route path-parameter constraints (numeric
     pattern, 10-char `n_code`, UUID notification ids);
   - response header families: `Cache-Control` on every response, `X-Request-Id`
