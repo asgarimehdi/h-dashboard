@@ -9,6 +9,7 @@ use App\Models\User;
 use App\Observers\HardwareAuditObserver;
 use App\Services\CacheInvalidationServiceInterface;
 use App\Services\HardwareAuditScope;
+use App\Services\HardwareRestoreResolver;
 use App\Services\HardwareWriteService;
 use App\Support\HardwareAuditChange;
 use App\Support\ScopeCacheKey;
@@ -466,6 +467,10 @@ trait HardwareIndexHelpers
                 // scope resolves through live `persons.u_id`, so the index
                 // must not outlive it.
                 'hierarchy' => $cache->getVersion('unit_hierarchy'),
+                // #2473: the index now lists only the newest `created` audit
+                // per record, scoped by the resolved FINAL owner. Bumping this
+                // dimension retires indexes cached under the old algorithm.
+                'restore_resolver' => 1,
             ],
         );
 
@@ -534,17 +539,39 @@ trait HardwareIndexHelpers
                 ->whereKey($pageIds->all())
                 ->get(['id', 'hardware_id', 'changes', 'created_at']);
 
-            $unitIds = app(HardwareAuditScope::class)->unitIdsForAudits($chunk);
+            // #2473: resolve the FINAL state once per chunk. Only the newest
+            // `created` audit of a record is listed, `force_deleted` (and
+            // stale/corrupt chains) are excluded, and scope comes from the
+            // final owner n_code — the same resolver the API restore uses.
+            $resolutions = app(HardwareRestoreResolver::class)->resolveMany($chunk);
 
-            $chunk
-                ->filter(function (HardwareAudit $audit) use ($unitIds, $accessibleIds) {
-                    $unitId = $unitIds[$audit->id] ?? null;
+            /** @var Collection<int, HardwareAudit> $eligible */
+            $eligible = $chunk->filter(function (HardwareAudit $audit) use ($resolutions): bool {
+                $resolution = $resolutions[$audit->id] ?? null;
 
-                    return $unitId !== null && in_array($unitId, $accessibleIds, true);
-                })
-                ->each(function (HardwareAudit $audit) use ($allowed) {
-                    $allowed->push($audit);
-                });
+                return $resolution !== null
+                    && $resolution['status'] === HardwareRestoreResolver::STATUS_OK
+                    && $resolution['latest_created_id'] === (int) $audit->id;
+            });
+
+            if ($eligible->isNotEmpty()) {
+                $nCodes = [];
+                foreach ($eligible as $audit) {
+                    $nCodes[$audit->id] = $resolutions[$audit->id]['n_code'];
+                }
+
+                $unitIds = app(HardwareAuditScope::class)->unitIdsForResolvedNCodes($nCodes);
+
+                $eligible
+                    ->filter(function (HardwareAudit $audit) use ($unitIds, $accessibleIds) {
+                        $unitId = $unitIds[$audit->id] ?? null;
+
+                        return $unitId !== null && in_array($unitId, $accessibleIds, true);
+                    })
+                    ->each(function (HardwareAudit $audit) use ($allowed) {
+                        $allowed->push($audit);
+                    });
+            }
         } while ($pageIds->count() === 500);
 
         if ($allowed->isEmpty()) {
@@ -637,6 +664,11 @@ trait HardwareIndexHelpers
             ->get(['id', 'hardware_id', 'user_id', 'changes', 'created_at'])
             ->keyBy('id');
 
+        // #2473: the modal displays the FINAL values (same resolver as the
+        // restored row), not the creation snapshot, so the final unit sees
+        // the state it is about to restore.
+        $resolutions = app(HardwareRestoreResolver::class)->resolveMany($audits->values());
+
         $rows = [];
 
         foreach ($entries as $entry) {
@@ -656,11 +688,12 @@ trait HardwareIndexHelpers
             // non-nullable, so the nullsafe spelling is reported as
             // unnecessary even though a `user_id = null` row is real.
             $user = $audit->getRelation('user');
+            $resolution = $resolutions[$audit->id] ?? null;
 
             $rows[] = [
                 'id' => $entry['id'],
                 'hardware_id' => $entry['hardware_id'],
-                'changes' => $audit->changes,
+                'changes' => $resolution['changes'] ?? $audit->changes,
                 'created_at' => Carbon::parse($entry['created_at']),
                 'deleted_at' => $entry['deleted_at'] === null ? null : Carbon::parse($entry['deleted_at']),
                 'user_n_code' => $user instanceof User ? $user->n_code : null,
@@ -750,28 +783,31 @@ trait HardwareIndexHelpers
             return;
         }
 
-        // Build restore data from audit changes
+        // #2473: rebuild the row from the resolved FINAL state (deletion
+        // snapshot or legacy audit chain), never from the creation snapshot.
+        $resolution = app(HardwareRestoreResolver::class)->resolve($audit);
+
+        if ($resolution['status'] !== HardwareRestoreResolver::STATUS_OK) {
+            $this->error('این سخت‌افزار قابل بازگردانی نیست.', position: 'toast-bottom');
+
+            return;
+        }
+
+        // Build restore data from the resolved final field values.
         $allowed = (new Hardware)->getFillable();
         $restoreData = [];
         $pcName = $audit->hardware_id;
-        $nCode = null;
-        foreach ($audit->changes as $change) {
-            if (! isset($change['field'], $change['new'])) {
-                continue;
-            }
-
+        $nCode = $resolution['n_code'];
+        foreach ($resolution['fields'] as $field => $value) {
             // Keys outside the allowlist would be dropped silently by mass
             // assignment anyway — skip them explicitly instead of pretending.
-            if (! in_array($change['field'], $allowed, true)) {
+            if (! in_array($field, $allowed, true)) {
                 continue;
             }
 
-            $restoreData[$change['field']] = $this->restoreAuditValue($change['new'], $change['field']);
-            if ($change['field'] === 'pc_name') {
-                $pcName = $change['new'];
-            }
-            if ($change['field'] === 'n_code') {
-                $nCode = $change['new'];
+            $restoreData[$field] = $value;
+            if ($field === 'pc_name') {
+                $pcName = HardwareAuditChange::formatValueForDisplay($value);
             }
         }
 
@@ -798,8 +834,8 @@ trait HardwareIndexHelpers
         // primary key serialises two concurrent restores — the loser fails with
         // a unique violation that is mapped to the existing "still exists" toast.
         $rollbackChanges = array_map(
-            fn ($c) => ['field' => $c['field'], 'old' => 'حذف شده', 'new' => $c['new'] ?? '—'],
-            $audit->changes
+            fn (array $c) => ['field' => $c['field'], 'old' => 'حذف شده', 'new' => $c['new']],
+            $resolution['changes']
         );
         $accessibleIds = $this->accessibleUnitIds();
 

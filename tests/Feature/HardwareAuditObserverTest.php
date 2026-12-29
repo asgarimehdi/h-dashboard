@@ -218,6 +218,24 @@ class HardwareAuditObserverTest extends TestCase
         ]);
     }
 
+    public function test_deleting_records_final_state_snapshot_in_deleted_audit(): void
+    {
+        $this->hardware->update(['pc_name' => 'OBS-FINAL-PC']);
+        $hwId = $this->hardware->id;
+        $this->hardware->delete();
+
+        $audit = HardwareAudit::where('hardware_id', $hwId)
+            ->where('action', 'deleted')
+            ->firstOrFail();
+
+        $this->assertTrue(array_is_list($audit->changes));
+        $byField = collect($audit->changes)->keyBy('field');
+        $this->assertSame('OBS-FINAL-PC', $byField['pc_name']['old']);
+        $this->assertSame(HardwareAuditChange::DELETED_VALUE, $byField['pc_name']['new']);
+        $this->assertSame($this->hardware->n_code, $byField['n_code']['old']);
+        $this->assertSame(HardwareAuditChange::DELETED_VALUE, $byField['n_code']['new']);
+    }
+
     public function test_deleting_listener_abort_writes_no_deleted_audit(): void
     {
         // Mechanism A (issue #1345): a `deleting` listener returning false
@@ -271,6 +289,13 @@ class HardwareAuditObserverTest extends TestCase
             'hardware_id' => $this->hardware->id,
             'action' => 'force_deleted',
         ]);
+
+        $audit = HardwareAudit::where('hardware_id', $this->hardware->id)
+            ->where('action', 'force_deleted')
+            ->firstOrFail();
+        $byField = collect($audit->changes)->keyBy('field');
+        $this->assertSame('OBS-PC', $byField['pc_name']['old']);
+        $this->assertSame(HardwareAuditChange::DELETED_VALUE, $byField['pc_name']['new']);
     }
 
     public function test_record_bulk_audit_uses_bulk_source(): void
