@@ -140,7 +140,7 @@ class ApiRouteAuthorizationTest extends TestCase
         'PUT|PATCH api/tickets/{ticket}/comments/{comment}' => [null, ['abilities:tickets:write'], ['role_or_permission:create_ticket|manage_unit_tickets']],
         'GET api/tickets/{ticket}/comments' => [null, ['ability:tickets:read'], ['role_or_permission:view_assigned_tickets|view_all_tickets']],
         'POST api/tickets/{ticket}/comments' => [null, ['abilities:tickets:write'], ['permission:create_ticket']],
-        'POST api/tickets/{ticket}/complete' => [null, ['abilities:tickets:write'], ['permission:manage_unit_tickets']],
+        'POST api/tickets/{ticket}/complete' => [null, ['abilities:tickets:write'], ['role_or_permission:create_ticket|manage_unit_tickets']],
         'POST api/tickets/{ticket}/forward' => [null, ['abilities:tickets:write'], ['permission:manage_unit_tickets']],
         'POST api/tickets/{ticket}/reject' => [null, ['abilities:tickets:write'], ['permission:manage_unit_tickets']],
         'DELETE api/tickets/{ticket}' => [null, ['abilities:tickets:write'], ['permission:manage_unit_tickets']],

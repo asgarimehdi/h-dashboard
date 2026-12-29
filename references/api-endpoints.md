@@ -293,6 +293,11 @@ Web pages: `/hr-dashboard` + `/hr/org-chart` (permission `view_hr_dashboard`).
 
 **Item-ID allowlist (#1621):** both endpoints accept only item IDs present on an **active** `zabbix_devices` row (`ZabbixDevice::registeredItemIds()` — the union of the five id columns). The check runs inside validation, before any cache key is built or the upstream is called, so an unregistered ID never mints a cache entry. An empty registry is fail-closed (`Rule::in([])` rejects everything). Malformed input stays 422 with the same per-field keys; the 503 upstream contract is status 503 with `{"message": "Service temporarily unavailable"}` (the body key was normalized from `error` in T2/#2211).
 
+**Duration allowlist and canonical cache (#2471):**
+
+- `/api/zabbix/traffic` accepts `duration` only from the seven widget presets (`1800`, `3600`, `7200`, `14400`, `21600`, `43200`, `86400`) union the `initial_duration` values of **active** devices within 60–86400; any other value (including the `+3600` string alias) is 422 before any cache or upstream access. Absent/null still defaults to 3600. `initial_duration` outside 60–86400 remains 422 (out of scope).
+- `/api/zabbix/multi-latest` uses one canonical cache key over the whole sorted, deduped active registry (`multi_latest_all_<sha1>`), fetches that full set in one batched `item.get`, and returns only the requested deduped subset (`id => float|null`, no unrequested items). A registry save/delete changes the key; upstream failures stay 503 and uncached; the 240s fresh / 300s stale window is unchanged.
+
 **Typed transport (issue #741):** controllers depend on the `App\Services\Zabbix\ZabbixClient` interface, not on `ZabbixService` directly.
 
 - `ZabbixResult` is a final value object: `success($data)` / `fail($failure, $message)`, read via `isOk()`, `failed()`, `data()`, `failure()`, `message()`. Failure kinds are `timeout`, `connection`, `invalid_response`, `error`.

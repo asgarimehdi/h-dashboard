@@ -6,6 +6,7 @@ use App\Models\Attachment;
 use App\Models\Ticket;
 use App\Models\Todo;
 use App\Models\Unit;
+use App\Models\User;
 use App\Rules\TicketTargetUnit;
 use App\Services\AccessService;
 use App\Services\TicketTransitionFailure;
@@ -163,6 +164,24 @@ trait TicketsInboxFlow
     private function authorizeMutation(): void
     {
         $this->authorize('manage_unit_tickets');
+    }
+
+    /**
+     * #2467: completing a ticket is assignee-only in the transition service, and
+     * the assigned expert holds `create_ticket` (not `manage_unit_tickets`).
+     * Gate completion on either permission; forward/reject stay on
+     * `authorizeMutation()`.
+     */
+    private function authorizeCompletion(): void
+    {
+        $user = Auth::user();
+
+        if ($user instanceof User
+            && $user->canAny(['create_ticket', 'manage_unit_tickets'])) {
+            return;
+        }
+
+        $this->authorize('create_ticket');
     }
 
     /**
@@ -531,9 +550,16 @@ trait TicketsInboxFlow
 
     public function submitAction($id = null): void
     {
-        // Issue #818: same gate as forward() — this path could complete a ticket
-        // or move it to any unit in the system under view_assigned_tickets alone.
-        $this->authorizeMutation();
+        // #2467: decide the branch before authorizing — a forward keeps the
+        // manage_unit_tickets gate, while completing accepts create_ticket too
+        // (the service remains assignee-only, scope-checked and accepted-only).
+        $actionType = $this->targetUnitId ? 'forwarded' : 'completed';
+
+        if ($actionType === 'forwarded') {
+            $this->authorizeMutation();
+        } else {
+            $this->authorizeCompletion();
+        }
 
         $accessibleIds = app(AccessService::class)->accessibleUnitIds();
 
@@ -560,8 +586,6 @@ trait TicketsInboxFlow
 
             return;
         }
-
-        $actionType = $this->targetUnitId ? 'forwarded' : 'completed';
 
         $this->validate([
             // Issue #818: this rule did not exist here — only completionNote and

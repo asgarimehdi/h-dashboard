@@ -2041,7 +2041,7 @@
         "/gis/stats": {
             "get": {
                 "operationId": "gis.stats",
-                "description": "Token ability: ANY(`gis:read`). Required permission: ANY(`map`, `bw`).",
+                "description": "Permission-gated (#2469): `hardware` requires `manage_hardware` and\n`open_tickets` requires `view_assigned_tickets` or `view_all_tickets`.\nCallers without the permission receive `null` for that field (not a 403),\nand `units` stays available to every `map|bw` holder.\n\nToken ability: ANY(`gis:read`). Required permission: ANY(`map`, `bw`).",
                 "summary": "Get summary stats for current viewport.\nQuery params: bbox",
                 "tags": [
                     "Gis"
@@ -2072,11 +2072,17 @@
                                             "minimum": 0
                                         },
                                         "hardware": {
-                                            "type": "integer",
+                                            "type": [
+                                                "integer",
+                                                "null"
+                                            ],
                                             "minimum": 0
                                         },
                                         "open_tickets": {
-                                            "type": "integer",
+                                            "type": [
+                                                "integer",
+                                                "null"
+                                            ],
                                             "minimum": 0
                                         }
                                     },
@@ -12092,7 +12098,7 @@
         "/tickets/{ticket}/complete": {
             "post": {
                 "operationId": "ticket.complete",
-                "description": "Token ability: ALL(`tickets:write`). Required permission: ANY(`manage_unit_tickets`).",
+                "description": "Token ability: ALL(`tickets:write`). Required permission: ANY(`create_ticket`, `manage_unit_tickets`).",
                 "tags": [
                     "Ticket"
                 ],
@@ -12219,6 +12225,7 @@
                 "x-required-permissions": [
                     {
                         "any": [
+                            "create_ticket",
                             "manage_unit_tickets"
                         ]
                     }
@@ -15552,6 +15559,7 @@
                     {
                         "name": "duration",
                         "in": "query",
+                        "description": "Traffic window in seconds. Allowed values are the widget presets (1800, 3600, 7200, 14400, 21600, 43200, 86400) plus any active device's configured `initial_duration` within 60-86400. Defaults to 3600.",
                         "schema": {
                             "type": [
                                 "integer",

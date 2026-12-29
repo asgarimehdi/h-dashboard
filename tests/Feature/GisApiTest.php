@@ -9,6 +9,7 @@ use App\Models\Hardware;
 use App\Models\Person;
 use App\Models\Ticket;
 use App\Models\Unit;
+use App\Models\User;
 use Database\Seeders\PermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
@@ -98,6 +99,42 @@ class GisApiTest extends TestCase
     private function createBBoxUser(): array
     {
         return $this->createBBoxUserWith(['map']);
+    }
+
+    /**
+     * Create a second user whose unit scope is identical to the first user's.
+     *
+     * @param  array<int, string>  $permissions
+     */
+    private function createSameUnitUser(Unit $unit, array $permissions): User
+    {
+        $person = Person::factory()->create(['u_id' => $unit->id]);
+        $user = User::factory()->create(['n_code' => $person->n_code]);
+        $user->givePermissionTo($permissions);
+        $user->units()->attach($unit->id, ['role' => 'staff', 'is_primary' => true]);
+        Session::put('current_unit_id', $unit->id);
+
+        return $user;
+    }
+
+    private function seedStatsData(Unit $unit, User $user): void
+    {
+        $person = Person::where('u_id', $unit->id)->firstOrFail();
+
+        Hardware::create([
+            'n_code' => $person->n_code,
+            'pc_name' => 'PC-STATS-001',
+            'type' => 'laptop',
+        ]);
+        Ticket::create([
+            'ticket_code' => 'TKT-STATS-001',
+            'user_id' => $user->id,
+            'unit_id' => $unit->id,
+            'subject' => 'Stats ticket',
+            'content' => 'Stats ticket',
+            'priority' => 'normal',
+            'status' => 'created',
+        ]);
     }
 
     /** @test */
@@ -859,7 +896,7 @@ class GisApiTest extends TestCase
     /** @test */
     public function test_gis_stats_returns_counts(): void
     {
-        ['user' => $user, 'unit' => $unit] = $this->createBBoxUser();
+        ['user' => $user, 'unit' => $unit] = $this->createBBoxUserWith(['map', 'manage_hardware', 'view_all_tickets']);
         $this->createChildUnit($unit, 'Child Unit', 36.67, 48.48);
         $person = Person::where('u_id', $unit->id)->first();
 
@@ -906,6 +943,144 @@ class GisApiTest extends TestCase
         $this->assertEquals(2, $response->json('units'));
         $this->assertEquals(1, $response->json('hardware'));
         $this->assertEquals(1, $response->json('open_tickets')); // #1728: only open (not completed/rejected)
+    }
+
+    /**
+     * #2469: a tight bbox around one named unit must not turn the aggregate
+     * into a per-unit hardware/ticket count for a map-only token.
+     *
+     * @test
+     */
+    public function test_gis_stats_pinpoint_bbox_suppresses_data_counts_for_map_only_user(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createBBoxUserWith(['map']);
+        $this->seedStatsData($unit, $user);
+        $token = $this->createApiToken($user, ['gis:read']);
+
+        $response = $this->apiGet('/api/gis/stats?bbox=48.4716,36.6693,48.4717,36.6694', $token);
+
+        $response->assertOk();
+        $payload = $response->json();
+        $this->assertSame(1, $payload['units']);
+        $this->assertArrayHasKey('hardware', $payload);
+        $this->assertNull($payload['hardware']);
+        $this->assertArrayHasKey('open_tickets', $payload);
+        $this->assertNull($payload['open_tickets']);
+    }
+
+    /**
+     * #2469: same pinpoint viewport, `bw`-only token — `units` remains, counts null.
+     *
+     * @test
+     */
+    public function test_gis_stats_pinpoint_bbox_suppresses_data_counts_for_bw_only_user(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createBBoxUserWith(['bw']);
+        $this->seedStatsData($unit, $user);
+        $token = $this->createApiToken($user, ['gis:read']);
+
+        $response = $this->apiGet('/api/gis/stats?bbox=48.4716,36.6693,48.4717,36.6694', $token);
+
+        $response->assertOk();
+        $payload = $response->json();
+        $this->assertSame(1, $payload['units']);
+        $this->assertArrayHasKey('hardware', $payload);
+        $this->assertNull($payload['hardware']);
+        $this->assertArrayHasKey('open_tickets', $payload);
+        $this->assertNull($payload['open_tickets']);
+    }
+
+    /** @test */
+    public function test_gis_stats_manage_hardware_only_sees_hardware_count(): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createBBoxUserWith(['map', 'manage_hardware']);
+        $this->seedStatsData($unit, $user);
+        $token = $this->createApiToken($user, ['gis:read']);
+
+        $response = $this->apiGet('/api/gis/stats?bbox=48,36,49,37', $token);
+
+        $response->assertOk();
+        $payload = $response->json();
+        $this->assertSame(1, $payload['units']);
+        $this->assertSame(1, $payload['hardware']);
+        $this->assertArrayHasKey('open_tickets', $payload);
+        $this->assertNull($payload['open_tickets']);
+    }
+
+    /** @test */
+    #[DataProvider('ticketPermissionProvider')]
+    public function test_gis_stats_ticket_permission_only_sees_open_ticket_count(string $permission): void
+    {
+        ['user' => $user, 'unit' => $unit] = $this->createBBoxUserWith(['map', $permission]);
+        $this->seedStatsData($unit, $user);
+        $token = $this->createApiToken($user, ['gis:read']);
+
+        $response = $this->apiGet('/api/gis/stats?bbox=48,36,49,37', $token);
+
+        $response->assertOk();
+        $payload = $response->json();
+        $this->assertSame(1, $payload['units']);
+        $this->assertArrayHasKey('hardware', $payload);
+        $this->assertNull($payload['hardware']);
+        $this->assertSame(1, $payload['open_tickets']);
+    }
+
+    /**
+     * @return array<string, array{0: string}>
+     */
+    public static function ticketPermissionProvider(): array
+    {
+        return [
+            'view_assigned_tickets' => ['view_assigned_tickets'],
+            'view_all_tickets' => ['view_all_tickets'],
+        ];
+    }
+
+    /**
+     * #2469: the cache entry is shared by scope+bbox, so permission filtering
+     * must happen after Cache::remember in both request orders.
+     *
+     * @test
+     */
+    #[DataProvider('cacheOrderProvider')]
+    public function test_gis_stats_cache_does_not_leak_counts_between_permission_levels(bool $authorizedFirst): void
+    {
+        ['user' => $authorized, 'unit' => $unit] = $this->createBBoxUserWith(['map', 'manage_hardware', 'view_all_tickets']);
+        $restricted = $this->createSameUnitUser($unit, ['map']);
+        $this->seedStatsData($unit, $authorized);
+
+        $authorizedToken = $this->createApiToken($authorized, ['gis:read']);
+        $restrictedToken = $this->createApiToken($restricted, ['gis:read']);
+        $url = '/api/gis/stats?bbox=48.4716,36.6693,48.4717,36.6694';
+
+        $first = $this->apiGet($url, $authorizedFirst ? $authorizedToken : $restrictedToken);
+        $second = $this->apiGet($url, $authorizedFirst ? $restrictedToken : $authorizedToken);
+        $authorizedResponse = $authorizedFirst ? $first : $second;
+        $restrictedResponse = $authorizedFirst ? $second : $first;
+
+        $authorizedResponse->assertOk();
+        $this->assertSame(1, $authorizedResponse->json('units'));
+        $this->assertSame(1, $authorizedResponse->json('hardware'));
+        $this->assertSame(1, $authorizedResponse->json('open_tickets'));
+
+        $restrictedResponse->assertOk();
+        $restrictedPayload = $restrictedResponse->json();
+        $this->assertSame(1, $restrictedPayload['units']);
+        $this->assertArrayHasKey('hardware', $restrictedPayload);
+        $this->assertNull($restrictedPayload['hardware']);
+        $this->assertArrayHasKey('open_tickets', $restrictedPayload);
+        $this->assertNull($restrictedPayload['open_tickets']);
+    }
+
+    /**
+     * @return array<string, array{0: bool}>
+     */
+    public static function cacheOrderProvider(): array
+    {
+        return [
+            'authorized then map-only' => [true],
+            'map-only then authorized' => [false],
+        ];
     }
 
     /** @test */
