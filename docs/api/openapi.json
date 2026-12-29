@@ -12076,7 +12076,7 @@
         "/tickets/{ticket}/complete": {
             "post": {
                 "operationId": "ticket.complete",
-                "description": "Token ability: ALL(`tickets:write`). Required permission: ANY(`manage_unit_tickets`).",
+                "description": "Token ability: ALL(`tickets:write`). Required permission: ANY(`create_ticket`, `manage_unit_tickets`).",
                 "tags": [
                     "Ticket"
                 ],
@@ -12203,6 +12203,7 @@
                 "x-required-permissions": [
                     {
                         "any": [
+                            "create_ticket",
                             "manage_unit_tickets"
                         ]
                     }

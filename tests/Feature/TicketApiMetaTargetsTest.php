@@ -13,7 +13,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Session;
 use Illuminate\Testing\TestResponse;
-use Spatie\Permission\PermissionRegistrar;
+use Spatie\Permission\Models\Role;
 use Tests\Support\Concerns\InteractsWithApiTokens;
 use Tests\Support\Concerns\InteractsWithTestSetup;
 use Tests\TestCase;
@@ -72,7 +72,10 @@ class TicketApiMetaTargetsTest extends TestCase
         return [$user, $unit, $token];
     }
 
-    private function userInUnit(Unit $unit, string $firstName = 'Ali', string $lastName = 'Rezaei'): User
+    /**
+     * @param  list<string>  $permissions
+     */
+    private function userInUnit(Unit $unit, string $firstName = 'Ali', string $lastName = 'Rezaei', array $permissions = ['view_assigned_tickets', 'create_ticket']): User
     {
         $nCode = (string) fake()->unique()->numerify('##########');
         Person::create([
@@ -85,6 +88,11 @@ class TicketApiMetaTargetsTest extends TestCase
         ]);
 
         $user = User::factory()->create(['n_code' => $nCode]);
+
+        if ($permissions !== []) {
+            $user->givePermissionTo($permissions);
+        }
+
         $user->units()->attach($unit->id, ['role' => 'staff', 'is_primary' => true]);
 
         return $user;
@@ -254,6 +262,68 @@ class TicketApiMetaTargetsTest extends TestCase
         $this->assertSame('Sara Ahmadi', $sara['name']);
     }
 
+    public function test_assignees_and_assign_exclude_user_role_and_view_only_custom_role(): void
+    {
+        $this->seed(RoleSeeder::class);
+
+        $unit = Unit::factory()->create(['name' => 'Role predicate unit']);
+        $manager = $this->ticketManager([$unit], $unit);
+        $ticket = $this->createTicketInUnit($manager, $unit, 'T-2467-ROLES');
+
+        $userRoleMember = $this->userInUnit($unit, 'User', 'Role', []);
+        $userRoleMember->assignRole('user');
+
+        Role::create(['name' => 'ticket_viewer', 'guard_name' => 'web'])
+            ->syncPermissions(['view_assigned_tickets']);
+        $viewOnly = $this->userInUnit($unit, 'View', 'Only', []);
+        $viewOnly->assignRole('ticket_viewer');
+
+        $eligible = $this->userInUnit($unit, 'Eligible', 'Expert');
+
+        $token = $this->createApiToken($manager, ['tickets:write']);
+        $this->assertSame([$eligible->id], $this->assigneeIds($ticket, $token));
+
+        foreach ([$userRoleMember, $viewOnly] as $ineligible) {
+            $this->assignTicket($ticket, $manager, $ineligible)
+                ->assertForbidden()
+                ->assertJson(['message' => 'Assignee is not in an accessible unit.']);
+        }
+
+        $this->assertNull($ticket->fresh()->current_assignee_id);
+    }
+
+    public function test_assignees_and_assign_accept_permissions_granted_through_a_role(): void
+    {
+        $this->seed(RoleSeeder::class);
+
+        $unit = Unit::factory()->create(['name' => 'Role grant unit']);
+        $manager = $this->ticketManager([$unit], $unit);
+        $ticket = $this->createTicketInUnit($manager, $unit, 'T-2467-ROLE-GRANT');
+
+        $roleExpert = $this->userInUnit($unit, 'Role', 'Expert', []);
+        $roleExpert->assignRole('expert');
+
+        $this->assertCount(0, $roleExpert->permissions()->get());
+        $this->assertTrue($roleExpert->hasPermissionTo('create_ticket'));
+        $this->assertTrue($roleExpert->hasPermissionTo('view_assigned_tickets'));
+
+        $managerToken = $this->createApiToken($manager, ['tickets:write']);
+        $this->assertContains($roleExpert->id, $this->assigneeIds($ticket, $managerToken));
+        $this->assignTicket($ticket, $manager, $roleExpert)
+            ->assertOk()
+            ->assertJson(['data' => ['current_assignee_id' => $roleExpert->id]]);
+
+        $expertToken = $this->createApiToken($roleExpert, $roleExpert->getApiTokenAbilities());
+        $this->apiPost("/api/tickets/{$ticket->id}/accept", [], $expertToken)
+            ->assertOk()
+            ->assertJsonPath('data.status', 'accepted');
+        $this->apiPost("/api/tickets/{$ticket->id}/complete", [], $expertToken)
+            ->assertOk()
+            ->assertJsonPath('data.status', 'completed');
+
+        $this->assertSame('completed', $ticket->fresh()->status);
+    }
+
     /**
      * #2240 owner decision, option A: the assign predicate is the conjunction
      * of "one membership is in the caller's scope" AND "one membership lets
@@ -302,9 +372,6 @@ class TicketApiMetaTargetsTest extends TestCase
         $this->assertContains($memberOfParent->id, $this->assigneeIds($ticket, $token));
 
         $this->assignTicket($ticket, $manager, $memberOfParent)->assertOk();
-
-        $memberOfParent->givePermissionTo('create_ticket');
-        app(PermissionRegistrar::class)->forgetCachedPermissions();
 
         $this->apiPost(
             "/api/tickets/{$ticket->id}/accept",

@@ -159,9 +159,11 @@ class TicketController extends Controller
             // A user row without a Person cannot produce a display name; it is
             // not a usable assignee either (the name would be a placeholder).
             ->whereHas('person')
-            ->with(['person:id,n_code,f_name,l_name'])
+            ->with(['person:id,n_code,f_name,l_name', 'permissions', 'roles.permissions'])
             ->orderBy('users.id')
             ->get()
+            ->filter(fn (User $user): bool => $this->assigneeHasRequiredPermissions($user))
+            ->values()
             ->map(fn (User $user): array => [
                 'id' => $user->id,
                 'name' => trim($user->person->f_name.' '.$user->person->l_name) ?: 'کاربر بدون پروفایل',
@@ -218,6 +220,19 @@ class TicketController extends Controller
             app(AccessService::class)->freshAccessibleUnitIds($assignee),
             true,
         );
+    }
+
+    /**
+     * #2467: the shared permission half of the assign predicate — the same
+     * two gates the recipient needs to see and finish the ticket:
+     * `view_assigned_tickets|view_all_tickets` AND
+     * `create_ticket|manage_unit_tickets`. Spatie's `hasAnyPermission()` checks
+     * direct and role-granted permissions alike.
+     */
+    private function assigneeHasRequiredPermissions(User $assignee): bool
+    {
+        return $assignee->hasAnyPermission(['view_assigned_tickets', 'view_all_tickets'])
+            && $assignee->hasAnyPermission(['create_ticket', 'manage_unit_tickets']);
     }
 
     #[QueryParameter('per_page', type: 'integer', description: 'Number of results per page (1-100). Defaults to 20.', default: 20, infer: false)]
@@ -664,10 +679,13 @@ class TicketController extends Controller
         // conjunction `GET /tickets/{ticket}/assignees` lists, evaluated over
         // the assignee's whole membership set. Both rejection kinds share the
         // one 403 message so the response contract is unchanged.
+        // #2467: plus both permission halves (`view_*` and create/manage) so the
+        // recipient can actually run the ticket through its lifecycle.
         $assigneeUnitIds = $assignee->units()->pluck('units.id')->toArray();
 
         if (empty(array_intersect($assigneeUnitIds, $request->accessibleIds()))
-            || ! $this->assigneeCanActOnTicket($assignee, $ticket)) {
+            || ! $this->assigneeCanActOnTicket($assignee, $ticket)
+            || ! $this->assigneeHasRequiredPermissions($assignee)) {
             return response()->json(['message' => 'Assignee is not in an accessible unit.'], 403);
         }
 
