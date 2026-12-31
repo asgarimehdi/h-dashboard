@@ -41,6 +41,32 @@ class PersonalAccessToken extends SanctumPersonalAccessToken
     }
 
     /**
+     * #2479 — reject malformed bearer ids before Sanctum's bigint lookup.
+     *
+     * The Sanctum guard's ctype_digit check blocks non-numeric ids, but an
+     * all-digit id beyond bigint still reaches find() and 500s with SQLSTATE
+     * 22003. #2187 keeps 22P02 mapping scoped to route binding, so guard the
+     * credential boundary here; valid ids (<=18 digits) delegate unchanged.
+     *
+     * @param  string  $token
+     * @return static|null
+     */
+    public static function findToken($token)
+    {
+        if (! str_contains($token, '|')) {
+            return parent::findToken($token);
+        }
+
+        $id = explode('|', $token, 2)[0];
+
+        if (preg_match('/^[0-9]{1,18}$/', $id) !== 1) {
+            return null;
+        }
+
+        return parent::findToken($token);
+    }
+
+    /**
      * @param  Builder<self>  $query
      * @return Builder<self>
      */
