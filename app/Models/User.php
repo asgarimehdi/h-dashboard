@@ -193,6 +193,39 @@ class User extends Authenticatable
         }
     }
 
+    /**
+     * Ticket-specific: the permission half of the ticket read gate
+     * (`view_assigned_tickets|view_all_tickets`). #2481: shared by every
+     * ticket-notification recipient predicate so the definition cannot drift.
+     */
+    public const TICKET_VIEW_PERMISSIONS = ['view_assigned_tickets', 'view_all_tickets'];
+
+    /**
+     * Query half of the ticket view-permission predicate (#2481). Direct and
+     * role-granted permissions both match. The OR is inside a grouped closure
+     * so a sibling `whereHas('units', …)` stays ANDed; a user with neither
+     * permission matches nothing (fail-closed, no `when()`/empty guard).
+     *
+     * @param  Builder<User>  $query
+     * @return Builder<User>
+     */
+    public function scopeWithTicketViewPermission(Builder $query): Builder
+    {
+        return $query->where(function (Builder $query): void {
+            $query->whereHas('permissions', fn (Builder $permissions) => $permissions->whereIn('name', self::TICKET_VIEW_PERMISSIONS))
+                ->orWhereHas('roles.permissions', fn (Builder $permissions) => $permissions->whereIn('name', self::TICKET_VIEW_PERMISSIONS));
+        });
+    }
+
+    /**
+     * Boolean half of the same ticket view-permission predicate (#2481).
+     * Spatie's `hasAnyPermission()` covers direct and role-granted grants.
+     */
+    public function hasTicketViewPermission(): bool
+    {
+        return $this->hasAnyPermission(self::TICKET_VIEW_PERMISSIONS);
+    }
+
     protected $hidden = ['password',
         'settings', 'remember_token', 'session_epoch'];
 

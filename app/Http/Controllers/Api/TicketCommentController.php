@@ -697,6 +697,9 @@ class TicketCommentController extends Controller
      *    `accessibleUnitIds()` and not the recipient's HR `persons.u_id`: a
      *    target must actually be able to see the ticket, otherwise a mention
      *    leaks its code to an account whose scope never covered it (#1830).
+     *    #2481: the target must also hold the permission half of the ticket
+     *    read gate (`view_assigned_tickets|view_all_tickets`, direct or
+     *    role-granted), shared via `User::withTicketViewPermission()`.
      *
      * The membership predicate is an UNCONDITIONAL `whereIn`, never
      * `when($ids, …)` or `! empty($ids)`: an empty covering set must compile
@@ -726,6 +729,7 @@ class TicketCommentController extends Controller
             // larastan), which makes the `whereHas()` below unresolvable.
             ->where(fn ($userQuery) => $userQuery->whereIn('n_code', $usernames))
             ->whereHas('units', fn ($unitQuery) => $unitQuery->whereIn('units.id', $coveringUnitIds))
+            ->withTicketViewPermission()
             ->pluck('id', 'n_code')
             ->all();
     }
@@ -761,13 +765,19 @@ class TicketCommentController extends Controller
      * The membership `whereIn` is unconditional so an empty covering set
      * compiles to `0 = 1`; an account with no `user_units` row never matches
      * (fail-closed).
+     *
+     * #2481: also require the permission half of the ticket read gate
+     * (`view_assigned_tickets|view_all_tickets`, direct or role-granted).
+     * A recipient without it cannot open the ticket and gets no notification.
      */
     private function recipientCanSeeTicket(int $userId, int $ticketUnitId): bool
     {
-        return User::query()
+        $user = User::query()
             ->whereKey($userId)
             ->whereHas('units', fn ($unitQuery) => $unitQuery->whereIn('units.id', Unit::baseUnitIdsCovering($ticketUnitId)))
-            ->exists();
+            ->first();
+
+        return $user instanceof User && $user->hasTicketViewPermission();
     }
 
     /**

@@ -73,6 +73,7 @@ class TicketTransitionParityTest extends TestCase
     {
         $person = Person::factory()->create(['u_id' => $unit->id]);
         $user = User::factory()->create(['n_code' => $person->n_code]);
+        $user->givePermissionTo('view_assigned_tickets');
         $user->units()->attach($unit->id, ['role' => 'staff', 'is_primary' => true]);
 
         return $user;
