@@ -60,6 +60,12 @@ class TicketController extends Controller
     private const TRANSITION_OUT_OF_SCOPE = 'out-of-scope';
 
     /**
+     * #2483: the assignee lost eligibility between the pre-lock check and the
+     * locked write — mapped by assign() to the same 403 as the pre-check.
+     */
+    private const TRANSITION_ASSIGNEE_INELIGIBLE = 'assignee-ineligible';
+
+    /**
      * #1751: explicit column list for the ticket LIST payload. `content` is a
      * TEXT column (up to 20000 chars on write) that `TicketResource` never
      * returns — the list resource deliberately omits it (#1189). `task_id`,
@@ -213,13 +219,36 @@ class TicketController extends Controller
      * `user_units` only (#1830); `[]` means "in scope of nothing" and the
      * check stays unconditional (fail-closed).
      */
-    private function assigneeCanActOnTicket(User $assignee, Ticket $ticket): bool
+    private function assigneeCanActOnTicket(User $assignee, int $unitId): bool
     {
         return in_array(
-            (int) $ticket->unit_id,
+            $unitId,
             app(AccessService::class)->freshAccessibleUnitIds($assignee),
             true,
         );
+    }
+
+    /**
+     * #2483: the one definition of assignee eligibility, shared by the pre-lock
+     * pre-check and the under-lock re-check so the two cannot drift. The unit
+     * is explicit: pre-lock callers pass the bound ticket's unit, the locked
+     * re-check passes the locked row's unit. Membership reads from `user_units`
+     * on the passed instance; Spatie's permission check reads freshly when the
+     * instance is fresh (no eager `roles`/`permissions` loaded).
+     *
+     * @param  array<int|string>  $accessibleUnitIds
+     */
+    private function assigneeIsEligibleForUnit(User $assignee, int $unitId, array $accessibleUnitIds): bool
+    {
+        if ($assignee->trashed()) {
+            return false;
+        }
+
+        $assigneeUnitIds = $assignee->units()->pluck('units.id')->toArray();
+
+        return ! empty(array_intersect($assigneeUnitIds, $accessibleUnitIds))
+            && $this->assigneeCanActOnTicket($assignee, $unitId)
+            && $this->assigneeHasRequiredPermissions($assignee);
     }
 
     /**
@@ -681,11 +710,10 @@ class TicketController extends Controller
         // one 403 message so the response contract is unchanged.
         // #2467: plus both permission halves (`view_*` and create/manage) so the
         // recipient can actually run the ticket through its lifecycle.
-        $assigneeUnitIds = $assignee->units()->pluck('units.id')->toArray();
-
-        if (empty(array_intersect($assigneeUnitIds, $request->accessibleIds()))
-            || ! $this->assigneeCanActOnTicket($assignee, $ticket)
-            || ! $this->assigneeHasRequiredPermissions($assignee)) {
+        // #2483: the under-lock re-check in atomicTransition() repeats this
+        // exact predicate on the LOCKED row's unit and a fresh, freshly-locked
+        // assignee row, after the no-op early return and before any write.
+        if (! $this->assigneeIsEligibleForUnit($assignee, (int) $ticket->unit_id, $request->accessibleIds())) {
             return response()->json(['message' => 'Assignee is not in an accessible unit.'], 403);
         }
 
@@ -714,6 +742,7 @@ class TicketController extends Controller
             rejectClosed: true,
             accessibleUnitIds: $request->accessibleIds(),
             noopOnSameAssigneeForwarded: true,
+            assigneeEligibilityId: $assigneeId,
             afterWrite: function (object $lockedRow) use ($ticket, $actorId, $assigneeId, $assignee, &$activityId): void {
                 $previousAssigneeId = $lockedRow->current_assignee_id === null
                     ? null
@@ -745,6 +774,12 @@ class TicketController extends Controller
 
         if ($transition === self::TRANSITION_MISSING) {
             return response()->json(['message' => 'Ticket no longer exists.'], 422);
+        }
+
+        // #2483: same 403/message as the pre-lock check; must be mapped before
+        // the catch-all 422 below.
+        if ($transition === self::TRANSITION_ASSIGNEE_INELIGIBLE) {
+            return response()->json(['message' => 'Assignee is not in an accessible unit.'], 403);
         }
 
         if ($transition !== self::TRANSITION_OK && $transition !== self::TRANSITION_NOOP) {
@@ -998,6 +1033,9 @@ class TicketController extends Controller
      * @param  array<string, mixed>  $attributes
      * @param  array<int|string>|null  $accessibleUnitIds
      * @param  (Closure(object): bool)|null  $noopWhen
+     * @param  int|null  $assigneeEligibilityId  #2483: assign() passes the future
+     *                                           assignee id so the helper locks and re-checks that user under the
+     *                                           ticket lock before writing
      * @return string one of the TRANSITION_* constants
      */
     private function atomicTransition(
@@ -1009,8 +1047,9 @@ class TicketController extends Controller
         bool $noopOnSameAssigneeForwarded = false,
         ?Closure $noopWhen = null,
         ?Closure $afterWrite = null,
+        ?int $assigneeEligibilityId = null,
     ): string {
-        return DB::transaction(function () use ($ticket, $expected, $attributes, $rejectClosed, $accessibleUnitIds, $noopOnSameAssigneeForwarded, $noopWhen, $afterWrite): string {
+        return DB::transaction(function () use ($ticket, $expected, $attributes, $rejectClosed, $accessibleUnitIds, $noopOnSameAssigneeForwarded, $noopWhen, $afterWrite, $assigneeEligibilityId): string {
             // #2140: the raw `SELECT ... FOR UPDATE` lives in one shared helper
             // (TicketTransitionService::lockTicket) so the attachment upload
             // path does not copy a third spelling of it.
@@ -1059,6 +1098,26 @@ class TicketController extends Controller
 
             if (array_key_exists('status', $expected) && $row->status !== $expected['status']) {
                 return self::TRANSITION_STATUS_MISMATCH;
+            }
+
+            // #2483: re-check assignee eligibility under lock, after the no-op
+            // early return and before any write. Lock order is tickets -> users
+            // (competing membership/role/permission paths lock users first and
+            // never lock tickets). Eloquent `lockForUpdate()` on purpose, not
+            // raw DB::select: the test harness answers every raw FOR UPDATE
+            // probe with a fabricated ticket row. The fresh instance has no
+            // eager roles/permissions/units, so every half is read fresh under
+            // the lock; `trashed()` is rejected separately.
+            if ($assigneeEligibilityId !== null) {
+                $lockedAssignee = User::withTrashed()
+                    ->whereKey($assigneeEligibilityId)
+                    ->lockForUpdate()
+                    ->first();
+
+                if ($lockedAssignee === null
+                    || ! $this->assigneeIsEligibleForUnit($lockedAssignee, (int) $row->unit_id, $accessibleUnitIds ?? [])) {
+                    return self::TRANSITION_ASSIGNEE_INELIGIBLE;
+                }
             }
 
             $ticket->update($attributes);
