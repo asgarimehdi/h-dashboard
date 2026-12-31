@@ -92,15 +92,19 @@ class TicketLockScopeRaceTest extends TestCase
     /**
      * Make every raw `FOR UPDATE` probe return the given fabricated row.
      * Same mechanism as TicketApiTest::fakeLockedTicketRow().
+     *
+     * #2483: optional `$onLock` runs at the moment the ticket lock is probed —
+     * after the controller's pre-lock checks and before the locked re-checks —
+     * to inject a concurrent committed change without sleeps.
      */
-    private function fakeLockedTicketRow(?object $row): void
+    private function fakeLockedTicketRow(?object $row, ?\Closure $onLock = null): void
     {
         /** @var DatabaseManager $inner */
         $inner = DB::getFacadeRoot();
 
-        DB::swap(new class(app(), app('db.factory'), $inner, $row) extends DatabaseManager
+        DB::swap(new class(app(), app('db.factory'), $inner, $row, $onLock) extends DatabaseManager
         {
-            public function __construct($app, $factory, private DatabaseManager $inner, private ?object $row)
+            public function __construct($app, $factory, private DatabaseManager $inner, private ?object $row, private ?\Closure $onLock)
             {
                 parent::__construct($app, $factory);
             }
@@ -113,6 +117,10 @@ class TicketLockScopeRaceTest extends TestCase
             public function select($query, $bindings = [], $useReadPdo = true)
             {
                 if (str_contains($query, 'FOR UPDATE')) {
+                    if ($this->onLock !== null) {
+                        ($this->onLock)();
+                    }
+
                     return $this->row === null ? [] : [$this->row];
                 }
 
@@ -360,5 +368,217 @@ class TicketLockScopeRaceTest extends TestCase
             ->assertJson(['data' => ['subject' => 'Allowed']]);
 
         $this->assertSame('Allowed', $ticket->fresh()->subject);
+    }
+
+    /**
+     * #2483: the assignee is soft-deleted after the pre-lock check and before
+     * the lock; the under-lock re-check must reject with the same 403 and write
+     * nothing.
+     */
+    public function test_assign_rechecks_soft_deleted_assignee_under_lock(): void
+    {
+        ['user' => $caller, 'unit' => $unit, 'token' => $token] = $this->actor();
+        $assignee = $this->createSecondUserInUnit($unit);
+        $ticket = $this->makeTicket($caller, $unit, 'created', ['current_assignee_id' => $caller->id]);
+
+        $this->fakeLockedTicketRow(
+            $this->lockedRow($ticket, $unit->id, 'created', $caller->id),
+            fn () => $assignee->delete(),
+        );
+
+        $this->apiPost("/api/tickets/{$ticket->id}/assign", ['assignee_id' => $assignee->id], $token)
+            ->assertStatus(403)
+            ->assertJson(['message' => 'Assignee is not in an accessible unit.']);
+
+        $fresh = $ticket->fresh();
+        $this->assertSame($caller->id, $fresh->current_assignee_id);
+        $this->assertSame('created', $fresh->status);
+        $this->assertDatabaseMissing('task_activities', [
+            'ticket_id' => $ticket->id,
+            'action' => 'assigned',
+        ]);
+        $this->assertDatabaseCount('notifications', 0);
+    }
+
+    /**
+     * #2483: unit membership removed after the pre-lock check.
+     */
+    public function test_assign_rechecks_removed_unit_membership_under_lock(): void
+    {
+        ['user' => $caller, 'unit' => $unit, 'token' => $token] = $this->actor();
+        $assignee = $this->createSecondUserInUnit($unit);
+        $ticket = $this->makeTicket($caller, $unit, 'created', ['current_assignee_id' => $caller->id]);
+
+        $this->fakeLockedTicketRow(
+            $this->lockedRow($ticket, $unit->id, 'created', $caller->id),
+            fn () => $assignee->units()->detach(),
+        );
+
+        $this->apiPost("/api/tickets/{$ticket->id}/assign", ['assignee_id' => $assignee->id], $token)
+            ->assertStatus(403)
+            ->assertJson(['message' => 'Assignee is not in an accessible unit.']);
+
+        $fresh = $ticket->fresh();
+        $this->assertSame($caller->id, $fresh->current_assignee_id);
+        $this->assertSame('created', $fresh->status);
+        $this->assertDatabaseMissing('task_activities', [
+            'ticket_id' => $ticket->id,
+            'action' => 'assigned',
+        ]);
+        $this->assertDatabaseCount('notifications', 0);
+    }
+
+    /**
+     * #2483: the view half of the permission pair is revoked between the
+     * pre-lock check and the lock.
+     */
+    public function test_assign_rechecks_view_permission_half_under_lock(): void
+    {
+        ['user' => $caller, 'unit' => $unit, 'token' => $token] = $this->actor();
+        $assignee = $this->createSecondUserInUnit($unit);
+        $ticket = $this->makeTicket($caller, $unit, 'created', ['current_assignee_id' => $caller->id]);
+
+        $this->fakeLockedTicketRow(
+            $this->lockedRow($ticket, $unit->id, 'created', $caller->id),
+            fn () => $assignee->revokePermissionTo(['view_assigned_tickets', 'view_all_tickets']),
+        );
+
+        $this->apiPost("/api/tickets/{$ticket->id}/assign", ['assignee_id' => $assignee->id], $token)
+            ->assertStatus(403)
+            ->assertJson(['message' => 'Assignee is not in an accessible unit.']);
+
+        $fresh = $ticket->fresh();
+        $this->assertSame($caller->id, $fresh->current_assignee_id);
+        $this->assertSame('created', $fresh->status);
+        $this->assertDatabaseMissing('task_activities', [
+            'ticket_id' => $ticket->id,
+            'action' => 'assigned',
+        ]);
+        $this->assertDatabaseCount('notifications', 0);
+    }
+
+    /**
+     * #2483: the create/manage half of the permission pair is revoked between
+     * the pre-lock check and the lock.
+     */
+    public function test_assign_rechecks_manage_permission_half_under_lock(): void
+    {
+        ['user' => $caller, 'unit' => $unit, 'token' => $token] = $this->actor();
+        $assignee = $this->createSecondUserInUnit($unit);
+        $ticket = $this->makeTicket($caller, $unit, 'created', ['current_assignee_id' => $caller->id]);
+
+        $this->fakeLockedTicketRow(
+            $this->lockedRow($ticket, $unit->id, 'created', $caller->id),
+            fn () => $assignee->revokePermissionTo(['create_ticket', 'manage_unit_tickets']),
+        );
+
+        $this->apiPost("/api/tickets/{$ticket->id}/assign", ['assignee_id' => $assignee->id], $token)
+            ->assertStatus(403)
+            ->assertJson(['message' => 'Assignee is not in an accessible unit.']);
+
+        $fresh = $ticket->fresh();
+        $this->assertSame($caller->id, $fresh->current_assignee_id);
+        $this->assertSame('created', $fresh->status);
+        $this->assertDatabaseMissing('task_activities', [
+            'ticket_id' => $ticket->id,
+            'action' => 'assigned',
+        ]);
+        $this->assertDatabaseCount('notifications', 0);
+    }
+
+    /**
+     * #2483 scenario 2: a concurrent forward moves the ticket to a sibling
+     * unit that is still inside the caller's scope, so the #2378 scope check
+     * passes — but the assignee (member of the original unit only) cannot act
+     * on the locked row's unit. Must reject 403 and write nothing.
+     */
+    public function test_assign_rechecks_assignee_can_act_on_locked_row_unit_after_forward_in_scope(): void
+    {
+        ['user' => $caller, 'unit' => $root, 'token' => $token] = $this->actor();
+        $source = Unit::factory()->create(['parent_id' => $root->id]);
+        $target = Unit::factory()->create(['parent_id' => $root->id]);
+
+        // Assignee is a member of source only, so target (sibling) is outside
+        // their action scope while still inside the caller's (root's) scope.
+        $assignee = $this->createSecondUserInUnit($source);
+        $ticket = $this->makeTicket($caller, $source, 'created', ['current_assignee_id' => $caller->id]);
+
+        $this->fakeLockedTicketRow($this->lockedRow($ticket, $target->id, 'forwarded', null));
+
+        $this->apiPost("/api/tickets/{$ticket->id}/assign", ['assignee_id' => $assignee->id], $token)
+            ->assertStatus(403)
+            ->assertJson(['message' => 'Assignee is not in an accessible unit.']);
+
+        $fresh = $ticket->fresh();
+        $this->assertSame($source->id, $fresh->unit_id);
+        $this->assertSame($caller->id, $fresh->current_assignee_id);
+        $this->assertSame('created', $fresh->status);
+        $this->assertDatabaseMissing('task_activities', [
+            'ticket_id' => $ticket->id,
+            'action' => 'assigned',
+        ]);
+        $this->assertDatabaseCount('notifications', 0);
+    }
+
+    /**
+     * #2483 decision 2: a repeated assign to the same assignee who becomes
+     * ineligible after the pre-lock check is still a 200 no-op — the under-lock
+     * re-check runs after the no-op early return, so nothing is written or
+     * notified. Ineligibility is injected via the lock hook (after pre-check),
+     * not by starting with an ineligible user.
+     */
+    public function test_repeat_assign_to_now_ineligible_assignee_under_lock_stays_200_noop(): void
+    {
+        ['user' => $caller, 'unit' => $unit, 'token' => $token] = $this->actor();
+        $assignee = $this->createSecondUserInUnit($unit);
+        $ticket = $this->makeTicket($caller, $unit, 'forwarded', ['current_assignee_id' => $assignee->id]);
+
+        $this->fakeLockedTicketRow(
+            $this->lockedRow($ticket, $unit->id, 'forwarded', $assignee->id),
+            fn () => $assignee->revokePermissionTo(['view_assigned_tickets', 'view_all_tickets']),
+        );
+
+        $this->apiPost("/api/tickets/{$ticket->id}/assign", ['assignee_id' => $assignee->id], $token)
+            ->assertStatus(200)
+            ->assertJsonPath('data.current_assignee_id', $assignee->id)
+            ->assertJsonPath('data.status', 'forwarded');
+
+        $fresh = $ticket->fresh();
+        $this->assertSame($assignee->id, $fresh->current_assignee_id);
+        $this->assertSame('forwarded', $fresh->status);
+        $this->assertDatabaseMissing('task_activities', [
+            'ticket_id' => $ticket->id,
+            'action' => 'assigned',
+        ]);
+        $this->assertDatabaseCount('notifications', 0);
+    }
+
+    /**
+     * #2483 positive control: an eligible assignee succeeds under the same
+     * locked-row harness (proving the Eloquent user lock is not answered by the
+     * raw `FOR UPDATE` fixture) and writes Activity + notification.
+     */
+    public function test_assign_to_eligible_assignee_under_lock_writes_activity_and_notifies(): void
+    {
+        ['user' => $caller, 'unit' => $unit, 'token' => $token] = $this->actor();
+        $assignee = $this->createSecondUserInUnit($unit);
+        $ticket = $this->makeTicket($caller, $unit, 'created', ['current_assignee_id' => $caller->id]);
+
+        $this->fakeLockedTicketRow($this->lockedRow($ticket, $unit->id, 'created', $caller->id));
+
+        $this->apiPost("/api/tickets/{$ticket->id}/assign", ['assignee_id' => $assignee->id], $token)
+            ->assertStatus(200)
+            ->assertJsonPath('data.current_assignee_id', $assignee->id)
+            ->assertJsonPath('data.status', 'forwarded');
+
+        $this->assertDatabaseHas('task_activities', [
+            'ticket_id' => $ticket->id,
+            'action' => 'assigned',
+            'to_user_id' => $assignee->id,
+        ]);
+        $this->assertSame(1, DB::table('notifications')
+            ->where('user_id', $assignee->id)
+            ->where('type', 'ticket_assigned')
+            ->count());
     }
 }
