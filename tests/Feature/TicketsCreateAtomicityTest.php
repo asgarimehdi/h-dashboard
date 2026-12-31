@@ -85,6 +85,7 @@ class TicketsCreateAtomicityTest extends TestCase
             'u_id' => $target->id,
         ]);
         $recipient = User::create(['n_code' => $nCode, 'password' => Hash::make('password')]);
+        $recipient->givePermissionTo('view_assigned_tickets');
         $recipient->units()->attach($target->id, ['role' => 'staff', 'is_primary' => true]);
 
         return ['user' => $user, 'target' => $target];
