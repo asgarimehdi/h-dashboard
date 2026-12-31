@@ -13,6 +13,7 @@ use Database\Seeders\PermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Spatie\Permission\Models\Role;
 use Tests\Support\Concerns\InteractsWithApiTokens;
 use Tests\Support\Concerns\InteractsWithTestSetup;
 use Tests\TestCase;
@@ -268,7 +269,7 @@ class NotificationServiceTest extends TestCase
 
         // Create two users in same unit
         foreach (range(1, 2) as $i) {
-            ['user' => $user] = $this->createUserWithUnit();
+            ['user' => $user] = $this->createUserWithUnit(['view_assigned_tickets']);
             $user->units()->attach($unit->id, ['role' => 'staff', 'is_primary' => false]);
         }
 
@@ -299,7 +300,7 @@ class NotificationServiceTest extends TestCase
         $target = Unit::factory()->create();
         $target->update(['is_active' => true, 'can_receive_tickets' => true]);
 
-        ['user' => $member] = $this->createUserWithUnit();
+        ['user' => $member] = $this->createUserWithUnit(['view_assigned_tickets']);
         $member->units()->attach($target->id, ['role' => 'staff', 'is_primary' => false]);
 
         $pivotLessPerson = Person::factory()->create(['u_id' => $target->id]);
@@ -356,6 +357,7 @@ class NotificationServiceTest extends TestCase
         $other = Unit::create(['name' => 'واحد دیگر']);
         $person = Person::factory()->create(['u_id' => $other->id]);
         $user = User::factory()->create(['n_code' => $person->n_code]);
+        $user->givePermissionTo('view_assigned_tickets');
         $user->units()->attach($target->id, ['role' => 'staff', 'is_primary' => true]);
 
         NotificationService::notifyUnit($target->id, 'test', 'عنوان');
@@ -374,7 +376,7 @@ class NotificationServiceTest extends TestCase
 
     public function test_notify_unit_uses_ticket_icon_and_info_color(): void
     {
-        ['user' => $user] = $this->createUserWithUnit();
+        ['user' => $user] = $this->createUserWithUnit(['view_assigned_tickets']);
         $unit = $user->units()->first();
 
         NotificationService::notifyUnit($unit->id, 'test', 'عنوان');
@@ -386,7 +388,7 @@ class NotificationServiceTest extends TestCase
 
     public function test_notify_unit_invalidates_bell_cache_for_recipients(): void
     {
-        ['user' => $user] = $this->createUserWithUnit();
+        ['user' => $user] = $this->createUserWithUnit(['view_assigned_tickets']);
         $unit = $user->units()->first();
 
         $cache = app(CacheInvalidationServiceInterface::class);
@@ -401,7 +403,7 @@ class NotificationServiceTest extends TestCase
 
     public function test_notify_unit_invalidates_bell_cache_after_commit(): void
     {
-        ['user' => $user] = $this->createUserWithUnit();
+        ['user' => $user] = $this->createUserWithUnit(['view_assigned_tickets']);
         $unit = $user->units()->first();
 
         $cache = app(CacheInvalidationServiceInterface::class);
@@ -413,9 +415,68 @@ class NotificationServiceTest extends TestCase
         $this->assertEquals(1, DB::table('notifications')->where('user_id', $user->id)->count());
     }
 
+    public function test_notify_unit_requires_view_permission_directly_or_through_role(): void
+    {
+        $target = Unit::create(['name' => 'واحد هدف']);
+        $directUser = $this->createUserWithUnit(['view_assigned_tickets'])['user'];
+        $directUser->units()->attach($target->id, ['role' => 'staff', 'is_primary' => false]);
+
+        $role = Role::firstOrCreate(['name' => 'ticket_viewer', 'guard_name' => 'web']);
+        $role->syncPermissions(['view_all_tickets']);
+        $roleUser = $this->createUserWithUnit([], 'ticket_viewer')['user'];
+        $roleUser->units()->attach($target->id, ['role' => 'staff', 'is_primary' => false]);
+
+        NotificationService::notifyUnit($target->id, 'test', 'عنوان');
+
+        $this->assertDatabaseHas('notifications', ['user_id' => $directUser->id, 'type' => 'test']);
+        $this->assertDatabaseHas('notifications', ['user_id' => $roleUser->id, 'type' => 'test']);
+    }
+
+    public function test_notify_unit_skips_unit_member_without_view_permission(): void
+    {
+        $target = Unit::create(['name' => 'واحد هدف']);
+        $withoutView = $this->createUserWithUnit(['create_ticket'])['user'];
+        $withoutView->units()->attach($target->id, ['role' => 'staff', 'is_primary' => false]);
+        $withView = $this->createUserWithUnit(['view_assigned_tickets'])['user'];
+        $withView->units()->attach($target->id, ['role' => 'staff', 'is_primary' => false]);
+
+        NotificationService::notifyUnit($target->id, 'test', 'عنوان');
+
+        $this->assertDatabaseMissing('notifications', ['user_id' => $withoutView->id, 'type' => 'test']);
+        $this->assertDatabaseHas('notifications', ['user_id' => $withView->id, 'type' => 'test']);
+    }
+
+    public function test_notify_unit_skips_manage_unit_tickets_only_holder(): void
+    {
+        $target = Unit::create(['name' => 'واحد هدف']);
+        $manager = $this->createUserWithUnit(['manage_unit_tickets'])['user'];
+        $manager->units()->attach($target->id, ['role' => 'staff', 'is_primary' => false]);
+        $viewer = $this->createUserWithUnit(['view_assigned_tickets'])['user'];
+        $viewer->units()->attach($target->id, ['role' => 'staff', 'is_primary' => false]);
+
+        NotificationService::notifyUnit($target->id, 'test', 'عنوان');
+
+        $this->assertDatabaseMissing('notifications', ['user_id' => $manager->id, 'type' => 'test']);
+        $this->assertDatabaseHas('notifications', ['user_id' => $viewer->id, 'type' => 'test']);
+    }
+
+    public function test_notify_unit_skips_view_permission_holder_outside_target_unit(): void
+    {
+        $target = Unit::create(['name' => 'واحد هدف']);
+        $outsider = $this->createUserWithUnit(['view_assigned_tickets'])['user'];
+        $member = $this->createUserWithUnit(['view_assigned_tickets'])['user'];
+        $member->units()->attach($target->id, ['role' => 'staff', 'is_primary' => false]);
+
+        NotificationService::notifyUnit($target->id, 'test', 'عنوان');
+
+        // The permission OR must stay ANDed with unit membership.
+        $this->assertDatabaseMissing('notifications', ['user_id' => $outsider->id, 'type' => 'test']);
+        $this->assertDatabaseHas('notifications', ['user_id' => $member->id, 'type' => 'test']);
+    }
+
     public function test_notify_unit_rollback_leaves_cache_untouched_and_writes_nothing(): void
     {
-        ['user' => $user] = $this->createUserWithUnit();
+        ['user' => $user] = $this->createUserWithUnit(['view_assigned_tickets']);
         $unit = $user->units()->first();
 
         Cache::put("notifications:user:{$user->id}", ['cached' => true]);

@@ -92,8 +92,17 @@ class NotificationService
         // open the ticket and must not receive its code and subject through
         // a notification. Recipients remain direct members of the target
         // unit only — parent-unit fan-out is deliberately unchanged.
+        //
+        // #2481: the recipient predicate is ticket-specific. The ticket read
+        // gate has two halves — unit scope AND `view_assigned_tickets|view_all_tickets`
+        // (direct or role-granted) — and a recipient must pass both. Someone
+        // who cannot open the ticket must get no notification at all (suppress).
+        // A holder of only `manage_unit_tickets` has no view permission and is
+        // therefore excluded; the grouped scope closure keeps the permission OR
+        // inside the AND with unit membership (fail-closed, no empty guard).
         $userIds = User::query()
             ->whereHas('units', fn ($q) => $q->where('units.id', $unitId))
+            ->withTicketViewPermission()
             ->pluck('id');
 
         if ($userIds->isEmpty()) {

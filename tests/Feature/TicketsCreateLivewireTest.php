@@ -250,6 +250,7 @@ class TicketsCreateLivewireTest extends TestCase
             'u_id' => $target->id,
         ]);
         $recipient = User::create(['n_code' => $recipientN, 'password' => Hash::make('password')]);
+        $recipient->givePermissionTo('view_assigned_tickets');
         $recipient->units()->attach($target->id, ['role' => 'staff', 'is_primary' => true]);
 
         Livewire::actingAs($user)

@@ -162,6 +162,55 @@ class TicketCommentApiComprehensiveTest extends TestCase
     }
 
     /**
+     * #2481: a notification recipient fixture with exactly the given direct
+     * permissions and optional role, attached to $unitId.
+     *
+     * @param  list<string>  $permissions
+     */
+    protected function makeNotificationTarget(int $unitId, array $permissions = [], ?string $role = null): User
+    {
+        $nCode = (string) fake()->unique()->numerify('##########');
+
+        Person::create([
+            'n_code' => $nCode,
+            'f_name' => 'کاربر',
+            'l_name' => 'اعلان',
+            't_id' => $this->lookupIds['tId'],
+            'e_id' => $this->lookupIds['eId'],
+            's_id' => $this->lookupIds['sId'],
+            'r_id' => $this->lookupIds['rId'],
+            'u_id' => $unitId,
+        ]);
+
+        $user = User::create(['n_code' => $nCode, 'password' => Hash::make('password')]);
+
+        if ($role !== null) {
+            $user->assignRole($role);
+        }
+
+        if ($permissions !== []) {
+            $user->givePermissionTo($permissions);
+        }
+
+        app()[PermissionRegistrar::class]->forgetCachedPermissions();
+        $user->units()->attach($unitId, ['role' => 'staff', 'is_primary' => true]);
+
+        return $user;
+    }
+
+    /**
+     * #2481: a role holding only `view_all_tickets` (no direct permission).
+     */
+    protected function makeViewAllTicketsRole(): Role
+    {
+        $role = Role::firstOrCreate(['name' => 'ticket_view_all', 'guard_name' => 'web']);
+        $role->syncPermissions(['view_all_tickets']);
+        app()[PermissionRegistrar::class]->forgetCachedPermissions();
+
+        return $role;
+    }
+
+    /**
      * #2246: build a comment actor in the ticket's unit WITHOUT the admin role
      * or any permission beyond the ones asked for. The old route gate
      * (`permission:manage_unit_tickets`) was only ever exercised through the
@@ -1109,6 +1158,7 @@ class TicketCommentApiComprehensiveTest extends TestCase
             'u_id' => $this->otherUnit->id,
         ]);
         $member = User::create(['n_code' => $nCode, 'password' => Hash::make('password')]);
+        $member->givePermissionTo('view_assigned_tickets');
         $member->units()->attach($this->unit->id, ['role' => 'staff', 'is_primary' => true]);
 
         $this->apiPost("/api/tickets/{$this->ticket->id}/comments", [
@@ -1141,6 +1191,7 @@ class TicketCommentApiComprehensiveTest extends TestCase
             'u_id' => $this->otherUnit->id,
         ]);
         $parentMember = User::create(['n_code' => $nCode, 'password' => Hash::make('password')]);
+        $parentMember->givePermissionTo('view_assigned_tickets');
         $parentMember->units()->attach($parent->id, ['role' => 'staff', 'is_primary' => true]);
 
         $this->apiPost("/api/tickets/{$this->ticket->id}/comments", [
@@ -1514,6 +1565,213 @@ class TicketCommentApiComprehensiveTest extends TestCase
             Notification::query()->where('type', 'reaction')->count(),
             'A reaction recipient with no user_units row must not be notified.',
         );
+    }
+
+    // ─── #2481: ticket-notification recipients need the view-permission half ───
+
+    public function test_mention_notifies_direct_only_view_permission_holder(): void
+    {
+        $this->authAsUserA();
+        $target = $this->makeNotificationTarget($this->unit->id, ['view_assigned_tickets']);
+
+        $this->apiPost("/api/tickets/{$this->ticket->id}/comments", [
+            'body' => 'سلام @'.$target->n_code,
+        ], $this->authToken)->assertStatus(201);
+
+        $this->assertDatabaseHas('notifications', [
+            'user_id' => $target->id,
+            'type' => 'mention',
+        ]);
+    }
+
+    public function test_mention_notifies_role_only_view_permission_holder(): void
+    {
+        $this->authAsUserA();
+        $this->makeViewAllTicketsRole();
+        $target = $this->makeNotificationTarget($this->unit->id, [], 'ticket_view_all');
+
+        $this->apiPost("/api/tickets/{$this->ticket->id}/comments", [
+            'body' => 'سلام @'.$target->n_code,
+        ], $this->authToken)->assertStatus(201);
+
+        $this->assertDatabaseHas('notifications', [
+            'user_id' => $target->id,
+            'type' => 'mention',
+        ]);
+    }
+
+    public function test_mention_skips_member_who_never_had_view_permission(): void
+    {
+        $this->authAsUserA();
+        $target = $this->makeNotificationTarget($this->unit->id, ['create_ticket']);
+
+        $this->apiPost("/api/tickets/{$this->ticket->id}/comments", [
+            'body' => 'سلام @'.$target->n_code,
+        ], $this->authToken)->assertStatus(201);
+
+        $this->assertDatabaseMissing('notifications', ['user_id' => $target->id, 'type' => 'mention']);
+    }
+
+    public function test_mention_skips_member_who_lost_view_permission(): void
+    {
+        $this->authAsUserA();
+        $target = $this->makeNotificationTarget($this->unit->id, ['view_assigned_tickets']);
+        $target->revokePermissionTo('view_assigned_tickets');
+        app()[PermissionRegistrar::class]->forgetCachedPermissions();
+
+        $this->apiPost("/api/tickets/{$this->ticket->id}/comments", [
+            'body' => 'سلام @'.$target->n_code,
+        ], $this->authToken)->assertStatus(201);
+
+        $this->assertDatabaseMissing('notifications', ['user_id' => $target->id, 'type' => 'mention']);
+    }
+
+    public function test_mention_skips_manage_unit_tickets_only_holder(): void
+    {
+        $this->authAsUserA();
+        $target = $this->makeNotificationTarget($this->unit->id, ['manage_unit_tickets']);
+
+        $this->apiPost("/api/tickets/{$this->ticket->id}/comments", [
+            'body' => 'سلام @'.$target->n_code,
+        ], $this->authToken)->assertStatus(201);
+
+        $this->assertDatabaseMissing('notifications', ['user_id' => $target->id, 'type' => 'mention']);
+    }
+
+    public function test_reply_notifies_direct_only_view_permission_holder(): void
+    {
+        $this->authAsUserA();
+        $target = $this->makeNotificationTarget($this->unit->id, ['view_assigned_tickets']);
+        $parent = $this->makeComment(['user_id' => $target->id, 'body' => 'والد']);
+
+        $this->apiPost("/api/tickets/{$this->ticket->id}/comments", [
+            'body' => 'پاسخ',
+            'parent_id' => $parent->id,
+        ], $this->authToken)->assertStatus(201);
+
+        $this->assertDatabaseHas('notifications', ['user_id' => $target->id, 'type' => 'reply']);
+    }
+
+    public function test_reply_notifies_role_only_view_permission_holder(): void
+    {
+        $this->authAsUserA();
+        $this->makeViewAllTicketsRole();
+        $target = $this->makeNotificationTarget($this->unit->id, [], 'ticket_view_all');
+        $parent = $this->makeComment(['user_id' => $target->id, 'body' => 'والد']);
+
+        $this->apiPost("/api/tickets/{$this->ticket->id}/comments", [
+            'body' => 'پاسخ',
+            'parent_id' => $parent->id,
+        ], $this->authToken)->assertStatus(201);
+
+        $this->assertDatabaseHas('notifications', ['user_id' => $target->id, 'type' => 'reply']);
+    }
+
+    public function test_reply_skips_author_who_never_had_view_permission(): void
+    {
+        $this->authAsUserA();
+        $target = $this->makeNotificationTarget($this->unit->id, ['create_ticket']);
+        $parent = $this->makeComment(['user_id' => $target->id, 'body' => 'والد']);
+
+        $this->apiPost("/api/tickets/{$this->ticket->id}/comments", [
+            'body' => 'پاسخ',
+            'parent_id' => $parent->id,
+        ], $this->authToken)->assertStatus(201);
+
+        $this->assertDatabaseMissing('notifications', ['user_id' => $target->id, 'type' => 'reply']);
+    }
+
+    public function test_reply_skips_author_who_lost_view_permission(): void
+    {
+        $this->authAsUserA();
+        $target = $this->makeNotificationTarget($this->unit->id, ['view_assigned_tickets']);
+        $target->revokePermissionTo('view_assigned_tickets');
+        app()[PermissionRegistrar::class]->forgetCachedPermissions();
+        $parent = $this->makeComment(['user_id' => $target->id, 'body' => 'والد']);
+
+        $this->apiPost("/api/tickets/{$this->ticket->id}/comments", [
+            'body' => 'پاسخ',
+            'parent_id' => $parent->id,
+        ], $this->authToken)->assertStatus(201);
+
+        $this->assertDatabaseMissing('notifications', ['user_id' => $target->id, 'type' => 'reply']);
+    }
+
+    public function test_reply_skips_manage_unit_tickets_only_author(): void
+    {
+        $this->authAsUserA();
+        $target = $this->makeNotificationTarget($this->unit->id, ['manage_unit_tickets']);
+        $parent = $this->makeComment(['user_id' => $target->id, 'body' => 'والد']);
+
+        $this->apiPost("/api/tickets/{$this->ticket->id}/comments", [
+            'body' => 'پاسخ',
+            'parent_id' => $parent->id,
+        ], $this->authToken)->assertStatus(201);
+
+        $this->assertDatabaseMissing('notifications', ['user_id' => $target->id, 'type' => 'reply']);
+    }
+
+    public function test_reaction_notifies_direct_only_view_permission_holder(): void
+    {
+        $this->authAsUserA();
+        $target = $this->makeNotificationTarget($this->unit->id, ['view_assigned_tickets']);
+        $comment = $this->makeComment(['user_id' => $target->id, 'body' => 'کامنت']);
+
+        $this->apiPost("/api/tickets/{$this->ticket->id}/comments/{$comment->id}/react", ['reaction' => 'heart'], $this->authToken)
+            ->assertStatus(200);
+
+        $this->assertDatabaseHas('notifications', ['user_id' => $target->id, 'type' => 'reaction']);
+    }
+
+    public function test_reaction_notifies_role_only_view_permission_holder(): void
+    {
+        $this->authAsUserA();
+        $this->makeViewAllTicketsRole();
+        $target = $this->makeNotificationTarget($this->unit->id, [], 'ticket_view_all');
+        $comment = $this->makeComment(['user_id' => $target->id, 'body' => 'کامنت']);
+
+        $this->apiPost("/api/tickets/{$this->ticket->id}/comments/{$comment->id}/react", ['reaction' => 'heart'], $this->authToken)
+            ->assertStatus(200);
+
+        $this->assertDatabaseHas('notifications', ['user_id' => $target->id, 'type' => 'reaction']);
+    }
+
+    public function test_reaction_skips_author_who_never_had_view_permission(): void
+    {
+        $this->authAsUserA();
+        $target = $this->makeNotificationTarget($this->unit->id, ['create_ticket']);
+        $comment = $this->makeComment(['user_id' => $target->id, 'body' => 'کامنت']);
+
+        $this->apiPost("/api/tickets/{$this->ticket->id}/comments/{$comment->id}/react", ['reaction' => 'heart'], $this->authToken)
+            ->assertStatus(200);
+
+        $this->assertDatabaseMissing('notifications', ['user_id' => $target->id, 'type' => 'reaction']);
+    }
+
+    public function test_reaction_skips_author_who_lost_view_permission(): void
+    {
+        $this->authAsUserA();
+        $target = $this->makeNotificationTarget($this->unit->id, ['view_assigned_tickets']);
+        $target->revokePermissionTo('view_assigned_tickets');
+        app()[PermissionRegistrar::class]->forgetCachedPermissions();
+        $comment = $this->makeComment(['user_id' => $target->id, 'body' => 'کامنت']);
+
+        $this->apiPost("/api/tickets/{$this->ticket->id}/comments/{$comment->id}/react", ['reaction' => 'heart'], $this->authToken)
+            ->assertStatus(200);
+
+        $this->assertDatabaseMissing('notifications', ['user_id' => $target->id, 'type' => 'reaction']);
+    }
+
+    public function test_reaction_skips_manage_unit_tickets_only_author(): void
+    {
+        $this->authAsUserA();
+        $target = $this->makeNotificationTarget($this->unit->id, ['manage_unit_tickets']);
+        $comment = $this->makeComment(['user_id' => $target->id, 'body' => 'کامنت']);
+
+        $this->apiPost("/api/tickets/{$this->ticket->id}/comments/{$comment->id}/react", ['reaction' => 'heart'], $this->authToken)
+            ->assertStatus(200);
+
+        $this->assertDatabaseMissing('notifications', ['user_id' => $target->id, 'type' => 'reaction']);
     }
 
     /**
