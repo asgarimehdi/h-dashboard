@@ -25,6 +25,11 @@ use Morilog\Jalali\Jalalian;
 class DiseasePeriodRequest extends UnitScopedRequest
 {
     /**
+     * Maximum inclusive Jalali months in one requested period (#2485).
+     */
+    public const MAX_PERIOD_MONTHS = 60;
+
+    /**
      * @return array<string, array<int, mixed>>
      */
     public function rules(): array
@@ -110,9 +115,45 @@ class DiseasePeriodRequest extends UnitScopedRequest
 
                 if ($from !== null && $to !== null && $from->gt($to)) {
                     $validator->errors()->add('to', 'تاریخ پایان نباید قبل از تاریخ شروع باشد.');
+
+                    return;
+                }
+
+                $bounds = $this->periodBounds();
+
+                if ($bounds['from']->gt($bounds['to'])) {
+                    $validator->errors()->add(
+                        $this->periodErrorField(),
+                        'بازه‌ی زمانی نباید وارونه باشد.'
+                    );
+
+                    return;
+                }
+
+                $fromMonth = Jalalian::fromCarbon($bounds['from']);
+                $toMonth = Jalalian::fromCarbon($bounds['to']);
+                $months = ($toMonth->getYear() * 12 + $toMonth->getMonth())
+                    - ($fromMonth->getYear() * 12 + $fromMonth->getMonth()) + 1;
+
+                if ($months > self::MAX_PERIOD_MONTHS) {
+                    $validator->errors()->add(
+                        $this->periodErrorField(),
+                        sprintf('بازه‌ی زمانی نباید بیشتر از %d ماه باشد.', self::MAX_PERIOD_MONTHS)
+                    );
                 }
             },
         ];
+    }
+
+    /**
+     * The supplied bound a period error is attached to: `from` only when it is
+     * the sole supplied bound, otherwise `to`; never an absent field.
+     */
+    private function periodErrorField(): string
+    {
+        return $this->boundInput('from') !== null && $this->boundInput('to') === null
+            ? 'from'
+            : 'to';
     }
 
     /**

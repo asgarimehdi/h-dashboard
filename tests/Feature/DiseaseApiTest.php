@@ -230,6 +230,134 @@ class DiseaseApiTest extends TestCase
             ->assertJsonValidationErrors('to');
     }
 
+    /**
+     * Both aggregate endpoints share DiseasePeriodRequest, so each period rule
+     * must be enforced on both URLs (#2485).
+     *
+     * @param  array<string, int|string>  $period
+     * @return array<int, string>
+     */
+    private function aggregateEndpoints(int $diseaseId, array $period = []): array
+    {
+        $query = http_build_query(array_merge(['disease' => $diseaseId], $period));
+
+        return [
+            "/api/gis/disease-stats?{$query}",
+            "/api/gis/disease-map?{$query}",
+        ];
+    }
+
+    public function test_disease_endpoints_accept_a_period_of_exactly_the_maximum_months(): void
+    {
+        $this->travelTo(Carbon::parse('2026-10-25 12:00:00'));
+        $disease = Disease::factory()->create();
+        $token = $this->tokenFor();
+
+        // 1400/09 through 1405/08 inclusive = 60 Jalali months.
+        $urls = $this->aggregateEndpoints($disease->id, [
+            'from' => '1400/09/01',
+            'to' => '1405/08/01',
+        ]);
+
+        foreach ($urls as $url) {
+            $this->apiGet($url, $token)->assertOk();
+        }
+    }
+
+    public function test_disease_endpoints_reject_a_period_over_the_maximum_months(): void
+    {
+        $this->travelTo(Carbon::parse('2026-10-25 12:00:00'));
+        $disease = Disease::factory()->create();
+        $token = $this->tokenFor();
+
+        // 1400/09 through 1405/09 inclusive = 61 Jalali months.
+        $urls = $this->aggregateEndpoints($disease->id, [
+            'from' => '1400/09/01',
+            'to' => '1405/09/01',
+        ]);
+
+        foreach ($urls as $url) {
+            $this->apiGet($url, $token)
+                ->assertStatus(422)
+                ->assertJsonValidationErrors('to');
+        }
+    }
+
+    public function test_disease_endpoints_reject_a_single_old_from_bound(): void
+    {
+        $this->travelTo(Carbon::parse('2026-10-25 12:00:00'));
+        $disease = Disease::factory()->create();
+        $token = $this->tokenFor();
+
+        $urls = $this->aggregateEndpoints($disease->id, ['from' => '1400/01/01']);
+
+        foreach ($urls as $url) {
+            $this->apiGet($url, $token)
+                ->assertStatus(422)
+                ->assertJsonValidationErrors('from')
+                ->assertJsonMissingValidationErrors('to');
+        }
+    }
+
+    public function test_disease_endpoints_reject_a_single_future_to_bound(): void
+    {
+        $this->travelTo(Carbon::parse('2026-10-25 12:00:00'));
+        $disease = Disease::factory()->create();
+        $token = $this->tokenFor();
+
+        $urls = $this->aggregateEndpoints($disease->id, ['to' => '1410/12/29']);
+
+        foreach ($urls as $url) {
+            $this->apiGet($url, $token)
+                ->assertStatus(422)
+                ->assertJsonValidationErrors('to')
+                ->assertJsonMissingValidationErrors('from');
+        }
+    }
+
+    public function test_disease_endpoints_reject_an_effective_inverted_single_bound(): void
+    {
+        $this->travelTo(Carbon::parse('2026-10-25 12:00:00'));
+        $disease = Disease::factory()->create();
+        $token = $this->tokenFor();
+
+        // from defaults to 1405/01/01; to is before it.
+        foreach ($this->aggregateEndpoints($disease->id, ['to' => '1404/12/29']) as $url) {
+            $this->apiGet($url, $token)
+                ->assertStatus(422)
+                ->assertJsonValidationErrors('to')
+                ->assertJsonMissingValidationErrors('from');
+        }
+
+        // to defaults to the end of 1405; from is after it.
+        foreach ($this->aggregateEndpoints($disease->id, ['from' => '1406/01/01']) as $url) {
+            $this->apiGet($url, $token)
+                ->assertStatus(422)
+                ->assertJsonValidationErrors('from')
+                ->assertJsonMissingValidationErrors('to');
+        }
+    }
+
+    public function test_disease_endpoints_accept_default_and_one_year_periods(): void
+    {
+        $this->travelTo(Carbon::parse('2026-10-25 12:00:00'));
+        $disease = Disease::factory()->create();
+        $token = $this->tokenFor();
+
+        foreach ($this->aggregateEndpoints($disease->id) as $url) {
+            $this->apiGet($url, $token)->assertOk();
+        }
+
+        $urls = $this->aggregateEndpoints($disease->id, [
+            'from' => '1405/01/01',
+            'to' => '1405/12/29',
+        ]);
+
+        foreach ($urls as $url) {
+            $this->apiGet($url, $token)->assertOk();
+        }
+    }
+
     public function test_disease_stats_defaults_to_the_current_jalali_year(): void
     {
         $this->travelTo(Carbon::parse('2026-10-25 12:00:00'));
